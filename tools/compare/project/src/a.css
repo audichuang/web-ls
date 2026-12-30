@@ -1,0 +1,6 @@
+@import "./styles.css";
+@media (min-width: 10px) {
+  .a > .b:hover, #c::before { color: #ff0000; margin: calc(1px + var(--gap)) }
+}
+@keyframes spin { from { top: 0 } 50% { top: 1px } }
+/* 日本 */ .d { @apply flex p-4; }

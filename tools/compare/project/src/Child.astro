@@ -1,0 +1,25 @@
+---
+import type { User } from "./lib";
+
+interface Props {
+  user: User;
+  size?: "small" | "large";
+  isActive?: boolean;
+}
+const { user, size = "small", isActive = false } = Astro.props;
+---
+
+<div class:list={["row", { active: isActive }]}>
+  {user.name} {size}
+  <slot name="extra" />
+  <slot />
+</div>
+
+<style>
+  .row {
+    color: red;
+  }
+  .active {
+    font-weight: bold;
+  }
+</style>

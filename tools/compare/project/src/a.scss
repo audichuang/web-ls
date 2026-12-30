@@ -1,0 +1,6 @@
+@use "./b" as b;
+$m: (a: 1, b: 2);
+@mixin m($x: 1) { width: $x; &:hover { top: 0 } }
+.a { &-b { @include m(2px); } .c & { color: b.$v; } #{$m} { top: 0 } @extend %p; }
+%p { left: 0 }
+@each $k, $v in $m { .#{$k} { top: $v } }

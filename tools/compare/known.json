@@ -1,0 +1,133 @@
+[
+  {
+    "question": "(css|scss|less) .*(hover|references|documentHighlight|rename) .*",
+    "reason": "The service explains and finds any word of a value, such as `px` or `top`, which is no name; and it takes `b.$v` and `.b` for the same."
+  },
+  {
+    "question": ".* hover (red|amp|v#4|bind|ts)",
+    "reason": "A word of a value; there is nothing to say about it."
+  },
+  {
+    "question": "(css|scss|less) .* documentSymbol",
+    "reason": "The outline has a selector list as one rule, and a mixin with its parameters."
+  },
+  {
+    "question": "(css|scss|less|svelte|vue) completion .*[.:@$].*",
+    "reason": "The service offers all that starts a rule or a value, whatever was typed before it."
+  },
+  {
+    "question": "(css|scss|less) completion (@media ¦ \\{\\}|@container.*|@layer ¦ \\{\\}|@if ¦ \\{\\}|¦)",
+    "reason": "The service offers all at-rules and tags where a condition or a name goes."
+  },
+  {
+    "question": "(css|scss|less) completion (a \\{ .*¦.*|@(supports|font-face|page).*)",
+    "reason": "Obsolete, experimental and old names, such as `grid-gap` and `rgba()`; math functions are left out where a color or a keyword goes."
+  },
+  {
+    "question": "css styles.css documentLink",
+    "reason": "`tailwindcss` is a package without a stylesheet in this project."
+  },
+  {
+    "question": ".* rename (script|style|template)(#\\d)?",
+    "reason": "The parts of a component or a page have no other name."
+  },
+  {
+    "question": ".* (rename|references) (from|lib)(#\\d)?",
+    "reason": "A path is changed by moving the file."
+  },
+  {
+    "question": "(typescript|angular) .* (rename|documentHighlight) (ul|li)(#\\d)?",
+    "reason": "The TypeScript compiler's language service does not rename tags of JSX; editing them together works."
+  },
+  {
+    "question": "angular .* rename (users|User)(#\\d)?",
+    "reason": "An imported name gets an alias, as the TypeScript compiler's language service does it by default."
+  },
+  {
+    "question": "angular a.component.ts (references|documentHighlight) .*",
+    "fact": "src/a.component.ts:(6:1[45]|7:\\d+)",
+    "reason": "The other server finds the template's string as well as the name in it, and `null` as a name."
+  },
+  {
+    "question": "angular a.component.ts references click",
+    "reason": "The event's declaration is in a library."
+  },
+  {
+    "question": "angular a.component.ts (hover|definition) (p|i|b|span|click|track|empty)(#\\d)?",
+    "reason": "Gap: templates in the component's file have no help for elements and blocks; those in files of their own do."
+  },
+  {
+    "question": "angular a.component.ts (documentSymbol|diagnostic)",
+    "reason": "Gap: the outline lacks templates in the component's file, and a pipe that is not imported is not reported."
+  },
+  {
+    "question": "(vue|svelte|astro) .* documentSymbol",
+    "fact": "(script|style|script setup|style scoped|user|value|isActive|a)",
+    "reason": "The names in the script and the styles are listed, not the elements around them; variables of blocks are left out."
+  },
+  {
+    "question": "(vue|svelte) .* (definition|references) (div|b|i|p|button|script|lang|ts)(#\\d)?",
+    "reason": "The declaration of an element's type in a library is of no use."
+  },
+  {
+    "question": "(vue|svelte|astro) .* documentHighlight (Child|then|await)(#\\d)?",
+    "reason": "The import of a component is not highlighted from its tag; `then` in `{#await}` is not a part of its own."
+  },
+  {
+    "question": "svelte Child.svelte rename children",
+    "reason": "The other server renames the component's tag, whose content is the property."
+  },
+  {
+    "question": "vue .* documentLink",
+    "reason": "The other server links a class to its rule; go to definition does that."
+  },
+  {
+    "question": "(vue|astro) .* definition active",
+    "reason": "The rule is the definition, not the place itself."
+  },
+  {
+    "question": "vue Child.vue .* (size|small|open)#2",
+    "reason": "Keys of `withDefaults` and the argument of `defineModel` are plain strings and keys."
+  },
+  {
+    "question": "astro .* (definition|references) Astro",
+    "reason": "Gap: the declaration in Astro's types is not found from the global."
+  },
+  {
+    "question": ".* completion .*",
+    "fact": "(.*data-|data-allow-mismatch|!DOCTYPE|</p>|B|</?[a-z]+>|columns: ;|\\{.*\\.\\}|interface Props|getStaticPaths|prerender|hoist|data-astro-rerun|is:inline)",
+    "reason": "Prefixes and snippets without a value."
+  },
+  {
+    "question": "(vue|svelte|astro) completion ¦( #2)?",
+    "reason": "Outside of a script there are no names; the parts of a component are offered when a letter is typed."
+  },
+  {
+    "question": "(vue|svelte|astro) completion <.*",
+    "fact": "[$\\w]+",
+    "reason": "Names of the script and globals that are no components."
+  },
+  {
+    "question": "vue completion .*",
+    "fact": "([:@]|v-(on|bind):|v-).*",
+    "reason": "Directives after another one was started, and hooks of the compiler's own."
+  },
+  {
+    "question": "(vue|svelte) completion (.*\\{\\{ ¦ \\}\\}.*|.*=\"¦\".*|.*\\{ a: ¦ \\}.*|.*pick\\(¦\\).*|comput¦|use¦|.*\\$¦|.*\\{[#:/]?¦.*)",
+    "reason": "Keywords, names of libraries that this project does not import, and globals that a template cannot use."
+  },
+  {
+    "question": "html completion .*role=.*",
+    "fact": "(directory|text|doc-.*|graphics-.*)",
+    "reason": "Deprecated roles, and those of publications."
+  },
+  {
+    "question": "tailwind completion .*",
+    "reason": "Without a prefix the classes are given by group; the other server sends all 23,000. A minus is a part of the label here."
+  },
+  {
+    "question": "svelte completion .*",
+    "fact": "(.*:|(on|bind):.*|await :then|[a-z-]+|\"aria-.*|.*\\?|:global\\(\\)|g)",
+    "reason": "Listeners in the form before version 5 are offered after `on:`; attributes are offered whatever directive was started."
+  }
+]

@@ -1,0 +1,22 @@
+@import "tailwindcss";
+
+@theme {
+  --color-brand: #336699;
+}
+
+:root {
+  --gap: 4px;
+}
+
+.card {
+  margin: var(--gap);
+  background: url("./logo.svg");
+}
+
+.card-title {
+  font-weight: bold;
+}
+
+#main {
+  display: flex;
+}

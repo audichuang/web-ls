@@ -1,0 +1,4 @@
+$v: red;
+@mixin wide($w: 1px) {
+  width: $w;
+}

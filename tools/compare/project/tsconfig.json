@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "target": "es2022",
+    "lib": ["es2022", "dom", "dom.iterable"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "allowJs": true,
+    "jsx": "preserve",
+    "experimentalDecorators": true,
+    "allowArbitraryExtensions": true,
+    "skipLibCheck": true,
+    "types": []
+  },
+  "include": ["src"]
+}

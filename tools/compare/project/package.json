@@ -1,0 +1,12 @@
+{
+  "name": "project",
+  "private": true,
+  "dependencies": {
+    "@angular/common": "*",
+    "@angular/core": "*",
+    "astro": "*",
+    "svelte": "*",
+    "vue": "*"
+  },
+  "devDependencies": { "tailwindcss": "*" }
+}

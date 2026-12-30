@@ -1,0 +1,3 @@
+@w: 10px;
+.m(@a; @b: 2) when (@a > 1) { width: @a }
+.a { .m(1; 2); &:extend(.b); @media (x) { top: 0 } .@{w} { left: ~"x" } }

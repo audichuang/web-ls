@@ -1,0 +1,10 @@
+---
+import Child from "./Child.astro";
+import { users } from "./lib";
+const { title = "a" } = Astro.props;
+---
+<!doctype html>
+<html><body class="card p-4">{users.map((user) => <Child user={user} size="large">{title} 日本</Child>)}
+{title && <b>{title.length}</b>}</body></html>
+<style>.card { color: red }</style>
+<script>const a = 1; console.log(a);</script>
