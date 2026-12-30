@@ -21,10 +21,14 @@ use crate::{Output, with_syntax_tree};
 
 const HELPERS: &str = "\
 type __VLS_Any<T> = 0 extends 1 & T ? true : false;
+declare function $any(value: any): any;
+declare function $safeNavigationMigration<T>(value: T): T;
 declare function __VLS_truthy<T>(value: T): T extends null | undefined | false | 0 | \"\" ? never : T;
 type __VLS_Event<K extends string> = K extends keyof HTMLElementEventMap ? HTMLElementEventMap[K] : any;
 declare function __VLS_dom<K extends string>(tag: K): K extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[K] : any;
 declare function __VLS_each<T>(list: T): __VLS_Any<T> extends true ? any[] : NonNullable<T> extends Iterable<infer U> ? U[] : any[];
+declare function __VLS_target<K extends keyof HTMLElementTagNameMap>(target: unknown): asserts target is typeof import(\"@angular/core\") extends { ɵassertType: any } ? HTMLElementTagNameMap[K] : unknown;
+type __VLS_ClassOf<C> = C extends abstract new (...args: any) => infer I ? abstract new () => I : C;
 type __VLS_Common = typeof import(\"@angular/common\");
 type __VLS_Pipe<K extends string> = __VLS_Common extends { [P in K]: new (...args: any) => { transform: infer F } } ? F : any;
 declare function __VLS_pipe_after<T>(): <R>(result: R) => __VLS_Any<T> extends true ? any : R;
@@ -111,17 +115,11 @@ pub fn inline(file: P<SourceFile>) -> Vec<Output> {
         let is_default =
             class.modifier_nodes().iter().any(|node| node.kind() == SyntaxKind::DefaultKeyword);
         for template in class.modifier_nodes().iter().filter_map(|&node| template_of(node)) {
-            let end = template.end().source_offset().unwrap_or_default() as usize - 1;
-            let start = get_token_pos_of_node(template, file, false) as usize + 1;
-            // With escapes the string's text is not the source's; an unterminated one is still being written.
-            let is_plain = start <= end
-                && !source[start..end].contains('\\')
-                && source.as_bytes()[start - 1] == source.as_bytes()[end];
-            if is_plain {
+            if let Some(span) = plain_text(file, template) {
                 result.push(translate(
                     file.file_name(),
-                    &source[..end],
-                    start,
+                    &source[..span.end as usize],
+                    span.start as usize,
                     module,
                     // `export default class` has no other name for other modules.
                     &[if is_default { "default" } else { name.text() }],
@@ -131,6 +129,105 @@ pub fn inline(file: P<SourceFile>) -> Vec<Output> {
         }
     }
     result
+}
+
+/// The text of a string. None with escapes, where it is not the source's, or for one that is still being written.
+fn plain_text(file: P<SourceFile>, string: P<SyntaxNode>) -> Option<Span> {
+    let source = file.text();
+    let end = string.end().source_offset().unwrap_or_default() as usize - 1;
+    let start = get_token_pos_of_node(string, file, false) as usize + 1;
+    let is_plain = start <= end
+        && !source[start..end].contains('\\')
+        && source.as_bytes()[start - 1] == source.as_bytes()[end];
+    is_plain.then(|| Span::new(start, end))
+}
+
+/// The expressions in templates that use the variables of structural directives, each with the variable.
+///
+/// Angular knows the types of those with `strictTemplates` only. The file is a template or a module.
+pub fn uses_of_context(file: P<SourceFile>, source: &str) -> Vec<(Span, Span)> {
+    let extension = std::path::Path::new(file.file_name()).extension();
+    let templates = if extension.is_some_and(|extension| extension == "html") {
+        vec![Span::new(0, source.len())]
+    } else {
+        let classes = file.statements().nodes().iter();
+        classes
+            .filter(|class| class.kind() == SyntaxKind::ClassDeclaration)
+            .flat_map(|class| class.modifier_nodes())
+            .filter_map(|&node| plain_text(file, template_of(node)?))
+            .collect()
+    };
+    let uses = templates.into_iter().flat_map(|span| {
+        let source = &source[..span.end as usize];
+        let nodes = Parser { source, pos: span.start as usize, open: Vec::new() }.parse();
+        let mut writer = Writer::new(source);
+        writer.view(&nodes);
+        writer.context_uses
+    });
+    uses.collect()
+}
+
+/// Whether a problem at `range` is about one of the variables: in the range, or in what the range is a member of.
+///
+/// The types of an argument and of what is assigned to are also about the called function and the assigned value.
+pub fn is_of_context(uses: &[(Span, Span)], source: &str, range: Span, is_value: bool) -> bool {
+    let (from, to) = (range.start as usize, range.end as usize);
+    uses.iter().any(|(span, name)| {
+        let (start, end) = (span.start as usize, span.end as usize);
+        let is_in = |from: usize, to: usize| {
+            let (from, to) = (from.max(start), to.min(end));
+            from < to && mentions(&source[from..to], name.text(source))
+        };
+        if from < start || from > end {
+            return false;
+        }
+        let rest = &source[to.min(end)..end];
+        let after = rest.trim_start();
+        // `a = b`, `a += b`
+        let equals = after.trim_start_matches(['+', '-', '*', '/', '%', '&', '|', '^', '?']);
+        let is_assigned = equals.starts_with('=') && !equals.starts_with("==");
+        let call = call_of(source.as_bytes(), start, from).filter(|_| !after.starts_with('('));
+        is_in(start_of(source.as_bytes(), start, from), to)
+            || is_value
+                && (call.is_some_and(|at| is_in(start_of(source.as_bytes(), start, at), at))
+                    || is_assigned && is_in(to, to + rest.find(';').unwrap_or(rest.len())))
+    })
+}
+
+/// Where the members and calls start that the one at `pos` ends: at `a` in `a.b(c).d`.
+fn start_of(bytes: &[u8], start: usize, mut pos: usize) -> usize {
+    let mut depth = 0_u32;
+    while pos > start {
+        match bytes[pos - 1] {
+            b')' | b']' => depth += 1,
+            b'(' | b'[' if depth > 0 => depth -= 1,
+            b'.' | b'?' | b'!' | b'_' | b'$' => {}
+            byte if depth > 0 || byte.is_ascii_alphanumeric() || !byte.is_ascii() => {}
+            _ => break,
+        }
+        pos -= 1;
+    }
+    pos
+}
+
+/// Where the arguments start that have one at `pos`.
+fn call_of(bytes: &[u8], start: usize, pos: usize) -> Option<usize> {
+    let mut depth = 0_u32;
+    let mut at = pos;
+    while at > start {
+        at -= 1;
+        match bytes[at] {
+            quote @ (b'"' | b'\'' | b'`') => {
+                at = memchr::memrchr(quote, &bytes[start..at])? + start;
+            }
+            b')' | b']' | b'}' => depth += 1,
+            b'(' if depth == 0 => return Some(at),
+            b'[' | b'{' | b';' if depth == 0 => return None,
+            b'(' | b'[' | b'{' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The string in `@Component({ template: "..." })`.
@@ -179,13 +276,7 @@ fn translate(
     template: Option<&str>,
 ) -> Output {
     let nodes = Parser { source, pos: start, open: Vec::new() }.parse();
-    let mut writer = Writer {
-        source,
-        code: Code::default(),
-        expressions: Vec::new(),
-        guards: Vec::new(),
-        declared: Vec::new(),
-    };
+    let mut writer = Writer::new(source);
     writer.code.push(HELPERS);
     writer.code.push(angular_types::HELPERS);
     for (name, pipe) in PIPES {
@@ -198,12 +289,17 @@ fn translate(
         let interface = angular_types::template_interface(template);
         let _ = writeln!(writer.code.text, "declare global {{ interface {interface} {{}} }}");
         for owner in ["own", "other"] {
-            let _ = write!(class, "{interface} extends {{ {owner}: infer C }} ? C : ");
+            let _ =
+                write!(class, "{interface} extends {{ {owner}: infer C }} ? __VLS_ClassOf<C> : ");
         }
     }
     class.push_str("string extends keyof __VLS_Module ? any : ");
     for name in classes {
-        let _ = write!(class, "__VLS_Module extends {{ {}: infer C }} ? C : ", quoted(name));
+        let _ = write!(
+            class,
+            "__VLS_Module extends {{ {}: infer C }} ? __VLS_ClassOf<C> : ",
+            quoted(name)
+        );
     }
     class.push_str("any");
     let _ = write!(
@@ -215,7 +311,8 @@ fn translate(
         quoted(&format!("./{module}.js"))
     );
     writer.view(&nodes);
-    writer.code.push("}\n}\nexport {};\n");
+    let shared = writer.shared.concat();
+    writer.code.push(&format!("}}\n}}\n{shared}export {{}};\n"));
     let Writer { code, expressions, .. } = writer;
 
     let edits = with_syntax_tree(file_name, &code.text, ".ts", ScriptKind::TS, |file| {
@@ -236,8 +333,8 @@ fn translate(
             let index = expressions.partition_point(|expression| expression.1 < end);
             let is_written = expressions.get(index).is_some_and(|e| e.0 <= start);
             if !is_written
-                || matches!(name, "undefined" | "$any" | "$event")
-                || name.starts_with("__VLS_pipe_")
+                || matches!(name, "undefined" | "$any" | "$event" | "$safeNavigationMigration")
+                || name.starts_with("__VLS_")
             {
                 return;
             }
@@ -541,17 +638,82 @@ struct Writer<'a> {
     guards: Vec<(String, usize)>,
     /// The names that the blocks around the position declare.
     declared: Vec<&'a str>,
+    /// Variables around the position whose types come from the context of a structural directive.
+    context_names: Vec<Span>,
+    /// The expressions with them, once for each.
+    context_uses: Vec<(Span, Span)>,
+    /// Variables around the position with names that TypeScript does not allow. They get a prefix.
+    reserved: Vec<Span>,
+    /// Declarations for after the class.
+    shared: Vec<String>,
 }
 
-impl Writer<'_> {
+impl<'a> Writer<'a> {
+    fn new(source: &'a str) -> Self {
+        Writer {
+            source,
+            code: Code::default(),
+            expressions: Vec::new(),
+            guards: Vec::new(),
+            declared: Vec::new(),
+            context_names: Vec::new(),
+            context_uses: Vec::new(),
+            reserved: Vec::new(),
+            shared: Vec::new(),
+        }
+    }
+
+    /// Writes `const name`.
+    fn declare(&mut self, name: Span) {
+        self.code.push("const ");
+        let text = name.text(self.source);
+        if KEYWORDS.contains(&text) || STRICT_KEYWORDS.contains(&text) {
+            self.code.mapped(&format!("__VLS_{text}"), name, Kind::ALIAS, Feature::All);
+            self.reserved.push(name);
+        } else {
+            self.code.copy(self.source, name, Feature::All);
+        }
+        self.declared.push(text);
+    }
+
+    /// Where names in an expression need a prefix, and which: variables, or members of the component.
+    fn prefixes(&self, text: &str) -> Vec<(usize, &'static str)> {
+        let is_variable =
+            |word: &str| self.reserved.iter().any(|name| name.text(self.source) == word);
+        let names = keyword_names(text, |word| KEYWORDS.contains(&word) || is_variable(word));
+        let names = names
+            .into_iter()
+            .map(|(at, word)| (at, if is_variable(word) { "__VLS_" } else { "this." }));
+        names.collect()
+    }
+
+    /// Notes that the type of a variable comes from that of a value.
+    fn derive(&mut self, name: Span, value: Span) {
+        if self
+            .context_uses
+            .iter()
+            .any(|(used, _)| used.start < value.end && value.start < used.end)
+        {
+            self.context_names.push(name);
+        }
+    }
+
     fn copy(&mut self, span: Span) {
         let start = self.code.len();
         let mut from = span.start as usize;
-        for name in keyword_names(span.text(self.source)) {
+        for (name, prefix) in self.prefixes(span.text(self.source)) {
             let at = span.start as usize + name;
             self.code.copy(self.source, Span::new(from, at), Feature::All);
-            self.code.push("this.");
             from = at;
+            if prefix == "this." {
+                // A problem with the whole name starts here.
+                self.code.mapped(prefix, Span::new(at, at), Kind::ATOM, Feature::None);
+            } else {
+                from += self.source[at..].find(|c| !is_word(c)).unwrap_or(self.source.len() - at);
+                let name = Span::new(at, from);
+                let text = format!("{prefix}{}", name.text(self.source));
+                self.code.mapped(&text, name, Kind::ALIAS, Feature::All);
+            }
         }
         self.code.copy(self.source, Span::new(from, span.end as usize), Feature::All);
         self.expressions.push((start, self.code.len()));
@@ -561,7 +723,13 @@ impl Writer<'_> {
     fn expression(&mut self, span: Span) {
         self.code.push("(");
         self.content(span);
-        self.code.push(")");
+        self.end(span, ")");
+    }
+
+    /// Closes what an expression is in. One that ends too early has its problem here.
+    fn end(&mut self, expression: Span, closing: &str) {
+        let end = Span { start: expression.end, end: expression.end };
+        self.code.mapped(closing, end, Kind::ATOM, Feature::None);
     }
 
     fn statement(&mut self, span: Span) {
@@ -576,6 +744,11 @@ impl Writer<'_> {
     /// In handlers and `track` Angular has no pipes: a `|` stays what it is, which is an error, too.
     fn content_with(&mut self, span: Span, has_pipes: bool) {
         let text = span.text(self.source);
+        for &name in &self.context_names {
+            if mentions(text, name.text(self.source)) {
+                self.context_uses.push((span, name));
+            }
+        }
         match closers(text) {
             None => self.code.push("undefined"),
             Some(_) if text.trim().is_empty() => {
@@ -646,7 +819,8 @@ impl Writer<'_> {
     /// The code of a whole expression, to repeat it without a place in the source.
     fn repeated(&mut self, span: Span) -> Option<String> {
         let text = span.text(self.source);
-        if text.trim().is_empty() || !closers(text)?.is_empty() {
+        // A mistake would be shown again, where no source is: `user.` still needs a name.
+        if text.trim().is_empty() || is_unfinished(text) || !closers(text)?.is_empty() {
             return None;
         }
         let code = std::mem::take(&mut self.code);
@@ -661,20 +835,14 @@ impl Writer<'_> {
         span.map_or_else(Vec::new, |span| split_top_level(self.source, span, b';'))
     }
 
-    /// Writes `const name`.
-    fn declare(&mut self, name: Span) {
-        self.code.push("const ");
-        self.code.copy(self.source, name, Feature::All);
-        self.declared.push(name.text(self.source));
-    }
-
     /// Writes the contents of a view: an element's `#name` can be used anywhere in it.
     fn view(&mut self, nodes: &[Node]) {
-        self.references(nodes);
+        self.references(nodes, &mut Vec::new());
         self.nodes(nodes);
     }
 
-    fn references(&mut self, nodes: &[Node]) {
+    /// Declares the names of elements in a view, but for those in `seen`: the first one with a name has it.
+    fn references(&mut self, nodes: &[Node], seen: &mut Vec<&'a str>) {
         for node in nodes {
             let Node::Element(element) = node else {
                 continue;
@@ -685,6 +853,7 @@ impl Writer<'_> {
                     .attributes
                     .iter()
                     .any(|(name, _)| name.text(self.source).starts_with('*'));
+            let mut names = Vec::new();
             for &(name, value) in &element.attributes {
                 let text = name.text(self.source);
                 let variable = Span { start: name.start + 1, end: name.end };
@@ -695,6 +864,12 @@ impl Writer<'_> {
                 {
                     continue;
                 }
+                // Twice in one element is a mistake.
+                let is_twice = names.contains(&&text[1..]);
+                names.push(&text[1..]);
+                if seen.contains(&&text[1..]) && !is_twice {
+                    continue;
+                }
                 self.declare(variable);
                 let is_element = value.is_none() && !tag.contains('-');
                 self.code.push(&if is_element {
@@ -703,8 +878,9 @@ impl Writer<'_> {
                     " = {} as any;\n".to_string()
                 });
             }
+            seen.extend(names);
             if !is_own_view {
-                self.references(&element.children);
+                self.references(&element.children, seen);
             }
         }
     }
@@ -717,7 +893,12 @@ impl Writer<'_> {
                 Node::Interpolation(span) => self.statement(*span),
                 Node::Element(element) => self.element(element),
                 Node::Block { name, parameters, children } => {
+                    let scope = (self.context_names.len(), self.reserved.len());
                     self.block(name, *parameters, children, &mut chain);
+                    if *name != "let" {
+                        self.context_names.truncate(scope.0);
+                        self.reserved.truncate(scope.1);
+                    }
                 }
             }
         }
@@ -743,7 +924,9 @@ impl Writer<'_> {
                     if is_identifier(variable.text(self.source)) {
                         self.declare(variable);
                         self.code.push(" = ");
-                        self.statement(Span::new(start + equals + 1, span.end as usize));
+                        let value = Span::new(start + equals + 1, span.end as usize);
+                        self.statement(value);
+                        self.derive(variable, value);
                     }
                 }
             }
@@ -759,8 +942,21 @@ impl Writer<'_> {
                     .extend(chain.iter().map(|text| (format!("if ({text}\n) return;\n"), at)));
                 let parts = parameters.map(|span| split_top_level(self.source, span, b';'));
                 let condition = parts.as_ref().and_then(|parts| parts.first().copied());
+                // `@if (value; as name)`
+                let aliases: Vec<Span> = parts
+                    .iter()
+                    .flatten()
+                    .skip(1)
+                    .filter_map(|part| {
+                        let part = part.trimmed(self.source);
+                        let alias = part.text(self.source).strip_prefix("as ")?.trim_start();
+                        Some(Span::new(part.end as usize - alias.len(), part.end as usize))
+                    })
+                    .collect();
+                let is_stored = condition
+                    .is_some_and(|condition| self.is_stored(condition, aliases.iter().copied()));
                 if let Some(condition) = condition.filter(|_| name != "else") {
-                    self.condition(condition);
+                    self.condition(condition, is_stored);
                     let text = self.repeated(condition);
                     if let Some(text) = &text {
                         self.guards
@@ -772,14 +968,9 @@ impl Writer<'_> {
                     chain.push("false".to_string());
                 }
                 self.code.push("{\n");
-                // `@if (value; as name)`
-                for part in parts.iter().flatten().skip(1) {
-                    let part = part.trimmed(self.source);
-                    if let (Some(alias), Some(condition)) =
-                        (part.text(self.source).strip_prefix("as "), condition)
-                    {
-                        let start = part.end as usize - alias.trim_start().len();
-                        self.alias(Span::new(start, part.end as usize), condition);
+                if let Some(condition) = condition {
+                    for alias in aliases {
+                        self.alias(alias, condition, is_stored);
                     }
                 }
                 self.view(children);
@@ -792,8 +983,7 @@ impl Writer<'_> {
             "for" => {
                 let parts = self.statements_of(parameters);
                 let head = parts.first().copied();
-                self.each(head, " of ");
-                self.code.push("{\n");
+                self.each(head);
                 for name in ["$index", "$count"] {
                     self.code.push(&format!("const {name} = 0 as number;\n"));
                     self.declared.push(name);
@@ -802,24 +992,31 @@ impl Writer<'_> {
                     self.code.push(&format!("const {name} = false as boolean;\n"));
                     self.declared.push(name);
                 }
-                for part in parts.iter().skip(1) {
-                    let part = part.trimmed(self.source);
-                    let text = part.text(self.source);
-                    if text.starts_with("track") {
-                        let key = Span::new(part.start as usize + 5, part.end as usize);
-                        self.code.push("(");
-                        self.content_with(key, false);
-                        self.code.push(");\n");
-                    } else if text.starts_with("let ") {
-                        // `let i = $index, isLast = $last`
-                        let list = Span::new(part.start as usize + 4, part.end as usize);
-                        for declaration in split_top_level(self.source, list, b',') {
-                            self.declaration(declaration);
-                        }
-                    }
+                let parts = || parts.iter().skip(1).map(|part| part.trimmed(self.source));
+                // `track` can use a name for `$index`, also one that is after it.
+                let is_index = |span: &Span| span.text(self.source).trim_end().ends_with("$index");
+                let (indexes, others): (Vec<Span>, Vec<Span>) = parts()
+                    .filter(|part| part.text(self.source).starts_with("let "))
+                    .map(|part| Span { start: part.start + 4, end: part.end })
+                    .flat_map(|list| split_top_level(self.source, list, b','))
+                    .partition(is_index);
+                let keys: Vec<Span> = parts()
+                    .filter(|part| part.text(self.source).starts_with("track"))
+                    .map(|part| Span { start: part.start + 5, end: part.end })
+                    .collect();
+                for declaration in indexes {
+                    self.declaration(declaration);
+                }
+                for key in keys {
+                    self.code.push("(");
+                    self.content_with(key, false);
+                    self.code.push(");\n");
+                }
+                for declaration in others {
+                    self.declaration(declaration);
                 }
                 self.view(children);
-                self.code.push("}\n");
+                self.code.push("}\n}\n");
             }
             "switch" => {
                 self.code.push("switch ");
@@ -864,10 +1061,17 @@ impl Writer<'_> {
         }
     }
 
-    /// Writes `if (condition)`. A condition with pipes goes through a variable, so that its name can have its type.
-    fn condition(&mut self, condition: Span) {
+    /// Whether the value of a condition with these names has to go through a variable: one with pipes, or with a name that
+    /// is also the one for the value.
+    fn is_stored(&self, condition: Span, mut names: impl Iterator<Item = Span>) -> bool {
+        let text = condition.text(self.source);
+        has_pipe(text) || names.any(|name| mentions(text, name.text(self.source)))
+    }
+
+    /// Writes `if (condition)`.
+    fn condition(&mut self, condition: Span, is_stored: bool) {
         self.code.push("if (");
-        if has_pipe(condition.text(self.source)) {
+        if is_stored {
             self.code.push("__VLS_condition = ");
         }
         self.expression(condition);
@@ -875,19 +1079,24 @@ impl Writer<'_> {
     }
 
     /// Declares the name of a condition's value, in the block that depends on it.
-    fn alias(&mut self, name: Span, value: Span) {
+    fn alias(&mut self, name: Span, value: Span, is_stored: bool) {
         if !is_identifier(name.text(self.source)) {
             return;
         }
+        self.derive(name, value);
         self.declare(name);
         let text = value.text(self.source);
-        if has_pipe(text) {
+        if is_stored {
             self.code.push(" = __VLS_condition;\n");
         } else {
             // Written again: a name in it is narrowed here, and the function does so for a call.
             self.code.push(" = __VLS_truthy(");
             let start = self.code.len();
-            self.code.push(&format!("{}\n", escaped(text)));
+            let mut escaped = text.to_string();
+            for (name, prefix) in self.prefixes(text).into_iter().rev() {
+                escaped.insert_str(name, prefix);
+            }
+            self.code.push(&format!("{escaped}\n"));
             self.expressions.push((start, self.code.len()));
             self.code.push(");\n");
         }
@@ -899,124 +1108,246 @@ impl Writer<'_> {
         let equals = text.find('=').unwrap_or(text.len());
         let start = span.start as usize;
         let name = Span::new(start, start + equals).trimmed(self.source);
-        if !is_identifier(name.text(self.source)) {
-            return;
-        }
         let value = text.get(equals + 1..).unwrap_or_default().trim().trim_start_matches('$');
-        self.declare(name);
-        self.code.push(match value {
-            "index" | "count" => " = 0 as number;\n",
-            "first" | "last" | "even" | "odd" => " = false as boolean;\n",
-            _ => " = {} as any;\n",
-        });
+        self.constant(name, loop_variable(value));
     }
 
-    /// The head of a loop over `item of list`.
-    fn each(&mut self, head: Option<Span>, separator: &str) {
+    /// Opens the two blocks of a loop over `item of list`.
+    fn each(&mut self, head: Option<Span>) {
+        self.code.push("{\n");
         let parts = head.and_then(|head| {
-            let found = head.text(self.source).find(separator)?;
+            let found = head.text(self.source).find(" of ")?;
             let start = head.start as usize;
             let item = Span::new(start, start + found).trimmed(self.source);
             is_identifier(item.text(self.source))
-                .then(|| (item, Span::new(start + found + separator.len(), head.end as usize)))
+                .then(|| (item, Span::new(start + found + 4, head.end as usize)))
         });
         if let Some((item, list)) = parts {
-            self.code.push("for (const ");
-            self.code.copy(self.source, item, Feature::All);
-            self.declared.push(item.text(self.source));
-            self.code.push(" of __VLS_each");
-            self.expression(list);
-            self.code.push(") ");
+            // The list is not about the item, which can have a name in it.
+            self.code.push("const __VLS_list = __VLS_each");
+            self.statement(list);
+            self.code.push("for (");
+            self.declare(item);
+            self.code.push(" of __VLS_list) ");
+            self.derive(item, list);
         } else if let Some(head) = head {
             self.statement(head);
         }
+        self.code.push("{\n");
     }
 
-    /// Opens the block of `*ngIf="..."`, `*ngFor="..."` and the like.
-    fn structural(&mut self, name: Span, value: Option<Span>) {
+    /// Opens the blocks of `*ngIf="..."`, `*ngFor="..."` and the like, and returns how many.
+    fn structural(&mut self, name: Span, value: Option<Span>) -> usize {
         let source = self.source;
-        // Here a comma separates like a semicolon, and ends a pipe.
-        let parts: Vec<Span> = self
-            .statements_of(value)
-            .into_iter()
-            .flat_map(|part| {
-                if has_pipe(part.text(source)) {
-                    split_top_level(source, part, b',')
-                } else {
-                    vec![part]
-                }
-            })
-            .collect();
-        let first = parts.first().copied();
-        match name.text(source) {
-            "*ngIf" => {
-                let Some(first) = first else {
+        let directive = &name.text(source)[1..];
+        let Microsyntax { inputs, variables } = microsyntax(source, directive, value);
+        // `value as` still needs a name.
+        for variable in variables.iter().filter(|variable| variable.name.start == variable.name.end)
+        {
+            self.statement(variable.name);
+        }
+        let find = |input: &str| {
+            inputs.iter().position(|(name, _)| name.strip_prefix(directive) == Some(input))
+        };
+        match directive {
+            "ngIf" => {
+                let Some(condition) = find("").map(|i| inputs[i].1) else {
                     self.code.push("{\n");
-                    return;
-                };
-                // `*ngIf="value as name"`
-                let text = first.text(source);
-                let (condition, alias) = match text.rfind(" as ") {
-                    Some(found) => {
-                        let start = first.start as usize;
-                        let alias = Span::new(start + found + 4, first.end as usize);
-                        (Span::new(start, start + found), Some(alias.trimmed(source)))
+                    for variable in &variables {
+                        self.constant(variable.name, "{} as any");
                     }
-                    None => (first, None),
+                    return 1;
                 };
-                self.condition(condition);
+                let is_stored = self.is_stored(condition, variables.iter().map(|v| v.name));
+                self.condition(condition, is_stored);
                 self.code.push("{\n");
                 if let Some(text) = self.repeated(condition) {
                     self.guards.push((format!("if (!({text}\n)) return;\n"), self.declared.len()));
                 }
-                if let Some(alias) = alias {
-                    self.alias(alias, condition);
+                for variable in &variables {
+                    self.alias(variable.name, condition, is_stored);
+                    if variable.member == "$implicit" || variable.key.is_some() {
+                        self.context_names.push(variable.name);
+                    }
                 }
+                for &(_, value) in &inputs[1..] {
+                    self.statement(value);
+                }
+                1
             }
-            "*ngFor" => {
-                let head = first.map(|first| {
-                    let first = first.trimmed(source);
-                    let skipped = if first.text(source).starts_with("let ") { 4 } else { 0 };
-                    Span { start: first.start + skipped, end: first.end }
+            "ngFor" => {
+                self.code.push("{\n");
+                let list = find("Of");
+                if let Some(list) = list {
+                    self.code.push("const __VLS_list = ");
+                    self.statement(inputs[list].1);
+                }
+                let mut items = variables.iter().filter(|variable| variable.member == "$implicit");
+                let item = items.next().filter(|v| is_identifier(v.name.text(source)));
+                if let Some(item) = item
+                    && list.is_some()
+                {
+                    self.code.push("for (");
+                    self.declare(item.name);
+                    self.code.push(" of __VLS_each(__VLS_list)) ");
+                }
+                self.code.push("{\n");
+                // Another `let` is the item, too.
+                let first = item.map(|item| {
+                    let text = item.name.text(source);
+                    let prefix = self.prefixes(text).first().map_or("", |&(_, prefix)| prefix);
+                    (item.name, format!("{prefix}{text}"))
                 });
-                self.each(head, " of ");
-                self.code.push("{\n");
-            }
-            _ => {
-                self.code.push("{\n");
-                // `*directive="expression; let name"`
-                if let Some(first) = first.filter(|first| {
-                    let text = first.text(source).trim_start();
-                    !text.is_empty() && !text.starts_with("let ")
-                }) {
-                    self.statement(first);
+                for variable in &variables {
+                    let value = match (variable.member.as_str(), &first) {
+                        ("$implicit", Some((name, _))) if name.start == variable.name.start => {
+                            continue;
+                        }
+                        ("$implicit", Some((_, item))) if list.is_some() => {
+                            self.context_names.push(variable.name);
+                            item
+                        }
+                        ("ngForOf", _) if list.is_some() => {
+                            self.context_names.push(variable.name);
+                            "__VLS_list!"
+                        }
+                        (member, _) => loop_variable(member),
+                    };
+                    self.constant(variable.name, value);
                 }
+                if let Some(list) = list {
+                    for variable in &variables {
+                        if matches!(variable.member.as_str(), "$implicit" | "ngForOf") {
+                            self.derive(variable.name, inputs[list].1);
+                        }
+                    }
+                }
+                for (i, &(_, value)) in inputs.iter().enumerate() {
+                    if Some(i) != list {
+                        self.statement(value);
+                    }
+                }
+                2
+            }
+            _ => self.directive(directive, &inputs, &variables),
+        }
+    }
+
+    /// Opens the blocks of a directive that is not built into Angular's syntax. Its class says which types the variables
+    /// have (`ngTemplateContextGuard`) and what is known where the template is shown (`ngTemplateGuard_input`).
+    fn directive(
+        &mut self,
+        directive: &str,
+        inputs: &[(String, Span)],
+        variables: &[Variable],
+    ) -> usize {
+        let source = self.source;
+        self.code.push("{\n");
+        let inputs = match inputs {
+            [(_, value), rest @ ..] if value.text(source).trim().is_empty() => rest,
+            _ => inputs,
+        };
+        let mut values = String::new();
+        for (i, (input, value)) in inputs.iter().enumerate() {
+            if !variables.is_empty() {
+                self.code.push(&format!("const __VLS_value{i} = "));
+                let _ = write!(values, "{}: __VLS_value{i}, ", quoted(input));
+            }
+            self.statement(*value);
+        }
+        // Only a name can become narrower.
+        let conditions: Vec<_> = inputs
+            .iter()
+            .filter(|(_, value)| {
+                let text = value.text(source).trim_start();
+                !text.starts_with(['"', '\'', '`', '[', '{']) && !has_pipe(text)
+            })
+            .filter_map(|(input, value)| Some((input, self.repeated(*value)?)))
+            .collect();
+        if variables.is_empty() && conditions.is_empty() {
+            return 1;
+        }
+        if inputs.first().is_none_or(|(input, _)| input != directive) {
+            // Like an attribute without a value.
+            let _ = write!(values, "{}: \"\", ", quoted(directive));
+        }
+        // What the values have no part in is the same for all uses of the directive.
+        let types = lookup("Directive", directive);
+        let name = interface("Directive", directive);
+        let mut context = format!("{name}_context");
+        if !variables.is_empty() {
+            self.share(format!(
+                "const {name}_infer = __VLS_contextOf<{types}>()(__VLS_contextGuard<{types}>());\n"
+            ));
+            let is_shared = !values.contains("__VLS_value");
+            if !is_shared {
+                context = "__VLS_context".to_string();
+            }
+            let declaration = format!(
+                "const {context} = {name}_infer({{ ...__VLS_inputs<{types}>(), {values}}});\n"
+            );
+            if is_shared {
+                self.share(declaration);
+            } else {
+                self.code.push(&declaration);
             }
         }
-        for (i, part) in parts.iter().enumerate() {
-            let part = part.trimmed(source);
-            let text = part.text(source);
-            if let Some(rest) = text.strip_prefix("let ") {
-                if i > 0 || name.text(source) != "*ngFor" {
-                    let start = part.end as usize - rest.len();
-                    self.declaration(Span::new(start, part.end as usize));
-                }
-            } else if i > 0 {
-                // `trackBy: function`, `else template`, `index as i`
-                if let Some((value, alias)) = text.split_once(" as ") {
-                    let start = part.end as usize - alias.len();
-                    let alias = Span::new(start, part.end as usize).trimmed(source);
-                    if is_identifier(alias.text(source)) {
-                        self.declare(alias);
-                        self.code.push(match value.trim() {
-                            "index" | "count" => " = 0 as number;\n",
-                            _ => " = false as boolean;\n",
-                        });
-                    }
-                } else if let Some(length) = text.find([':', ' ']) {
-                    self.statement(Span::new(part.start as usize + length + 1, part.end as usize));
-                }
+        // What is known in the template is not after it.
+        self.code.push("if (__VLS_shown) {\n");
+        let has_conditions = !conditions.is_empty();
+        for (input, text) in conditions {
+            let stop = format!("{}_stop", interface("Directive", &format!("{directive} {input}")));
+            let input = quoted(input);
+            self.share(format!("declare const {stop}: __VLS_Stop<{types}, {input}>;\n"));
+            self.share(format!("const {stop}_is = __VLS_guard<{types}, {input}>();\n"));
+            let guard = format!(
+                "if (!({text}\n)) {stop}();\nif (!{stop}_is(null!, ({text}\n))) __VLS_never();\n"
+            );
+            let start = self.code.len();
+            self.code.push(&guard);
+            self.expressions.push((start, self.code.len()));
+            self.guards.push((guard, self.declared.len()));
+        }
+        // The conditions are not about the variables.
+        self.code.push(if has_conditions { "{\n" } else { "" });
+        for Variable { name, member, key } in variables {
+            if !is_identifier(name.text(source)) {
+                continue;
             }
+            self.context_names.push(*name);
+            self.declare(*name);
+            self.code.push(&format!(" = {context}"));
+            match key {
+                Some(key) if is_identifier(member) => {
+                    self.code.push(".");
+                    self.code.copy(source, *key, Feature::All);
+                    // Without the type of the context any member is right, too.
+                    self.context_uses.push((*key, *key));
+                }
+                _ if is_identifier(member) => {
+                    self.code.push(".");
+                    self.code.mapped(member, *name, Kind::ATOM, Feature::None);
+                    self.context_uses.push((*name, *name));
+                }
+                _ => self.code.push(&format!("[{}]", quoted(member))),
+            }
+            self.code.push(";\n");
+        }
+        2 + usize::from(has_conditions)
+    }
+
+    /// Adds a declaration to the module, once.
+    fn share(&mut self, declaration: String) {
+        if !self.shared.contains(&declaration) {
+            self.shared.push(declaration);
+        }
+    }
+
+    /// `const name = value`
+    fn constant(&mut self, name: Span, value: &str) {
+        if is_identifier(name.text(self.source)) {
+            self.declare(name);
+            self.code.push(&format!(" = {value};\n"));
         }
     }
 
@@ -1024,16 +1355,21 @@ impl Writer<'_> {
         let source = self.source;
         let tag = element.tag.text(source);
         let depth = self.guards.len();
-        let declared = self.declared.len();
+        let scope = (self.declared.len(), self.context_names.len(), self.reserved.len());
         let structural =
             element.attributes.iter().find(|(name, _)| name.text(source).starts_with('*'));
-        match structural {
-            Some(&(name, value)) => self.structural(name, value),
-            None => self.code.push("{\n"),
-        }
+        let blocks = if let Some(&(name, value)) = structural {
+            self.structural(name, value)
+        } else {
+            self.code.push("{\n");
+            1
+        };
         let is_view = structural.is_some() || tag == "ng-template";
+        let mut seen: Vec<&str> = Vec::new();
         if structural.is_some() {
-            self.references(&element.children);
+            let names = element.attributes.iter().map(|(name, _)| name.text(source));
+            seen.extend(names.filter_map(|name| name.strip_prefix('#')));
+            self.references(&element.children, &mut seen);
         }
         // Names of the element itself, in its own view.
         for &(name, value) in &element.attributes {
@@ -1069,14 +1405,22 @@ impl Writer<'_> {
                 self.attribute(element, name, value);
             }
         }
-        if is_view && structural.is_none() {
+        if !is_view {
+            // `@let` in an element is for the rest of the view.
+            self.code.push("}\n");
+            self.nodes(&element.children);
+            return;
+        }
+        if structural.is_none() {
             self.view(&element.children);
         } else {
             self.nodes(&element.children);
         }
-        self.code.push("}\n");
+        self.code.push(&"}\n".repeat(blocks));
         self.guards.truncate(depth);
-        self.declared.truncate(declared);
+        self.declared.truncate(scope.0);
+        self.context_names.truncate(scope.1);
+        self.reserved.truncate(scope.2);
     }
 
     /// Refers to the member of a component or directive that an attribute in brackets names.
@@ -1126,7 +1470,8 @@ impl Writer<'_> {
         } else {
             ("", 0, "")
         };
-        if !is_identifier(inner) || value.text(self.source).trim().is_empty() {
+        let is_empty = value.text(self.source).trim().is_empty();
+        if !is_identifier(inner) || is_empty && brackets == 2 {
             self.statement(value);
             return;
         }
@@ -1138,6 +1483,11 @@ impl Writer<'_> {
             "__VLS_accept<{check}<__VLS_Component, __VLS_Directives, {}>>",
             quoted(inner)
         ));
+        if is_empty {
+            self.code.push("(");
+            self.code.mapped("undefined", value, Kind::ATOM, Feature::None);
+            self.code.push(");\n");
+        }
         self.statement(value);
     }
 
@@ -1171,6 +1521,11 @@ impl Writer<'_> {
             // `keyup.enter` is a `keyup` event, but not an output `keyup`. Other elements can have outputs with the
             // names of events.
             let output = quoted(event);
+            // Without content it can only be the element itself. Angular knows that since 20.2.
+            let tag = element.tag.text(source);
+            let has_target = VOID_ELEMENTS.contains(&tag)
+                && !event.contains(':')
+                && mentions(value.text(source), "target");
             let event = event.split('.').next().unwrap_or_default();
             let event = quoted(event.split(':').next_back().unwrap_or_default());
             let kind = if element.tag.text(source).contains('-') {
@@ -1185,6 +1540,9 @@ impl Writer<'_> {
                 )
             };
             self.code.push(&format!("(($event: {kind}) => {{\n"));
+            if has_target {
+                self.code.push(&format!("__VLS_target<{}>($event.target);\n", quoted(tag)));
+            }
             for (guard, at) in self.guards.clone() {
                 if is_hidden(&guard, &self.declared[at..]) {
                     continue;
@@ -1194,7 +1552,8 @@ impl Writer<'_> {
                 self.expressions.push((start, self.code.len()));
             }
             self.content_with(value, false);
-            self.code.push("});\n");
+            self.end(value, "}");
+            self.code.push(");\n");
         } else if text.starts_with('[') || text.starts_with("bind-") {
             // An animation can be named without a state.
             if !value.text(source).trim().is_empty() || !text.starts_with("[@") {
@@ -1226,8 +1585,12 @@ const KEYWORDS: [&str; 27] = [
     "switch", "throw", "try", "while", "with", "yield", "await",
 ];
 
-/// Where members of the component with such names start, as in `delete.emit()`.
-fn keyword_names(text: &str) -> Vec<usize> {
+/// Words that cannot be the name of a variable in a class, either.
+const STRICT_KEYWORDS: [&str; 8] =
+    ["implements", "interface", "let", "package", "private", "protected", "public", "static"];
+
+/// The names in an expression that `is_searched` is true for, and where they start, as in `delete.emit()`.
+fn keyword_names(text: &str, is_searched: impl Fn(&str) -> bool) -> Vec<(usize, &str)> {
     let mut result = Vec::new();
     let mut pos = 0;
     while let Some(first) = text[pos..].chars().next() {
@@ -1245,32 +1608,41 @@ fn keyword_names(text: &str) -> Vec<usize> {
         let before = text[..pos].trim_end();
         let is_key =
             before.ends_with(['{', ',']) && text[pos + length..].trim_start().starts_with(':');
-        if !is_key && !before.ends_with('.') && KEYWORDS.contains(&&text[pos..pos + length]) {
-            result.push(pos);
+        if !is_key && !before.ends_with('.') && is_searched(&text[pos..pos + length]) {
+            result.push((pos, &text[pos..pos + length]));
         }
         pos += length;
     }
     result
 }
 
-fn escaped(text: &str) -> std::borrow::Cow<'_, str> {
-    let names = keyword_names(text);
-    if names.is_empty() {
-        return text.into();
-    }
-    let mut result = String::with_capacity(text.len() + names.len() * 5);
-    let mut from = 0;
-    for name in names {
-        result.push_str(&text[from..name]);
-        result.push_str("this.");
-        from = name;
-    }
-    result.push_str(&text[from..]);
-    result.into()
-}
-
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '$')
+}
+
+/// Whether something is missing after an operator, as in `user.` or `find(user && )`.
+fn is_unfinished(text: &str) -> bool {
+    let is_operator = |c| ".+-*%&|^?:<>=".contains(c);
+    let mut quote = None;
+    let mut last = ' ';
+    for c in text.chars() {
+        if quote.is_some() {
+            quote = quote.filter(|&quote| c != quote || last == '\\');
+        } else if c.is_whitespace() {
+            continue;
+        } else if matches!(c, '"' | '\'' | '`') {
+            quote = Some(c);
+        } else if matches!(c, ')' | ']' | '}' | ',' | ';') && is_operator(last) {
+            return true;
+        }
+        last = c;
+    }
+    is_operator(last) || last == '/'
+}
+
+/// Whether the text has the name in it.
+pub fn mentions(text: &str, name: &str) -> bool {
+    text.split(|c| !is_word(c)).any(|word| word == name)
 }
 
 /// Whether there can be a pipe in the text: a `|` that is not a part of `||`.
@@ -1284,7 +1656,9 @@ fn has_pipe(text: &str) -> bool {
 fn is_hidden(condition: &str, declared: &[&str]) -> bool {
     !declared.is_empty()
         && condition.contains("__VLS_")
-        && condition.split(|c| !is_word(c)).any(|word| declared.contains(&word))
+        && condition
+            .split(|c| !is_word(c))
+            .any(|word| declared.contains(&word.trim_start_matches("__VLS_")))
 }
 
 /// An expression, with the pipes in it from left to right. A pipe before another one is in the value of that.
@@ -1445,6 +1819,122 @@ impl Pipes<'_> {
         Expression { span: Span::new(start, self.pos), pipes }
     }
 
+    fn rest(&self) -> &str {
+        &self.source[self.pos.min(self.bytes.len())..self.bytes.len()]
+    }
+
+    fn space(&mut self) {
+        self.pos += self.rest().len() - self.rest().trim_start().len();
+    }
+
+    /// Skips the word if it is the next one.
+    fn word(&mut self, word: &str) -> bool {
+        self.space();
+        let is_next = self.rest().strip_prefix(word).is_some_and(|rest| !rest.starts_with(is_word));
+        if is_next {
+            self.pos += word.len();
+        }
+        is_next
+    }
+
+    /// The name of a variable or a member of a structural directive's context.
+    fn key(&mut self) -> Span {
+        self.space();
+        let start = self.pos;
+        let rest = self.rest();
+        self.pos += rest.find(|c| !is_word(c) && c != '-').unwrap_or(rest.len());
+        Span::new(start, self.pos)
+    }
+
+    /// The value for an input of a structural directive, and its name after `as`.
+    fn binding(&mut self, input: String, result: &mut Microsyntax) {
+        self.space();
+        if self.peek() == Some(b':') {
+            self.pos += 1;
+        }
+        let start = self.pos;
+        if !self.word("let") && !self.word("as") {
+            self.pos = start;
+            self.value();
+            result.inputs.push((input.clone(), Span::new(start, self.pos)));
+        } else {
+            self.pos = start;
+        }
+        if self.word("as") {
+            let name = self.key();
+            result.variables.push(Variable { name, member: input, key: None });
+        }
+    }
+
+    /// Skips an expression that a word can follow: `list | slice: 1 as name`.
+    fn value(&mut self) {
+        // Whether the next word is not a part of the expression.
+        let mut is_complete = false;
+        while let Some(byte) = self.peek() {
+            let next = self.rest().chars().next().unwrap_or_default();
+            if next.is_whitespace() {
+                self.pos += next.len_utf8();
+            } else if is_word(next) {
+                let rest = self.rest();
+                let word = &rest[..rest.find(|c| !is_word(c)).unwrap_or(rest.len())];
+                let before = self.bytes[..self.pos].trim_ascii_end();
+                let is_member = before.ends_with(b".") && !before.ends_with(b"...");
+                let is_operator = !is_member && matches!(word, "in" | "instanceof");
+                if is_complete && !is_operator {
+                    return;
+                }
+                is_complete = is_member || !is_operator && !matches!(word, "typeof" | "void");
+                self.pos += word.len();
+            } else {
+                match byte {
+                    b';' | b',' | b')' | b']' | b'}' => return,
+                    b'"' | b'\'' | b'`' => {
+                        self.string(byte, &mut Vec::new());
+                        is_complete = true;
+                    }
+                    b'(' | b'[' | b'{' => {
+                        self.pos += 1;
+                        self.list(&mut Vec::new());
+                        self.pos += 1;
+                        is_complete = true;
+                    }
+                    // `/,/.test(value)`
+                    b'/' if !is_complete => {
+                        self.pattern();
+                        is_complete = true;
+                    }
+                    // `value!`
+                    b'!' if is_complete && self.bytes.get(self.pos + 1) != Some(&b'=') => {
+                        self.pos += 1;
+                    }
+                    _ => {
+                        self.pos += next.len_utf8();
+                        is_complete = false;
+                    }
+                }
+            }
+        }
+        self.pos = self.pos.min(self.bytes.len());
+    }
+
+    /// A regular expression.
+    fn pattern(&mut self) {
+        let mut is_in_set = false;
+        self.pos += 1;
+        while let Some(byte) = self.peek() {
+            self.pos += 1;
+            match byte {
+                b'\\' => self.pos += 1,
+                b'[' => is_in_set = true,
+                b']' => is_in_set = false,
+                b'/' if !is_in_set => break,
+                _ => {}
+            }
+        }
+        let rest = self.rest();
+        self.pos += rest.find(|c| !is_word(c)).unwrap_or(rest.len());
+    }
+
     /// A string, with the pipes in the substitutions of a template.
     fn string(&mut self, quote: u8, pipes: &mut Vec<Pipe>) {
         self.pos += 1;
@@ -1461,6 +1951,77 @@ impl Pipes<'_> {
                 _ => {}
             }
         }
+    }
+}
+
+/// What the value of a structural directive says: `*directive="value as name; let name = key; key: value"`.
+#[derive(Default)]
+struct Microsyntax {
+    /// Inputs of the directive and what they are bound to. The first can be blank.
+    inputs: Vec<(String, Span)>,
+    variables: Vec<Variable>,
+}
+
+/// A name for a member of the directive's context, and where the template names the member.
+struct Variable {
+    name: Span,
+    member: String,
+    key: Option<Span>,
+}
+
+/// Reads the value of a structural directive like Angular's parser. Separators are optional.
+fn microsyntax(source: &str, directive: &str, value: Option<Span>) -> Microsyntax {
+    let mut result = Microsyntax::default();
+    let Some(span) = value else {
+        return result;
+    };
+    let mut scanner = Pipes {
+        bytes: &source.as_bytes()[..span.end as usize],
+        source,
+        pos: span.start as usize,
+        depth: 0,
+    };
+    scanner.binding(directive.to_string(), &mut result);
+    loop {
+        scanner.space();
+        let Some(byte) = scanner.peek() else {
+            return result;
+        };
+        if matches!(byte, b';' | b',') {
+            scanner.pos += 1;
+            continue;
+        }
+        if scanner.word("let") {
+            let name = scanner.key();
+            scanner.space();
+            let key = (scanner.peek() == Some(b'=')).then(|| {
+                scanner.pos += 1;
+                scanner.key()
+            });
+            let member = key.map_or("$implicit", |key| key.text(source)).to_string();
+            result.variables.push(Variable { name, member, key });
+            continue;
+        }
+        let key = scanner.key();
+        let text = key.text(source);
+        if text.is_empty() {
+            // A mistake, or something still being written.
+            scanner.pos += scanner.rest().chars().next().map_or(1, char::len_utf8);
+        } else if scanner.word("as") {
+            let name = scanner.key();
+            result.variables.push(Variable { name, member: text.to_string(), key: Some(key) });
+        } else {
+            scanner.binding(format!("{directive}{}", capitalize(text)), &mut result);
+        }
+    }
+}
+
+/// The value of a member of the context of `*ngFor` or `@for`, other than the item.
+fn loop_variable(member: &str) -> &'static str {
+    match member {
+        "index" | "count" => "0 as number",
+        "first" | "last" | "even" | "odd" => "false as boolean",
+        _ => "{} as any",
     }
 }
 
