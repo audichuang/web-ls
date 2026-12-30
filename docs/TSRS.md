@@ -20,6 +20,7 @@ They add:
 8. the text of the embedded libraries for the client (`workspace/textDocumentContent`)
 9. the requests of the type hierarchy, answered by the extension
 10. `LanguageService::add_missing_imports`
+11. `tsrs_astnav`: unfinished code gives a token where it stopped the request
 
 ## Change a patch
 

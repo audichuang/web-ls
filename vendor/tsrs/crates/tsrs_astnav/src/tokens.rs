@@ -410,14 +410,8 @@ fn get_token_at_position_worker(
                 }
                 if token_start <= position && (position < token_end) {
                     if token == Kind::Identifier || !ast::is_token_kind(token) {
-                        if ast::is_jsdoc_kind(current.kind()) {
-                            return current;
-                        }
-                        panic!(
-                            "did not expect {:?} to have {:?} in its trivia",
-                            current.kind(),
-                            token
-                        );
+                        // In JSDoc, and where the parser skipped text it could not use.
+                        return current;
                     }
                     return source_file.get_or_create_token(
                         token,
@@ -695,8 +689,9 @@ fn is_valid_preceding_node(node: P<Node>, source_file: P<SourceFile>) -> bool {
         return !node.jsdoc(Some(source_file.get())).is_empty();
     }
     let start = get_start_of_node(node, source_file, false /*includeJSDoc*/);
-    let width = node.end().expect_source("parsed nodes have source positions") - start;
-    !(ast::is_whitespace_only_jsx_text(node) || width == 0)
+    let end = node.end().expect_source("parsed nodes have source positions");
+    // A missing node can start after its end.
+    !(ast::is_whitespace_only_jsx_text(node) || start == end)
 }
 
 // tokens.go:474
