@@ -22,6 +22,7 @@ use crate::{Output, with_syntax_tree};
 const HELPERS: &str = "\
 type __VLS_Any<T> = 0 extends 1 & T ? true : false;
 declare function $any(value: any): any;
+declare function $safeNavigationMigration<T>(value: T): T;
 declare function __VLS_truthy<T>(value: T): T extends null | undefined | false | 0 | \"\" ? never : T;
 type __VLS_Event<K extends string> = K extends keyof HTMLElementEventMap ? HTMLElementEventMap[K] : any;
 declare function __VLS_dom<K extends string>(tag: K): K extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[K] : any;
@@ -308,7 +309,7 @@ fn translate(
             let index = expressions.partition_point(|expression| expression.1 < end);
             let is_written = expressions.get(index).is_some_and(|e| e.0 <= start);
             if !is_written
-                || matches!(name, "undefined" | "$any" | "$event")
+                || matches!(name, "undefined" | "$any" | "$event" | "$safeNavigationMigration")
                 || name.starts_with("__VLS_")
             {
                 return;
