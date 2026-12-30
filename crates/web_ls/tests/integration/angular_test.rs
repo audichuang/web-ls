@@ -684,6 +684,19 @@ fn let_inside_elements() {
 }
 
 #[test]
+fn generic_components() {
+    let class = CLASS.replace(
+        "class UserListComponent {",
+        "class UserListComponent<T extends User, U> {\n  item!: T; other!: U; take(item: T) {}",
+    );
+    let template = "{{ item.name }}{{ item.nope }}{{ hidden.length }}{{ secret }}{{ nope }}<p (click)=\"take(item); take(count)\"></p>";
+    let mut found =
+        errors(project(&[(TEMPLATE, &format!("/*|*/{template}\n")), (COMPONENT.0, &class)]));
+    found.sort();
+    assert_eq!(found, ["2339 nope", "2339 nope", "2341 secret", "2345 count"]);
+}
+
+#[test]
 fn nested_pipes() {
     let strict =
         CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);

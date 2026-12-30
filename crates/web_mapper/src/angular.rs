@@ -28,6 +28,7 @@ type __VLS_Event<K extends string> = K extends keyof HTMLElementEventMap ? HTMLE
 declare function __VLS_dom<K extends string>(tag: K): K extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[K] : any;
 declare function __VLS_each<T>(list: T): __VLS_Any<T> extends true ? any[] : NonNullable<T> extends Iterable<infer U> ? U[] : any[];
 declare function __VLS_target<K extends keyof HTMLElementTagNameMap>(target: unknown): asserts target is typeof import(\"@angular/core\") extends { ɵassertType: any } ? HTMLElementTagNameMap[K] : unknown;
+type __VLS_ClassOf<C> = C extends abstract new (...args: any) => infer I ? abstract new () => I : C;
 type __VLS_Common = typeof import(\"@angular/common\");
 type __VLS_Pipe<K extends string> = __VLS_Common extends { [P in K]: new (...args: any) => { transform: infer F } } ? F : any;
 declare function __VLS_pipe_after<T>(): <R>(result: R) => __VLS_Any<T> extends true ? any : R;
@@ -276,7 +277,7 @@ fn translate(
     let helpers = writer.code.text.len();
     let mut class = "string extends keyof __VLS_Module ? any : ".to_string();
     for name in classes {
-        let _ = write!(class, "__VLS_Module extends {{ {name}: infer C }} ? C : ");
+        let _ = write!(class, "__VLS_Module extends {{ {name}: infer C }} ? __VLS_ClassOf<C> : ");
     }
     let _ = write!(
         writer.code.text,
