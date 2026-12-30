@@ -779,11 +779,12 @@ impl<'a> Writer<'a> {
 
     /// Writes the contents of a view: an element's `#name` can be used anywhere in it.
     fn view(&mut self, nodes: &[Node]) {
-        self.references(nodes);
+        self.references(nodes, &mut Vec::new());
         self.nodes(nodes);
     }
 
-    fn references(&mut self, nodes: &[Node]) {
+    /// Declares the names of elements in a view, but for those in `seen`: the first one with a name has it.
+    fn references(&mut self, nodes: &[Node], seen: &mut Vec<&'a str>) {
         for node in nodes {
             let Node::Element(element) = node else {
                 continue;
@@ -794,6 +795,7 @@ impl<'a> Writer<'a> {
                     .attributes
                     .iter()
                     .any(|(name, _)| name.text(self.source).starts_with('*'));
+            let mut names = Vec::new();
             for &(name, value) in &element.attributes {
                 let text = name.text(self.source);
                 let variable = Span { start: name.start + 1, end: name.end };
@@ -804,6 +806,12 @@ impl<'a> Writer<'a> {
                 {
                     continue;
                 }
+                // Twice in one element is a mistake.
+                let is_twice = names.contains(&&text[1..]);
+                names.push(&text[1..]);
+                if seen.contains(&&text[1..]) && !is_twice {
+                    continue;
+                }
                 self.declare(variable);
                 let is_element = value.is_none() && !tag.contains('-');
                 self.code.push(&if is_element {
@@ -812,8 +820,9 @@ impl<'a> Writer<'a> {
                     " = {} as any;\n".to_string()
                 });
             }
+            seen.extend(names);
             if !is_own_view {
-                self.references(&element.children);
+                self.references(&element.children, seen);
             }
         }
     }
@@ -1276,8 +1285,11 @@ impl<'a> Writer<'a> {
             1
         };
         let is_view = structural.is_some() || tag == "ng-template";
+        let mut seen: Vec<&str> = Vec::new();
         if structural.is_some() {
-            self.references(&element.children);
+            let names = element.attributes.iter().map(|(name, _)| name.text(source));
+            seen.extend(names.filter_map(|name| name.strip_prefix('#')));
+            self.references(&element.children, &mut seen);
         }
         // Names of the element itself, in its own view.
         for &(name, value) in &element.attributes {
