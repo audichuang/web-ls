@@ -13,7 +13,7 @@ use tsrs_core::{P, ScriptKind, tspath};
 use tsrs_scanner::get_token_pos_of_node;
 use tsrs_spanmap::{Feature, Kind};
 
-use crate::angular_types::{self, lookup};
+use crate::angular_types::{self, interface, is_name, lookup};
 use crate::code::{Code, Edit, Piece, Span};
 use crate::expression::{Stop, camelize, capitalize, closers, is_identifier, quoted, scan_to};
 use crate::scope::free_names;
@@ -1016,6 +1016,7 @@ impl Writer<'_> {
             self.code.mapped("tag", element.tag, Kind::ATOM, LINK);
             self.code.push(";\n");
         }
+        self.hosts(element);
         for &(name, value) in &element.attributes {
             if let Some(value) = value {
                 self.attribute(element, name, value);
@@ -1040,6 +1041,31 @@ impl Writer<'_> {
         }
     }
 
+    /// Declares the interfaces of everything that can be on the element, once for all of its bindings. The names of the
+    /// bindings select, too.
+    fn hosts(&mut self, element: &Element) {
+        let names = || element.attributes.iter().map(|(name, _)| name.text(self.source));
+        if !names().any(|name| name.starts_with(['[', '(']) || name.starts_with("on-")) {
+            return;
+        }
+        let tag = element.tag.text(self.source);
+        let component = if tag.contains('-') {
+            quoted(&interface("Component", tag))
+        } else {
+            "never".to_string()
+        };
+        let mut directives = String::new();
+        for name in names().map(|name| name.trim_matches(['[', ']', '(', ')'])) {
+            if is_name(name) {
+                directives.push_str(&quoted(&interface("Directive", name)));
+                directives.push_str(" | ");
+            }
+        }
+        self.code.push(&format!(
+            "type __VLS_Component = {component};\ntype __VLS_Directives = {directives}never;\n"
+        ));
+    }
+
     /// `[name]="value"`, `[(name)]="value"`
     fn input(&mut self, element: &Element, name: Span, value: Span) {
         let text = name.text(self.source);
@@ -1060,7 +1086,10 @@ impl Writer<'_> {
         let interface =
             if tag.contains('-') { lookup("Component", tag) } else { lookup("Directive", inner) };
         self.member(&interface, name, brackets);
-        self.code.push(&format!("__VLS_accept<{check}<{interface}, {}>>", quoted(inner)));
+        self.code.push(&format!(
+            "__VLS_accept<{check}<__VLS_Component, __VLS_Directives, {}>>",
+            quoted(inner)
+        ));
         self.statement(value);
     }
 
@@ -1075,15 +1104,18 @@ impl Writer<'_> {
             .and_then(|event| event.strip_suffix(')'))
             .or_else(|| text.strip_prefix("on-"));
         if let Some(event) = event {
-            // `keyup.enter` is a `keyup` event. Other elements can have outputs with the names of events.
+            // `keyup.enter` is a `keyup` event, but not an output `keyup`. Other elements can have outputs with the
+            // names of events.
+            let output = quoted(event);
             let event = event.split('.').next().unwrap_or_default();
-            let event = event.split(':').next_back().unwrap_or_default();
+            let event = quoted(event.split(':').next_back().unwrap_or_default());
             let kind = if element.tag.text(source).contains('-') {
-                let component = lookup("Component", element.tag.text(source));
-                self.member(&component, name, 1);
-                format!("__VLS_Output<{component}, {}>", quoted(event))
+                self.member(&lookup("Component", element.tag.text(source)), name, 1);
+                format!("__VLS_Output<__VLS_Component, __VLS_Directives, {output}, any>")
             } else {
-                format!("__VLS_Event<{}>", quoted(event))
+                format!(
+                    "__VLS_Output<__VLS_Component, __VLS_Directives, {output}, __VLS_Event<{event}>>"
+                )
             };
             self.code.push(&format!("(($event: {kind}) => {{\n"));
             for guard in self.guards.clone() {
