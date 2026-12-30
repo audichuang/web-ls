@@ -682,9 +682,9 @@ impl Extension for WebExtension {
         Some(BuiltinContentMappers {
             mappers: web_mapper::mappers(),
             host: Arc::new(web_mapper::BuiltinHost),
-            embedded: Some(|file, _| web_mapper::embedded(file)),
+            embedded: Some(web_mapper::embedded),
             referenced: Some(web_mapper::referenced),
-            options: None,
+            options: Some(web_mapper::options),
         })
     }
 

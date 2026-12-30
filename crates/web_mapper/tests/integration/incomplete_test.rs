@@ -1,12 +1,15 @@
 //! Files as they are while being written.
 
-use web_mapper::generate;
+use web_mapper::{Options, generate};
 
 /// Every mapped range must be in both texts, and copied text must be the same in both.
 fn check(file_name: &str, source: &str) {
-    let output = generate(file_name, source).unwrap();
-    let map = output.code.span_map();
-    assert_eq!(map.validate(&output.code.text, source).map(|e| e.error()), None, "{source}");
+    // Angular templates depend on the options.
+    for options in [Options(0), Options(u32::MAX)] {
+        let output = generate(file_name, source, options).unwrap();
+        let map = output.code.span_map();
+        assert_eq!(map.validate(&output.code.text, source).map(|e| e.error()), None, "{source}");
+    }
 }
 
 /// Checks the source cut off at each place, from both sides, and without each of its characters.

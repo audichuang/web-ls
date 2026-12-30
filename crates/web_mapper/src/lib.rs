@@ -7,9 +7,9 @@ mod angular;
 mod angular_selector;
 mod angular_types;
 mod astro;
-pub mod binding;
 mod code;
 mod expression;
+mod options;
 mod scope;
 mod svelte;
 mod vue;
@@ -22,18 +22,17 @@ use tsrs_ast::{
 };
 use tsrs_contentmapper::BUILTIN_MAPPER_PREFIX;
 use tsrs_contentmapper::{
-    Definition, Error, Host, Manifest, MappedResult, Mapper, OptionDiagnostic, Project,
-    ProjectSpec, Request, Timings, TransformResultFiles,
+    ConfigFiles, Definition, Error, Host, Manifest, MappedResult, Mapper, OptionDiagnostic,
+    Project, ProjectSpec, Request, Timings, TransformResultFiles,
 };
 use tsrs_core::arena::Region;
 use tsrs_core::{Locale, P, ScriptKind, TextRange, tspath};
 use tsrs_spanmap::{Feature, Kind};
 
-pub use angular::{
-    in_views, inline_templates, is_of_context, is_pipe, uses_of_context, values_of_directives,
-};
+pub use angular::inline_templates;
 use code::Piece;
 pub use code::{Code, Span};
+pub use options::Options;
 
 /// A translated component.
 pub struct Output {
@@ -48,13 +47,13 @@ pub struct Output {
 /// A component language, by its file extension.
 struct Language {
     extension: &'static str,
-    generate: fn(&str, &str) -> Output,
+    generate: fn(&str, &str, Options) -> Output,
 }
 
 const LANGUAGES: [Language; 4] = [
-    Language { extension: ".vue", generate: vue::generate },
-    Language { extension: ".svelte", generate: svelte::generate },
-    Language { extension: ".astro", generate: astro::generate },
+    Language { extension: ".vue", generate: |name, source, _| vue::generate(name, source) },
+    Language { extension: ".svelte", generate: |name, source, _| svelte::generate(name, source) },
+    Language { extension: ".astro", generate: |name, source, _| astro::generate(name, source) },
     Language { extension: ".html", generate: angular::generate },
 ];
 
@@ -81,9 +80,9 @@ pub fn mappers() -> Vec<Mapper> {
 }
 
 /// Translates a component; None if the file is not one.
-pub fn generate(file_name: &str, source: &str) -> Option<Output> {
+pub fn generate(file_name: &str, source: &str, options: Options) -> Option<Output> {
     let language = LANGUAGES.iter().find(|language| file_name.ends_with(language.extension))?;
-    Some((language.generate)(file_name, source))
+    Some((language.generate)(file_name, source, options))
 }
 
 /// The name of the component's variable: going to an imported component goes there, which is its file.
@@ -145,7 +144,8 @@ fn with_syntax_tree<T>(
 }
 
 fn transform(request: Request<'_>) -> TransformResultFiles {
-    let Some(output) = generate(request.file_name, request.content) else {
+    let options = Options(request.mapper_options);
+    let Some(output) = generate(request.file_name, request.content, options) else {
         return TransformResultFiles {
             mappings: Some(Code::default().span_map()),
             ..Default::default()
@@ -188,8 +188,15 @@ pub fn templates(path: &str, text: &str) -> Vec<String> {
 }
 
 /// Translates the templates in the file's Angular components.
-pub fn embedded(file: P<SourceFile>) -> Vec<MappedResult> {
-    angular_types::declarations(file).into_iter().chain(angular::inline(file)).map(mapped).collect()
+pub fn embedded(file: P<SourceFile>, options: u32) -> Vec<MappedResult> {
+    let options = Options(options);
+    let templates = angular::inline(file, options);
+    angular_types::declarations(file, options).into_iter().chain(templates).map(mapped).collect()
+}
+
+/// What Angular checks in the templates of a project, as bits.
+pub fn options(files: &dyn ConfigFiles, config: &str) -> u32 {
+    Options::of(files, config).0
 }
 
 fn mapped(output: Output) -> MappedResult {
@@ -223,6 +230,9 @@ fn diagnostic_directives(output: &Output) -> Vec<MappedDiagnosticDirective> {
             position = segment.virtual_end;
         }
         diagnostic_directives.push(ignore(position, end));
+        // Mistakes in the syntax are found before this, and are shown.
+        let unchecked = output.code.unchecked.iter();
+        diagnostic_directives.extend(unchecked.map(|range| ignore(range.start, range.end)));
     } else {
         diagnostic_directives.push(ignore(0, end));
     }
