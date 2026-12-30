@@ -37,6 +37,10 @@ implementation does not do either.
   name up with `__VLS_Angular extends { [P in N]: infer V }` keeps the time of an edit; `__VLS_Angular[N & keyof
   __VLS_Angular]` took it from 8 to 61 ms in ng-matero (Angular Material), and in an application of 996 components the
   checker gave up with "Excessive complexity" (2859).
+- No list of all classes in that interface. For the inputs of a base class, each class has a global interface with its
+  name. With all of these listed in `__VLS_Angular`, too, every edit took longer, whatever the template: 1.8 ms in
+  ng-matero, 5 ms in openMF web-app. Instead, the file of a class that extends one of another file declares that name
+  again, empty, so that it always exists.
 
 Checking the inputs and outputs of packages, before and after: the median of an edit in ms, in three alternating rounds
 on a shared Linux server, for up to 40 templates of each project, and the memory after them.
@@ -52,8 +56,24 @@ on a shared Linux server, for up to 40 templates of each project, and the memory
 Most of the memory is there after the start: every template has the helper types, and a package's types get a generated
 file for the components in them.
 
+The same for selectors of more than one part and inherited inputs and outputs, measured later, with more load on the
+server (15 to 30 on 20 threads):
+
+| project | before | after | memory |
+| --- | --- | --- | --- |
+| realworld | 3.7 / 3.5 / 3.7 | 3.4 / 3.2 / 3.9 | 102 → 109 MB |
+| jira-clone (NG-ZORRO) | 3.8 / 3.7 / 4.1 | 4.8 / 4.9 / 5.5 | 171 → 174 MB |
+| ng-matero (Material) | 6.3 / 4.8 / 4.2 | 7.0 / 5.9 / 4.9 | 188 → 198 MB |
+| dspace-angular | 14.2 / 32.5 / 23.9 | 16.2 / 30.4 / 35.7 | 366 → 400 MB |
+| openMF web-app (Material) | 25.1 / 31.4 / 22.2 | 23.1 / 28.5 / 40.1 | 669 → 715 MB |
+
+With eight rounds and the fastest edits of each template, an edit takes 0.6 ms longer in jira-clone (2.8 → 3.4) and
+0.8 ms in ng-matero (3.1 → 3.9).
+
 ## Measured and rejected (do not redo)
 
 - The user-interactive quality of service class for the server's threads: no difference with any pause.
 - No `ComponentPublicInstance` in the context of Vue templates that use no `$` name: p90 -8%, median unchanged, and
   `$attrs` and the like are no longer completed from a part of the name.
+- Looking at the next base class of an Angular class only if the first has no such input, in the types: no faster. Nor
+  is an interface of its own for the list of classes.
