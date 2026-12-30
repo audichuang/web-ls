@@ -90,6 +90,59 @@ impl WebExtension {
         })
     }
 
+    /// What a component file or a template of Angular has besides TypeScript: names of styles, elements, an outline.
+    fn component_message(
+        workspace: &Workspace,
+        path: &str,
+        req: &RequestMessage,
+    ) -> Option<Dispatch> {
+        Language::from_path(path)?;
+        let position = match req.method {
+            Method::TEXT_DOCUMENT_DEFINITION
+            | Method::TEXT_DOCUMENT_REFERENCES
+            | Method::TEXT_DOCUMENT_DOCUMENT_HIGHLIGHT
+            | Method::TEXT_DOCUMENT_PREPARE_RENAME
+            | Method::TEXT_DOCUMENT_RENAME => match req.params.as_ref()? {
+                Value::Object(params) => {
+                    lsproto::Position::from_json(params.get("position")?).ok()?
+                }
+                _ => return None,
+            },
+            Method::TEXT_DOCUMENT_DOCUMENT_SYMBOL => {
+                let document = workspace.document(path)?;
+                let own = workspace.symbols(&document).document_symbols?;
+                let uri = document.uri();
+                let restore = move |result| with_symbols(result, own, &uri);
+                let message = RequestMessage {
+                    id: req.id.clone(),
+                    method: req.method,
+                    params: req.params.clone(),
+                    ..Default::default()
+                };
+                return Some(Dispatch::Redirect(Box::new(message), Some(Box::new(restore))));
+            }
+            _ => return None,
+        };
+        let document = workspace.document(path)?;
+        let is_rename = matches!(
+            req.method,
+            Method::TEXT_DOCUMENT_PREPARE_RENAME | Method::TEXT_DOCUMENT_RENAME
+        );
+        let is_own = workspace.is_own_name(&document, position)
+            || is_rename && structure::renamed_tags(&document, position).is_some();
+        if !is_own {
+            return None;
+        }
+        let (workspace, path) = (workspace.clone(), path.to_string());
+        let req = RequestMessage {
+            id: req.id.clone(),
+            method: req.method,
+            params: req.params.clone(),
+            ..Default::default()
+        };
+        Some(Dispatch::Respond(Box::new(move || workspace.answer(&path, &req))))
+    }
+
     /// What the TypeScript server does with a message about an HTML file: it knows the scripts in it.
     fn script_message(
         &self,
@@ -321,6 +374,36 @@ impl Workspace {
     }
 }
 
+/// TypeScript's outline of a component file with that of its template and styles.
+fn with_symbols(result: Value, own: Vec<lsproto::DocumentSymbol>, uri: &DocumentUri) -> Value {
+    let Ok(mut response) = lsproto::DocumentSymbolResponse::from_json(&result) else {
+        return result;
+    };
+    // The client takes only a flat list.
+    if let Some(symbols) = &mut response.symbol_informations {
+        let mut rest = own;
+        rest.reverse();
+        while let Some(symbol) = rest.pop() {
+            symbols.push(lsproto::SymbolInformation {
+                name: symbol.name,
+                kind: symbol.kind,
+                location: lsproto::Location { uri: uri.clone(), range: symbol.range },
+                ..Default::default()
+            });
+            rest.extend(symbol.children.into_iter().flatten().rev());
+        }
+        symbols.sort_by_key(|symbol| {
+            let start = symbol.location.range.start;
+            (start.line, start.character)
+        });
+        return response.to_json();
+    }
+    let symbols = response.document_symbols.get_or_insert_default();
+    symbols.extend(own);
+    symbols.sort_by_key(|symbol| (symbol.range.start.line, symbol.range.start.character));
+    response.to_json()
+}
+
 /// Characters that ask for completion in styles and markup only: `!important`, `color:`, `&nbsp;`, `var(`, `*ngIf`,
 /// `[value]`, `v-`.
 const TRIGGERS: [&str; 7] = ["!", ":", "&", "(", "*", "[", "-"];
@@ -526,7 +609,7 @@ impl Extension for WebExtension {
             {
                 return Ok(Dispatch::Respond(Box::new(move || Ok(answer))));
             }
-            return Ok(Dispatch::Pass);
+            return Ok(Self::component_message(&workspace, &path, req).unwrap_or(Dispatch::Pass));
         }
         if let Some(redirect) = self.script_message(&workspace, &uri, &path, req) {
             return Ok(redirect);

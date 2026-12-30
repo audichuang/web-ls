@@ -20,6 +20,8 @@ pub struct Attribute {
     pub name: Span,
     /// Without the quotes.
     pub value: Option<Span>,
+    /// The braces around an expression and what is in them: `name={value}`.
+    pub braces: Option<Span>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -27,6 +29,8 @@ pub struct Document {
     pub styles: Vec<StyleBlock>,
     /// Class attribute values, where class names can be completed.
     pub class_values: Vec<Span>,
+    /// Expressions that give class names: of `:class`, `[ngClass]`, `class:list` and `class={}`.
+    pub class_expressions: Vec<Span>,
     /// Names, those of embedded styles included.
     pub facts: Vec<Fact>,
     /// Specifiers the facts of embedded styles refer to.
@@ -91,17 +95,23 @@ fn add_style(source: &str, content: Span, attributes: &[Attribute], document: &m
 fn collect_attributes(source: &str, attributes: &[Attribute], document: &mut Document) {
     for attribute in attributes {
         let name = attribute.name.text(source);
-        // Svelte `class:active={...}`
-        if let Some(class) = name.strip_prefix("class:")
+        let expression = attribute.value.or(attribute.braces);
+        if matches!(name, ":class" | "v-bind:class" | "[ngClass]" | "[class]" | "class:list")
+            || name == "class" && attribute.braces.is_some()
+        {
+            document.class_expressions.extend(expression);
+            continue;
+        }
+        // Svelte `class:active={...}`, Angular `[class.active]="..."`
+        let angular = name.strip_prefix("[class.").and_then(|class| class.strip_suffix(']'));
+        if let Some(class) = angular.or_else(|| name.strip_prefix("class:"))
             && !class.is_empty()
         {
+            let end = attribute.name.end - u32::from(angular.is_some());
             document.facts.push(Fact {
                 kind: NameKind::Class,
                 role: Role::Use,
-                span: Span {
-                    start: attribute.name.end - class.len() as u32,
-                    end: attribute.name.end,
-                },
+                span: Span { start: end - class.len() as u32, end },
                 name: class.into(),
                 exact: true,
                 import: None,
@@ -192,10 +202,11 @@ pub(crate) fn parse_attributes(source: &str, mut pos: usize) -> (Vec<Attribute>,
         let name = Span::new(start, pos);
         let equals = scan_while(bytes, pos, |b| b.is_ascii_whitespace());
         if bytes.get(equals) != Some(&b'=') {
-            attributes.push(Attribute { name, value: None });
+            attributes.push(Attribute { name, value: None, braces: None });
             continue;
         }
         pos = scan_while(bytes, equals + 1, |b| b.is_ascii_whitespace());
+        let mut braces = None;
         let value = match bytes.get(pos) {
             Some(&quote @ (b'"' | b'\'')) => {
                 let start = pos + 1;
@@ -204,7 +215,9 @@ pub(crate) fn parse_attributes(source: &str, mut pos: usize) -> (Vec<Attribute>,
                 Some(Span::new(start, end))
             }
             Some(b'{') => {
+                let start = pos;
                 pos = skip_braces(bytes, pos);
+                braces = Some(Span::new(start, pos));
                 None
             }
             _ => {
@@ -213,7 +226,7 @@ pub(crate) fn parse_attributes(source: &str, mut pos: usize) -> (Vec<Attribute>,
                 Some(Span::new(start, pos))
             }
         };
-        attributes.push(Attribute { name, value });
+        attributes.push(Attribute { name, value, braces });
     }
 }
 

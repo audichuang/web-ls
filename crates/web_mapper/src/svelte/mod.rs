@@ -109,6 +109,7 @@ pub fn generate(file_name: &str, source: &str) -> Output {
         code: code.edited(edits).without_unused(HELPERS.len()),
         extension: ".ts",
         is_checked: is_typescript || scripts.is_empty(),
+        scripts: Vec::new(),
     }
 }
 

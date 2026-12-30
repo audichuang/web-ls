@@ -70,6 +70,22 @@ const SVELTE_DIRECTIVES: &[Word] = &[
     word("{@attach}", "{@attach $0}", "Runs a function with the element when it is created."),
 ];
 
+const SVELTE_WINDOW: &[Word] = &[
+    word("bind:innerWidth", "bind:innerWidth={$0}", "Reads the width of the page's area."),
+    word("bind:innerHeight", "bind:innerHeight={$0}", "Reads the height of the page's area."),
+    word("bind:outerWidth", "bind:outerWidth={$0}", "Reads the width of the window."),
+    word("bind:outerHeight", "bind:outerHeight={$0}", "Reads the height of the window."),
+    word("bind:scrollX", "bind:scrollX={$0}", "Binds the horizontal scroll position."),
+    word("bind:scrollY", "bind:scrollY={$0}", "Binds the vertical scroll position."),
+    word("bind:online", "bind:online={$0}", "Reads whether the browser is online."),
+    word("bind:devicePixelRatio", "bind:devicePixelRatio={$0}", "Reads the pixel ratio."),
+];
+
+/// What only the elements of the framework have.
+pub fn element_attributes(tag: &str) -> &'static [Word] {
+    if tag == "svelte:window" { SVELTE_WINDOW } else { &[] }
+}
+
 const ASTRO_DIRECTIVES: &[Word] = &[
     word(
         "class:list",
@@ -78,6 +94,18 @@ const ASTRO_DIRECTIVES: &[Word] = &[
     ),
     word("set:html", "set:html={$0}", "Sets the HTML inside of the element. It is not escaped."),
     word("set:text", "set:text={$0}", "Sets the text inside of the element."),
+    word("is:raw", "is:raw", "Leaves the content of the element as it is written."),
+    word(
+        "transition:name",
+        "transition:name=\"$0\"",
+        "Pairs the element with one of the next page.",
+    ),
+    word(
+        "transition:animate",
+        "transition:animate=\"${0:fade}\"",
+        "How the element changes when the page does.",
+    ),
+    word("transition:persist", "transition:persist", "Keeps the element when the page changes."),
 ];
 
 const ASTRO_CLIENT: &[Word] = &[
@@ -173,6 +201,9 @@ const SVELTE_ELEMENTS: &[Word] = &[
     word("svelte:element", "svelte:element this={$0}", "An element whose name is an expression."),
     word("svelte:options", "svelte:options", "Options of the compiler for this component."),
     word("svelte:boundary", "svelte:boundary", "Handles errors of its content."),
+    word("svelte:self", "svelte:self", "The component itself."),
+    word("svelte:component", "svelte:component this={$0}", "The component that `this` names."),
+    word("svelte:fragment", "svelte:fragment slot=\"$0\"", "Fills a slot without an element."),
 ];
 
 const ASTRO_ELEMENTS: &[Word] = &[
@@ -348,6 +379,10 @@ pub fn languages(tag: &str) -> &'static [&'static str] {
 
 /// The modifiers of an event, `v-model` or `v-bind`.
 pub fn modifiers(name: &str) -> &'static str {
+    // Svelte
+    if name.starts_with("on:") {
+        return "preventDefault stopPropagation stopImmediatePropagation passive nonpassive capture once self trusted";
+    }
     if name.starts_with("v-model") {
         return "lazy number trim";
     }
@@ -385,6 +420,11 @@ pub const SVELTE_BLOCK_TAGS: &[Word] = &[
         "Shows the states of a promise.",
     ),
     word(
+        "#await then",
+        "#await ${1:promise} then ${2:value}}\n\t$0\n{/await",
+        "Shows the value of a promise when it is fulfilled.",
+    ),
+    word(
         "#key",
         "#key ${1:expression}}\n\t$0\n{/key",
         "Creates its content anew when the value changes.",
@@ -402,7 +442,13 @@ pub const SVELTE_BLOCK_TAGS: &[Word] = &[
     word("@html", "@html $0", "Inserts HTML. It is not escaped."),
     word("@const", "@const ${1:name} = $0", "Defines a constant for the block."),
     word("@debug", "@debug $0", "Logs the values when they change."),
+    word("@attach", "@attach $0", "Runs a function with the element when it is created."),
 ];
+
+/// What a block of Svelte means, by its name without the mark: `each`.
+pub fn explain_svelte_block(name: &str) -> Option<String> {
+    SVELTE_BLOCK_TAGS.iter().find(|word| word.name[1..] == *name).map(Word::documentation)
+}
 
 /// The control flow of Angular's templates.
 pub const ANGULAR_BLOCKS: &[Word] = &[

@@ -141,7 +141,7 @@ pub fn declarations(file: P<SourceFile>) -> Option<Output> {
         return None;
     }
     code.push("}\nexport {};\n");
-    Some(Output { code, extension: ".ts", is_checked: false })
+    Some(Output { code, extension: ".ts", is_checked: false, scripts: Vec::new() })
 }
 
 fn push_members(code: &mut Code, members: &[(String, &'static str)]) {

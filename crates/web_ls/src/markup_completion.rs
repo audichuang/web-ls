@@ -245,11 +245,14 @@ impl Request<'_> {
         let typed = &self.text[name.start as usize..self.offset as usize];
         let is_vue = self.language == Language::Vue;
 
-        if is_vue && typed.contains('.') && typed.starts_with(['@', ':', 'v']) {
-            let dot = typed.rfind('.').map_or(0, |dot| dot as u32 + 1);
+        let mark = if is_vue { '.' } else { '|' };
+        let has_modifiers = is_vue && typed.starts_with(['@', ':', 'v'])
+            || self.language == Language::Svelte && typed.starts_with("on:");
+        if has_modifiers && typed.contains(mark) {
+            let dot = typed.rfind(mark).map_or(0, |dot| dot as u32 + 1);
             let mut items = self.items(name.start + dot);
             for modifier in vocabulary::modifiers(typed).split(' ') {
-                if !typed.contains(&format!(".{modifier}.")) {
+                if !typed.contains(&format!("{mark}{modifier}{mark}")) {
                     items.add(modifier, CompletionItemKind::KEYWORD);
                 }
             }
@@ -273,7 +276,10 @@ impl Request<'_> {
                     added.snippet(word.name);
                 }
             }
-            return Ok(items);
+            // Those of Vue and Svelte are for the compiler; Astro's stay in the page.
+            if self.language != Language::Astro {
+                return Ok(items);
+            }
         }
 
         // `#name` belongs to the component, which can be the one around a `<template>`.
@@ -289,13 +295,10 @@ impl Request<'_> {
             if let Some(interface) = self.project.and_then(|project| project.interface(start)) {
                 self.properties(&mut items, &interface, typed, has_value, &taken);
                 taken.extend(interface.properties.into_iter().map(|property| property.name));
-            } else if self.language != Language::Astro {
+            } else {
                 for word in vocabulary::component_attributes(self.language, tag) {
                     Self::add_word(&mut items, word, CompletionItemKind::PROPERTY).rank(1);
                 }
-            } else {
-                // TypeScript answers for the properties; its answer replaces this one.
-                return Ok(self.items(name.start));
             }
         }
         let mut imports = FxHashMap::default();
@@ -308,7 +311,8 @@ impl Request<'_> {
                 Self::add_word(&mut items, word, CompletionItemKind::KEYWORD).rank(6);
             }
         }
-        for word in vocabulary::directives(self.language, self.is_angular) {
+        let own_words = vocabulary::element_attributes(tag).iter();
+        for word in own_words.chain(vocabulary::directives(self.language, self.is_angular)) {
             let is_bound = word.snippet.starts_with(':');
             let is_other =
                 is_vue && (typed.starts_with('@') || typed.starts_with(':') && !is_bound);
@@ -395,6 +399,8 @@ impl Request<'_> {
             Language::Vue => (format!("@{event}"), "=\"$0\""),
             Language::Html if self.is_angular => (format!("({event})"), "=\"$0\""),
             Language::Html | Language::Astro => (format!("on{event}"), "=\"$0\""),
+            // The form before version 5.
+            Language::Svelte if typed.starts_with("on:") => (format!("on:{event}"), "={$0}"),
             Language::Svelte => (format!("on{event}"), "={$0}"),
         };
         if typed.starts_with(':') {
@@ -619,7 +625,7 @@ impl Request<'_> {
         let name = element.attributes[attribute as usize].name.text(self.text);
         let written = &self.text[value.start as usize..self.offset as usize];
         // A list of values, such as `rel="noopener noreferrer"`.
-        let word = written.rfind(char::is_whitespace).map_or(0, |i| i as u32 + 1);
+        let word = written.trim_end_matches(|c: char| !c.is_whitespace()).len() as u32;
         let mut items = self.items(value.start + word);
         if is_component_name(tag)
             || name.starts_with([':', '@', '#', '[', '(', '*'])
@@ -671,14 +677,14 @@ impl Request<'_> {
         if let Some(at) = typed.rfind('&') {
             let mut items = self.items(word.start + at as u32);
             let end = if self.after().starts_with(';') { "" } else { ";" };
-            for (name, character) in data::ENTITIES {
+            for (name, character) in &data::html().entities {
                 items
                     .push(
                         format!("&{name};"),
                         format!("&{name}{end}"),
                         CompletionItemKind::CONSTANT,
                     )
-                    .detail(*character);
+                    .detail(character.clone());
             }
             return items;
         }

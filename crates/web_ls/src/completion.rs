@@ -60,8 +60,8 @@ impl Workspace {
         // Utility names such as `md:hover:flex` and `w-1/2` are one word.
         let before = &document.text[..offset as usize];
         let start = before
-            .rfind(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`'))
-            .map_or(0, |i| i as u32 + 1);
+            .trim_end_matches(|c: char| !c.is_whitespace() && !matches!(c, '"' | '\'' | '`'))
+            .len() as u32;
         let mut items = self.items(document, start, offset);
         for name in self.index.defined_names(NameKind::Class, &document.path) {
             items.add(name, CompletionItemKind::CLASS);

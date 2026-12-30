@@ -84,7 +84,9 @@ impl FileFacts {
                 local_classes = path.ends_with(".svelte")
                     || path.ends_with(".astro")
                     || document.styles.iter().any(|style| style.scoped);
-                (document.facts, loaded(document.imports))
+                let mut facts = document.facts;
+                facts.extend(script::class_expressions(text, &document.class_expressions));
+                (facts, loaded(document.imports))
             }
             FileKind::Script => {
                 let ScriptFacts { facts, imports } = script::scan(&path, text);

@@ -80,13 +80,72 @@ pub fn linked_ranges(
     })
 }
 
-/// The names of the tag pair at the position.
+/// The names in the opening and the closing tag at the position, if a rename can change both: not those of components,
+/// which are names of the script, nor of the parts of a component file.
+pub fn renamed_tags(document: &Document, position: lsproto::Position) -> Option<[Span; 2]> {
+    let text = &*document.text;
+    let language = Language::from_path(&document.path)?;
+    let pair = tree_of(document)?.tag_pair_at(text, document.offset(position))?;
+    let name = pair[0].text(text);
+    let is_element = match language {
+        Language::Html => true,
+        _ => !name.contains([':', '-', '.']) && !name.starts_with(|c: char| c.is_ascii_uppercase()),
+    };
+    let is_part = matches!(name, "script" | "style" | "template");
+    (is_element && !is_part).then_some(pair)
+}
+
+/// The names of the parts of the Svelte block with one at the offset: those of `{#if}`, `{:else}` and `{/if}`. Of
+/// `{@html}` there is only one.
+pub fn svelte_block(text: &str, offset: u32) -> Option<Vec<Span>> {
+    let mut open: Vec<Vec<Span>> = Vec::new();
+    for (at, _) in text.match_indices('{') {
+        let rest = &text[at + 1..];
+        let Some(mark @ ('#' | ':' | '/' | '@')) = rest.chars().next() else {
+            continue;
+        };
+        let length = rest[1..].find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(rest.len() - 1);
+        let name = Span::new(at + 2, at + 2 + length);
+        if length == 0 {
+            continue;
+        }
+        match mark {
+            '#' => open.push(vec![name]),
+            '@' if name.touches(offset) => return Some(vec![name]),
+            ':' => open.last_mut()?.push(name),
+            '/' => {
+                let is_same = |parts: &Vec<Span>| parts[0].text(text) == name.text(text);
+                let Some(depth) = open.iter().rposition(is_same) else {
+                    continue;
+                };
+                let mut parts = open.swap_remove(depth);
+                open.truncate(depth);
+                parts.push(name);
+                if parts.iter().any(|part| part.touches(offset)) {
+                    return Some(parts);
+                }
+            }
+            _ => {}
+        }
+    }
+    open.into_iter().find(|parts| parts.iter().any(|part| part.touches(offset)))
+}
+
+/// The names of the tag pair or the block at the position.
 pub fn tag_highlights(
     document: &Document,
     position: lsproto::Position,
 ) -> Option<lsproto::DocumentHighlightResponse> {
-    let pair = tree_of(document)?.tag_pair_at(&document.text, document.offset(position))?;
-    let highlights = pair
+    let offset = document.offset(position);
+    let tree = tree_of(document)?;
+    let names = match tree.tag_pair_at(&document.text, offset) {
+        Some(pair) => pair.to_vec(),
+        None if Language::from_path(&document.path) == Some(Language::Svelte) => {
+            svelte_block(&document.text, offset)?
+        }
+        None => return None,
+    };
+    let highlights = names
         .iter()
         .map(|name| lsproto::DocumentHighlight {
             range: document.range(*name),
@@ -204,6 +263,7 @@ pub fn element_symbols(document: &Document) -> Vec<lsproto::DocumentSymbol> {
         return Vec::new();
     };
     let text = &*document.text;
+    let is_html = Language::from_path(&document.path) == Some(Language::Html);
     let mut children: Vec<Vec<lsproto::DocumentSymbol>> = vec![Vec::new(); tree.elements.len()];
     let mut roots = Vec::new();
     // Children come after their parents.
@@ -211,6 +271,10 @@ pub fn element_symbols(document: &Document) -> Vec<lsproto::DocumentSymbol> {
         let mut own = std::mem::take(&mut children[i]);
         own.reverse();
         let mut name = element.tag.text(text).to_string();
+        // Of the script and the styles of a component, the contents are in the outline.
+        if !is_html && element.parent.is_none() && matches!(&*name, "script" | "style") {
+            continue;
+        }
         for attribute in &element.attributes {
             let Some(value) = attribute.value.map(|value| value.text(text)) else {
                 continue;

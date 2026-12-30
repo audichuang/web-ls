@@ -1,7 +1,9 @@
 //! The utility classes of Tailwind CSS: their names, for completion, and the CSS they stand for.
 
 use std::fmt::Write as _;
+use std::sync::OnceLock;
 
+use rustc_hash::FxHashSet;
 use tsrs_core::tspath;
 
 use crate::Workspace;
@@ -26,6 +28,54 @@ enum Scale {
     Milliseconds,
     Radius,
     TextSize,
+}
+
+/// What `tools/tailwind-data.mjs` wrote: the classes, groups and variants that are not listed here.
+#[derive(Default)]
+struct Table {
+    classes: Vec<(&'static str, &'static str)>,
+    groups: Vec<(&'static str, &'static str, Scale)>,
+    variants: Vec<&'static str>,
+}
+
+fn table() -> &'static Table {
+    static TABLE: OnceLock<Table> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = Table::default();
+        for line in include_str!("../data/tailwind.tsv").lines() {
+            let fields: Vec<&str> = line.split('\t').collect();
+            match *fields {
+                ["c", name, css] => table.classes.push((name, css)),
+                ["g", root, scale, css] => {
+                    let scale = match scale {
+                        "spacing" => Scale::Spacing,
+                        "size" => Scale::Size,
+                        "color" => Scale::Color,
+                        "pixels" => Scale::Pixels,
+                        "percent" => Scale::Percent,
+                        "degrees" => Scale::Degrees,
+                        "milliseconds" => Scale::Milliseconds,
+                        _ => Scale::Number,
+                    };
+                    table.groups.push((root, css, scale));
+                }
+                ["v", names] => {
+                    let is_new = |name: &&str| !VARIANTS.contains(name);
+                    table.variants = names.split(' ').filter(is_new).collect();
+                }
+                _ => {}
+            }
+        }
+        table
+    })
+}
+
+fn classes() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    CLASSES.iter().chain(&table().classes)
+}
+
+fn groups() -> impl Iterator<Item = &'static (&'static str, &'static str, Scale)> {
+    GROUPS.iter().chain(&table().groups)
 }
 
 /// The root of a group of classes, the CSS with `$` for the value, and what values it takes.
@@ -467,6 +517,21 @@ const SIZES: &[(&str, &str)] = &[
     ("auto", "auto"),
     ("full", "100%"),
     ("1/2", "50%"),
+    ("2/4", "50%"),
+    ("2/6", "33.333333%"),
+    ("3/6", "50%"),
+    ("4/6", "66.666667%"),
+    ("1/12", "8.333333%"),
+    ("2/12", "16.666667%"),
+    ("3/12", "25%"),
+    ("4/12", "33.333333%"),
+    ("5/12", "41.666667%"),
+    ("6/12", "50%"),
+    ("7/12", "58.333333%"),
+    ("8/12", "66.666667%"),
+    ("9/12", "75%"),
+    ("10/12", "83.333333%"),
+    ("11/12", "91.666667%"),
     ("1/3", "33.333333%"),
     ("2/3", "66.666667%"),
     ("1/4", "25%"),
@@ -544,7 +609,7 @@ const PLAIN_COLORS: &[(&str, &str)] = &[
 const HUES: &[&str] = &[
     "slate", "gray", "zinc", "neutral", "stone", "red", "orange", "amber", "yellow", "lime",
     "green", "emerald", "teal", "cyan", "sky", "blue", "indigo", "violet", "purple", "fuchsia",
-    "pink", "rose",
+    "pink", "rose", "mauve", "olive", "mist", "taupe",
 ];
 
 const SHADES: &[&str] =
@@ -707,20 +772,33 @@ pub fn complete(typed: &str, theme: &[Box<str>]) -> Vec<Utility> {
     let (sign, class) = class.strip_prefix('-').map_or(("", class), |positive| ("-", positive));
     let lead = &typed[..typed.len() - class.len()];
     let mut result = Vec::new();
+    let mut added = FxHashSet::default();
     let mut add = |name: &str, css: String| {
-        result.push(Utility { name: format!("{lead}{name}"), css });
+        if added.insert(name.to_string()) {
+            result.push(Utility { name: format!("{lead}{name}"), css });
+        }
     };
     if sign.is_empty() {
-        for (name, declarations) in CLASSES.iter().filter(|(name, _)| name.starts_with(class)) {
+        for (name, declarations) in classes().filter(|(name, _)| name.starts_with(class)) {
             add(name, format!("{declarations};"));
         }
         if !variants.contains('[') {
-            for variant in VARIANTS.iter().filter(|variant| variant.starts_with(class)) {
+            let variants = || VARIANTS.iter().chain(&table().variants);
+            for variant in variants().filter(|variant| variant.starts_with(class)) {
                 add(&format!("{variant}:"), String::new());
+            }
+            // `group-hover:`, `not-first:`
+            for prefix in ["not-", "in-", "has-", "group-", "peer-"] {
+                let Some(state) = class.strip_prefix(prefix) else {
+                    continue;
+                };
+                for variant in variants().filter(|variant| variant.starts_with(state)) {
+                    add(&format!("{prefix}{variant}:"), String::new());
+                }
             }
         }
     }
-    for &(root, template, scale) in GROUPS {
+    for &(root, template, scale) in groups() {
         let is_group = class.strip_prefix(root).is_some_and(|rest| rest.starts_with('-'));
         if is_group {
             for (name, value) in values(scale, root, theme) {
@@ -763,7 +841,7 @@ pub fn css_of(class: &str, theme: &[Box<str>]) -> Option<String> {
 
 fn declarations_of(class: &str, sign: &str, theme: &[Box<str>]) -> Option<String> {
     if sign.is_empty()
-        && let Some((_, declarations)) = CLASSES.iter().find(|(name, _)| *name == class)
+        && let Some((_, declarations)) = classes().find(|(name, _)| *name == class)
     {
         return Some(if declarations.is_empty() {
             String::new()
@@ -771,7 +849,7 @@ fn declarations_of(class: &str, sign: &str, theme: &[Box<str>]) -> Option<String
             format!("{declarations};")
         });
     }
-    for &(root, template, scale) in GROUPS {
+    for &(root, template, scale) in groups() {
         let Some(name) = class.strip_prefix(root).and_then(|rest| rest.strip_prefix('-')) else {
             continue;
         };

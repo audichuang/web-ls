@@ -30,9 +30,59 @@ pub fn is_relevant(path: &str, text: &str) -> bool {
 
 /// Parses `text` only if it can contain style names, and frees the tree before returning.
 pub fn scan(path: &str, text: &str) -> ScriptFacts {
-    if !is_relevant(path, text) {
-        return ScriptFacts::default();
+    if is_relevant(path, text) { parsed(path, text, collect) } else { ScriptFacts::default() }
+}
+
+/// The class names in expressions of a template.
+pub fn class_expressions(source: &str, expressions: &[Span]) -> Vec<Fact> {
+    if expressions.is_empty() {
+        return Vec::new();
     }
+    let mut text = String::new();
+    // Where each one starts in the script and in the template.
+    let mut starts = Vec::with_capacity(expressions.len());
+    for &expression in expressions {
+        let written = expression.text(source);
+        // The braces of `class={value}` are not those of an object.
+        let braces = u32::from(
+            written.starts_with('{') && !source[..expression.start as usize].ends_with(['"', '\'']),
+        );
+        text.push('(');
+        starts.push((text.len() as u32, expression.start + braces));
+        text.push_str(
+            &written[braces as usize..written.len() - (braces as usize).min(written.len())],
+        );
+        text.push_str("\n);\n");
+    }
+    let mut facts = parsed("/template.ts", &text, |file| {
+        let mut collector =
+            Collector { file, bindings: FxHashMap::default(), result: ScriptFacts::default() };
+        for expression in file.statements().nodes().iter().filter_map(|node| node.expression()) {
+            collector.class_value(expression);
+        }
+        collector.result
+    })
+    .facts;
+    for fact in &mut facts {
+        let index = starts.partition_point(|(start, _)| *start <= fact.span.start).max(1) - 1;
+        let (start, original) = starts[index];
+        fact.span = Span {
+            start: fact.span.start - start + original,
+            end: fact.span.end - start + original,
+        };
+    }
+    // What cannot be parsed as an expression can end up anywhere.
+    facts.retain(|fact| {
+        source.get(fact.span.start as usize..fact.span.end as usize) == Some(&*fact.name)
+    });
+    facts
+}
+
+fn parsed(
+    path: &str,
+    text: &str,
+    collect: impl FnOnce(P<SourceFile>) -> ScriptFacts,
+) -> ScriptFacts {
     let region = Region::new(text.len() * 8);
     let facts = {
         let _scope = region.enter();

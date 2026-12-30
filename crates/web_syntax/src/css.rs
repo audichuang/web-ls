@@ -581,10 +581,19 @@ impl Parser<'_> {
         let mut last: Vec<String> = Vec::new();
         let mut parens = 0_u32;
         let mut brackets = 0_u32;
+        let mut in_guard = false;
         let mut i = start;
         while i < end {
             let token = self.tokens[i];
             match token.kind {
+                // The parameters of a Less mixin: `.a(@b; @c: 1) when (@b > 0)`
+                TokenKind::Ident if token.span.text(self.source) == "when" => in_guard = true,
+                TokenKind::At if parens > 0 && self.dialect == Dialect::Less => {
+                    let previous = self.tokens[i - 1];
+                    let is_parameter = !in_guard && b"(,;".iter().any(|mark| previous.is(*mark));
+                    let role = if is_parameter { Role::Definition } else { Role::Use };
+                    self.fact(NameKind::Variable, role, token.span);
+                }
                 TokenKind::Delim(b'[') => brackets += 1,
                 TokenKind::Delim(b']') => brackets = brackets.saturating_sub(1),
                 _ if brackets > 0 => {}

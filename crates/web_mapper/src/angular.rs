@@ -236,7 +236,12 @@ fn translate(
         });
         edits
     });
-    Output { code: code.edited(edits).without_unused(helpers), extension: ".ts", is_checked: true }
+    Output {
+        code: code.edited(edits).without_unused(helpers),
+        extension: ".ts",
+        is_checked: true,
+        scripts: Vec::new(),
+    }
 }
 
 struct Element {

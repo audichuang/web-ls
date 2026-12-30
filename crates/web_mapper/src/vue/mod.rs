@@ -77,9 +77,19 @@ pub fn generate(file_name: &str, source: &str) -> Output {
         style_expressions(&mut generator, style);
     }
     generator.code.push("return {} as {");
-    for slot in &generator.slots {
-        let name = quoted(&slot.name);
-        let _ = write!(generator.code.text, " {name}?: (props: typeof {}) => any;", slot.variable);
+    for slot in std::mem::take(&mut generator.slots) {
+        generator.code.push(" ");
+        match slot.span {
+            Some(span) if quoted(&slot.name).len() == slot.name.len() + 2 => {
+                // Without quotes the name is all of the declaration's name, which a definition leads to.
+                let quote = if is_identifier(&slot.name) { "" } else { "\"" };
+                generator.code.push(quote);
+                generator.code.mapped(&slot.name, span, Kind::VERBATIM, LINK);
+                generator.code.push(quote);
+            }
+            _ => generator.code.push(&quoted(&slot.name)),
+        }
+        let _ = write!(generator.code.text, "?: (props: typeof {}) => any;", slot.variable);
     }
     generator.code.push(" };\n}\n");
     let types = generator.code.len();
@@ -97,7 +107,7 @@ pub fn generate(file_name: &str, source: &str) -> Output {
             Script::analyze(file, &code, normal, setup, scripts.generic(source).is_some());
         let mut edits = Vec::new();
         let mut links_text: Vec<Piece> = vec![Piece::Text("[".to_string())];
-        let mut link = |text: &str, span: Span, is_shorthand: bool| {
+        let mut link = |text: &str, span: Span, is_shorthand: bool, features: Feature| {
             // In the same form, so that renaming adds the key.
             let (open, close) = if is_shorthand { ("{ ", " }, ") } else { ("", ", ") };
             links_text.push(Piece::Text(open.to_string()));
@@ -105,7 +115,7 @@ pub fn generate(file_name: &str, source: &str) -> Output {
                 text: text.to_string(),
                 span,
                 kind: if span.text(source) == text { Kind::VERBATIM } else { Kind::ALIAS },
-                features: LINK,
+                features,
             });
             links_text.push(Piece::Text(close.to_string()));
         };
@@ -135,7 +145,7 @@ pub fn generate(file_name: &str, source: &str) -> Output {
                     return;
                 };
                 if is_own {
-                    link(name, span, free.is_shorthand);
+                    link(name, span, free.is_shorthand, LINK);
                 }
                 // A problem with the whole expression starts here.
                 pieces.push(Piece::Source {
@@ -164,7 +174,7 @@ pub fn generate(file_name: &str, source: &str) -> Output {
             let pieces = if let Some(own) = own {
                 let is_same = own == text;
                 if let Some(close) = tag.close {
-                    link(own, close, false);
+                    link(own, close, false, LINK | Feature::Hover);
                 }
                 vec![Piece::Source {
                     text: own.clone(),
@@ -187,7 +197,7 @@ pub fn generate(file_name: &str, source: &str) -> Output {
         links_text.push(Piece::Text("]".to_string()));
         edits.push(Edit { start: links, end: links, pieces: links_text });
         let mut declarations = script.declarations();
-        declarations.insert(0, Piece::Text("const __VLS_ctx = {} as __VLS_Context;\n".to_string()));
+        declarations.insert(0, Piece::Text("const __VLS_ctx = {} as __VLS_Names;\n".to_string()));
         edits.push(Edit { start: types, end: types, pieces: declarations });
         if let Some(generic) = scripts.generic(source) {
             let (start, end) = script.generic_wrapper(source, generic, &code);
@@ -201,6 +211,7 @@ pub fn generate(file_name: &str, source: &str) -> Output {
         code: code.edited(edits).without_unused(HELPERS.len()),
         extension,
         is_checked: matches!(lang, "ts" | "tsx") || lang.is_empty(),
+        scripts: Vec::new(),
     }
 }
 

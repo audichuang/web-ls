@@ -36,6 +36,8 @@ pub struct Output {
     pub extension: &'static str,
     /// Whether the component is written in TypeScript, so that its types are checked.
     pub is_checked: bool,
+    /// Scripts in the markup that are modules of their own.
+    pub scripts: Vec<Output>,
 }
 
 /// A component language, by its file extension.
@@ -127,6 +129,7 @@ fn transform(request: Request<'_>) -> TransformResultFiles {
         diagnostic_directives: diagnostic_directives(&output),
         text: output.code.text,
         virtual_extension: output.extension.to_string(),
+        supplemental: output.scripts.into_iter().map(mapped).collect(),
         ..Default::default()
     }
 }
@@ -149,16 +152,16 @@ pub fn referenced(file: P<SourceFile>) -> Vec<String> {
 
 /// Translates the templates in the file's Angular components.
 pub fn embedded(file: P<SourceFile>) -> Vec<MappedResult> {
-    angular_types::declarations(file)
-        .into_iter()
-        .chain(angular::inline(file))
-        .map(|output| MappedResult {
-            mappings: Some(output.code.span_map()),
-            diagnostic_directives: diagnostic_directives(&output),
-            text: output.code.text,
-            virtual_extension: output.extension.to_string(),
-        })
-        .collect()
+    angular_types::declarations(file).into_iter().chain(angular::inline(file)).map(mapped).collect()
+}
+
+fn mapped(output: Output) -> MappedResult {
+    MappedResult {
+        mappings: Some(output.code.span_map()),
+        diagnostic_directives: diagnostic_directives(&output),
+        text: output.code.text,
+        virtual_extension: output.extension.to_string(),
+    }
 }
 
 fn diagnostic_directives(output: &Output) -> Vec<MappedDiagnosticDirective> {

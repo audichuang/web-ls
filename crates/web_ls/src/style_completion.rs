@@ -221,6 +221,9 @@ impl Request<'_> {
             Dialect::Scss => {
                 self.add_names(items, NameKind::Variable, CompletionItemKind::VARIABLE);
                 self.add_names(items, NameKind::Function, CompletionItemKind::FUNCTION);
+                for function in data::SCSS_FUNCTIONS.split_ascii_whitespace() {
+                    items.add(function, CompletionItemKind::FUNCTION).rank(36);
+                }
             }
             Dialect::Less => {
                 self.add_names(items, NameKind::Variable, CompletionItemKind::VARIABLE);
@@ -297,6 +300,53 @@ impl Request<'_> {
                 .rank(u32::from(is_prefixed))
                 .explained(format!("{key}:{}", item.name));
         }
+        if key == "element" {
+            return items;
+        }
+        // The second colon can still come.
+        for item in data::css().pseudo_elements.iter().filter(|item| !item.name.starts_with('-')) {
+            items
+                .push(
+                    format!("::{}", item.name),
+                    format!(":{}", item.name),
+                    CompletionItemKind::KEYWORD,
+                )
+                .filter(item.name.to_string())
+                .rank(2)
+                .explained(format!("element:{}", item.name));
+        }
+        // What compilers of components and CSS Modules have.
+        let path = &self.document.path;
+        let own: &[&str] = match path.rsplit_once('.') {
+            Some((_, "vue")) => &["deep()", "slotted()", "global()"],
+            Some((_, "svelte" | "astro")) => &["global()"],
+            _ if web_index::is_css_module(path) => &["global()", "local()"],
+            _ => &[],
+        };
+        for name in own {
+            items.add(*name, CompletionItemKind::KEYWORD).rank(0);
+        }
+        items
+    }
+
+    /// The layers the stylesheet names.
+    fn layers(&self) -> Items {
+        let mut items = self.items();
+        let source = self.style.source;
+        let mut names: Vec<&str> = Vec::new();
+        for node in &self.style.sheet.nodes {
+            if node.name.text(source) == "@layer" && !node.range.touches(self.position) {
+                names.extend(node.value.text(source).split(',').map(str::trim));
+            }
+        }
+        if self.workspace.uses_tailwind(&self.document.path) {
+            names.extend(["theme", "base", "components", "utilities"]);
+        }
+        names.sort_unstable();
+        names.dedup();
+        for name in names.into_iter().filter(|name| !name.is_empty()) {
+            items.add(name, CompletionItemKind::REFERENCE);
+        }
         items
     }
 
@@ -349,10 +399,32 @@ impl Request<'_> {
         if statement.starts_with("@apply") {
             return self.workspace.class_names(self.document, self.style.start + self.position);
         }
-        if statement.starts_with("@extend") && sigil == Some('%') {
+        if statement.starts_with("@extend") && !matches!(sigil, Some('.' | '#' | ':')) {
             let mut items = self.items();
-            self.add_names(&mut items, NameKind::Placeholder, CompletionItemKind::CLASS);
+            let mark = if sigil == Some('%') { "" } else { "%" };
+            let path = &self.document.path;
+            for name in self.workspace.index.defined_names(NameKind::Placeholder, path) {
+                items.add(format!("{mark}{name}"), CompletionItemKind::CLASS);
+            }
+            if sigil != Some('%') {
+                for name in self.workspace.index.defined_names(NameKind::Class, path) {
+                    items.add(format!(".{name}"), CompletionItemKind::CLASS).rank(1);
+                }
+            }
             return items;
+        }
+        if statement.starts_with("@layer") {
+            return self.layers();
+        }
+        let is_expression = ["@if", "@else if", "@return", "@while", "@debug", "@warn", "@error"]
+            .iter()
+            .any(|rule| {
+                statement.strip_prefix(rule).is_some_and(|rest| rest.starts_with([' ', '(']))
+            })
+            || statement.starts_with("@each") && statement.contains(" in ")
+            || statement.starts_with("@for") && statement.contains(" from ");
+        if dialect == Dialect::Scss && is_expression {
+            return self.expression();
         }
 
         let property = statement.split(':').next().unwrap_or_default().trim_end();
@@ -410,6 +482,19 @@ impl Request<'_> {
         items
     }
 
+    /// What the control flow of Sass takes. After `name.` it is what a module has.
+    fn expression(&self) -> Items {
+        let mut items = self.items();
+        self.add_names(&mut items, NameKind::Variable, CompletionItemKind::VARIABLE);
+        self.add_names(&mut items, NameKind::Function, CompletionItemKind::FUNCTION);
+        if !self.statement.ends_with('.') {
+            for function in data::SCSS_FUNCTIONS.split_ascii_whitespace() {
+                items.add(function, CompletionItemKind::FUNCTION).rank(36);
+            }
+        }
+        items
+    }
+
     fn declaration(&self, property: &str) -> Items {
         let source = self.style.source;
         let before = &source[..self.position as usize];
@@ -442,8 +527,7 @@ impl Request<'_> {
             return items;
         }
         if self.style.dialect == Dialect::Scss && self.statement.ends_with('.') {
-            self.add_names(&mut items, NameKind::Function, CompletionItemKind::FUNCTION);
-            return items;
+            return self.expression();
         }
         if matches!(property, "animation" | "animation-name") {
             self.add_names(&mut items, NameKind::Keyframes, CompletionItemKind::REFERENCE);

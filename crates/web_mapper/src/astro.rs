@@ -33,7 +33,7 @@ pub fn generate(file_name: &str, source: &str) -> Output {
     }
     let end = code.len();
     code.push("\n;\n<>");
-    let mut writer = Writer { source, code, pos: template, open: Vec::new() };
+    let mut writer = Writer { source, code, pos: template, open: Vec::new(), scripts: Vec::new() };
     while writer.pos < source.len() {
         writer.children();
         // What stopped it has nothing to close here.
@@ -42,6 +42,7 @@ pub fn generate(file_name: &str, source: &str) -> Output {
             writer.pos += 1;
         }
     }
+    let scripts = std::mem::take(&mut writer.scripts);
     let mut code = writer.code;
     code.push("</>;\n");
 
@@ -86,7 +87,7 @@ pub fn generate(file_name: &str, source: &str) -> Output {
         edits.push(Edit { start: types, end: types, pieces });
         edits
     });
-    Output { code: code.edited(edits), extension: ".tsx", is_checked: true }
+    Output { code: code.edited(edits), extension: ".tsx", is_checked: true, scripts }
 }
 
 /// The component script between the `---` lines, and where the template starts.
@@ -109,6 +110,7 @@ struct Writer<'a> {
     pos: usize,
     /// The elements around the position.
     open: Vec<&'a str>,
+    scripts: Vec<Output>,
 }
 
 impl<'a> Writer<'a> {
@@ -325,7 +327,11 @@ impl<'a> Writer<'a> {
         }
         self.code.push(">");
         if is_raw {
-            self.pos = self.find(&format!("</{name}"));
+            let content = Span::new(self.pos, self.find(&format!("</{name}")));
+            if name == "script" {
+                self.browser_script(&self.source[start..content.start as usize], content);
+            }
+            self.pos = content.end as usize;
         } else if self.open.len() < MAX_DEPTH {
             self.open.push(name);
             self.children();
@@ -349,6 +355,21 @@ impl<'a> Writer<'a> {
         if is_own {
             self.pos = (self.find(">") + 1).min(self.source.len());
         }
+    }
+
+    /// Keeps a script for the browser, which Astro builds as a module of its own.
+    fn browser_script(&mut self, tag: &str, content: Span) {
+        let is_data =
+            tag.contains("json") || tag.contains("importmap") || tag.contains("speculation");
+        if is_data || content.text(self.source).trim().is_empty() {
+            return;
+        }
+        let mut code = Code::default();
+        code.copy(self.source, content, Feature::All);
+        code.push("\nexport {};\n");
+        // One that Astro leaves as it is, is JavaScript.
+        let is_checked = !tag.contains("is:inline");
+        self.scripts.push(Output { code, extension: ".ts", is_checked, scripts: Vec::new() });
     }
 
     /// Writes attributes. Returns whether the tag closes itself.

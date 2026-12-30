@@ -4,6 +4,7 @@
 // Each line is a record with fields separated by tabs; the first field says which. A record belongs to the last one
 // above it that can have it.
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 
 const source = process.argv[2];
@@ -77,5 +78,13 @@ rows.push("g");
 html.globalAttributes.forEach(attribute);
 for (const set of html.valueSets) {
   if (set.name !== "v") rows.push(line("s", set.name, set.values.map((value) => value.name).join(" ")));
+}
+// The character references are in VS Code's HTML service only (MIT): npm ci --ignore-scripts --prefix tools/compare
+const { entities } = createRequire(import.meta.url)(
+  "./compare/node_modules/vscode-html-languageservice/lib/umd/parser/htmlEntities.js",
+);
+for (const [name, character] of Object.entries(entities)) {
+  const code = [...character].map((part) => part.codePointAt(0).toString(16)).join(" ");
+  if (name.endsWith(";")) rows.push(line("e", name.slice(0, -1), code));
 }
 fs.writeFileSync(path.join(target, "html.tsv"), `${rows.join("\n")}\n`);

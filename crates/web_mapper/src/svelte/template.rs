@@ -288,6 +288,10 @@ impl<'a> Parser<'a> {
             self.pos += 1;
         }
         let mut parts = Vec::new();
+        // The place of an empty value is known, for completion.
+        if quote.is_some_and(|quote| self.rest().starts_with(quote)) {
+            parts.push(Part::Text(Span::new(self.pos, self.pos)));
+        }
         loop {
             let is_end = |c: char| match quote {
                 Some(quote) => c == quote || c == '{' && !is_text,

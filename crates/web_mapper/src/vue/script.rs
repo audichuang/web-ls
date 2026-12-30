@@ -408,6 +408,15 @@ impl Script {
                 self.exposed.as_deref().unwrap_or("{}")
             );
         }
+        text.push_str("type __VLS_Names = __VLS_Context & {");
+        // The other names a template can use; `GLOBALS` that are not in the context are left as they are written.
+        for name in super::GLOBALS
+            .split_ascii_whitespace()
+            .filter(|name| !matches!(*name, "undefined" | "arguments" | "Intl") && !self.has(name))
+        {
+            let _ = write!(text, " {name}: typeof {name};");
+        }
+        text.push_str(" };\n");
         let _ = writeln!(
             text,
             "type __VLS_Public = InstanceType<__VLS_Component> & {{ $slots: {slots} }};"

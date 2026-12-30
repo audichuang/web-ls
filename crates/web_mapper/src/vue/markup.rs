@@ -3,7 +3,7 @@
 use tsrs_spanmap::{Feature, Kind};
 
 use super::template::{Attribute, Element, Node};
-use crate::code::{Code, Span};
+use crate::code::{Code, LINK, Span};
 use crate::expression::{camelize, capitalize, closers, is_identifier};
 
 /// Generated text to look for names of the component in.
@@ -25,6 +25,8 @@ pub struct Tag {
 pub struct Slot {
     pub name: String,
     pub variable: String,
+    /// Where the name is written.
+    pub span: Option<Span>,
 }
 
 pub struct Generator<'a> {
@@ -388,7 +390,10 @@ impl<'a> Generator<'a> {
                     None => Some("default".to_string()),
                 };
                 if let Some(name) = name {
-                    self.slots.push(Slot { name, variable });
+                    let span = element.attributes.iter().find_map(|attribute| {
+                        attribute.value.filter(|_| attribute.name.text(source) == "name")
+                    });
+                    self.slots.push(Slot { name, variable, span });
                 }
             }
         }
@@ -432,6 +437,19 @@ impl<'a> Generator<'a> {
         self.code.push(") ");
     }
 
+    /// The slot as a property of the component, which finds where it is declared.
+    fn slot_link(&mut self, argument: Option<&Argument>, component: &str) {
+        if let Some(argument) = argument.filter(|argument| {
+            !argument.is_dynamic && !argument.text.contains(['"', '\\', '\n', '\r'])
+        }) {
+            let is_plain = is_identifier(argument.text);
+            let (open, close) = if is_plain { (".", ";\n") } else { ("[\"", "\"];\n") };
+            self.code.push(&format!("{component}.$slots{open}"));
+            self.code.mapped(argument.text, argument.span, Kind::VERBATIM, LINK);
+            self.code.push(close);
+        }
+    }
+
     fn slot_parameters(&mut self, element: &Element, component: &str) {
         for attribute in &element.attributes {
             let Directive::Slot(argument) = directive(self.source, attribute) else {
@@ -441,8 +459,10 @@ impl<'a> Generator<'a> {
                 let text = value.text(self.source);
                 !text.trim().is_empty() && closers(text).is_some_and(|closers| closers.is_empty())
             }) else {
+                self.slot_link(argument.as_ref(), component);
                 continue;
             };
+            self.slot_link(argument.as_ref(), component);
             self.code.push("const ");
             self.code.copy(self.source, value, Feature::All);
             self.code.push(&format!(" = __VLS_slot({component}, "));

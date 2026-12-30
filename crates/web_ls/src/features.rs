@@ -13,6 +13,7 @@ use web_syntax::markup::{self, Language, Place};
 use web_syntax::{Fact, NameKind, Role, Span};
 
 use crate::Workspace;
+use crate::component::is_in_script;
 use crate::data;
 use crate::document::{Document, Style};
 use crate::{is_angular_template, items, structure, vocabulary};
@@ -283,6 +284,14 @@ impl Workspace {
         let text = &*document.text;
         let tree = markup::parse(text, language);
         let is_angular = language == Language::Html && is_angular_template(self, &document.path);
+        if language == Language::Svelte
+            && let Some(parts) = structure::svelte_block(text, offset)
+            && let Some(part) = parts.iter().find(|part| part.touches(offset))
+            // The script can have an object that looks like one.
+            && !is_in_script(document, language, offset)
+        {
+            return Some((*part, vocabulary::explain_svelte_block(part.text(text))));
+        }
         Some(match tree.place(text, offset)? {
             Place::Tag(name) | Place::ClosingTag(name) => {
                 let tag = name.text(text);
@@ -326,7 +335,7 @@ impl Workspace {
     ) -> Option<lsproto::Hover> {
         let offset = document.offset(position) as usize;
         let is_end = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ';' | '{' | '}');
-        let start = document.text[..offset].rfind(is_end).map_or(0, |i| i + 1);
+        let start = document.text[..offset].trim_end_matches(|c| !is_end(c)).len();
         let end = document.text[offset..].find(is_end).map_or(document.text.len(), |n| offset + n);
         let span = Span::new(start, end);
         // A class attribute, a string of a script, or `@apply`.
@@ -337,7 +346,10 @@ impl Workspace {
                 .is_some_and(|(name, _)| name.kind == NameKind::Class),
             FileKind::Markup | FileKind::Style(_) => match document.style_at(offset as u32) {
                 Some(style) => {
-                    let before = &style.source[..start - style.start as usize];
+                    // A word that starts before the style is the tag.
+                    let before = start
+                        .checked_sub(style.start as usize)
+                        .map_or("", |start| &style.source[..start]);
                     let statement =
                         before.rfind(['{', '}', ';']).map_or(before, |i| &before[i + 1..]);
                     statement.trim_start().starts_with("@apply")
@@ -361,14 +373,25 @@ impl Workspace {
         document: &Document,
         position: lsproto::Position,
     ) -> lsproto::PrepareRenameResponse {
-        let placeholder = self
-            .index
-            .name_at(&document.path, document.offset(position))
-            .filter(|(_, fact)| fact.exact)
-            .map(|(_, fact)| lsproto::PrepareRenamePlaceholder {
-                range: document.range(fact.span),
-                placeholder: fact.name.into(),
-            });
+        let offset = document.offset(position);
+        if let Some(pair) = structure::renamed_tags(document, position)
+            && let Some(name) = pair.into_iter().find(|name| name.touches(offset))
+        {
+            return lsproto::PrepareRenameResponse {
+                prepare_rename_placeholder: Some(lsproto::PrepareRenamePlaceholder {
+                    range: document.range(name),
+                    placeholder: name.text(&document.text).to_string(),
+                }),
+                ..Default::default()
+            };
+        }
+        let placeholder =
+            self.index.name_at(&document.path, offset).filter(|(_, fact)| fact.exact).map(
+                |(_, fact)| lsproto::PrepareRenamePlaceholder {
+                    range: document.range(fact.span),
+                    placeholder: fact.name.into(),
+                },
+            );
         lsproto::PrepareRenameResponse {
             prepare_rename_placeholder: placeholder,
             ..Default::default()
@@ -381,6 +404,28 @@ impl Workspace {
         position: lsproto::Position,
         new_name: &str,
     ) -> Result<lsproto::RenameResponse, Error> {
+        if let Some(pair) = structure::renamed_tags(document, position) {
+            let new_name = new_name.trim();
+            let is_name = new_name.starts_with(|c: char| c.is_ascii_alphabetic())
+                && new_name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'));
+            if !is_name {
+                return Err(failed(format!("'{new_name}' is not a valid name.")));
+            }
+            let edits = pair.map(|name| lsproto::TextEdit {
+                range: document.range(name),
+                new_text: new_name.to_string(),
+            });
+            let mut changes = OrderedMap::default();
+            changes.insert(document.uri(), edits.to_vec());
+            return Ok(lsproto::RenameResponse {
+                workspace_edit: Some(lsproto::WorkspaceEdit {
+                    changes: Some(changes),
+                    ..Default::default()
+                }),
+            });
+        }
         let Some((fact, occurrences)) = self.occurrences_at(document, position) else {
             return Err(failed("You cannot rename this element."));
         };
@@ -417,10 +462,20 @@ impl Workspace {
 
     #[expect(clippy::unused_self, reason = "Every feature is a method of the workspace.")]
     pub(crate) fn symbols(&self, document: &Document) -> lsproto::DocumentSymbolResponse {
-        let is_html = Language::from_path(&document.path) == Some(Language::Html);
-        let mut symbols = if is_html { structure::element_symbols(document) } else { Vec::new() };
+        let mut symbols = structure::element_symbols(document);
         symbols.extend(document.styles().iter().flat_map(|style| outline(document, style)));
         lsproto::DocumentSymbolResponse { document_symbols: Some(symbols), ..Default::default() }
+    }
+
+    /// Whether the document rather than its script says what the name at the position is: it is a class or another name
+    /// of the styles, or the name of an element.
+    pub(crate) fn is_own_name(&self, document: &Document, position: lsproto::Position) -> bool {
+        let offset = document.offset(position);
+        let Some(language) = Language::from_path(&document.path) else {
+            return false;
+        };
+        !is_in_script(document, language, offset)
+            && self.index.name_at(&document.path, offset).is_some_and(|(_, fact)| fact.exact)
     }
 
     #[expect(clippy::unused_self, reason = "Every feature is a method of the workspace.")]
@@ -564,18 +619,25 @@ fn normalize_name(kind: NameKind, old_name: &str, new_name: &str) -> Option<Stri
 /// name as one gets a string: `styles.a` -> `styles["a-b"]`.
 fn replacement(document: &Document, fact: &Fact, new_name: &str) -> (Span, String) {
     let text = &document.text;
+    let is_key = |fact: &Fact| {
+        text[..fact.span.start as usize].trim_end().ends_with(['{', ','])
+            && text[fact.span.end as usize..].trim_start().starts_with(':')
+    };
+    // `:class="{ active: isActive }"`
+    if document.kind == FileKind::Markup && new_name.contains('-') && is_key(fact) {
+        return (fact.span, format!("'{new_name}'"));
+    }
     if document.kind != FileKind::Script || !new_name.contains('-') {
         return (fact.span, new_name.to_string());
     }
     let before = text[..fact.span.start as usize].trim_end();
-    let after = text[fact.span.end as usize..].trim_start();
     if fact.import.is_some() && before.ends_with('.') {
         let dot = before.len() - 1;
         // `styles?.a` -> `styles?.["a-b"]`
         let start = if before.ends_with("?.") { before.len() } else { dot };
         return (Span::new(start, fact.span.end as usize), format!("[\"{new_name}\"]"));
     }
-    if before.ends_with(['{', ',']) && after.starts_with(':') {
+    if is_key(fact) {
         return (fact.span, format!("\"{new_name}\""));
     }
     (fact.span, new_name.to_string())

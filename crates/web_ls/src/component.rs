@@ -2,8 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use tsrs_ast::{self as ast, Kind};
+use tsrs_ast::{self as ast, Kind, Node};
 use tsrs_checker::{ContextFlags, SignatureKind};
+use tsrs_core::P;
 use tsrs_core::context::Context;
 use tsrs_core::tspath;
 use tsrs_ls::{LanguageService, get_symbol_documentation_comment};
@@ -38,7 +39,7 @@ fn is_internal(name: &str) -> bool {
 }
 
 /// The properties and slots of the component whose tag is at `position`, from the call that the generated code has for
-/// it: `__VLS_use(Tag)(properties)`.
+/// it: `__VLS_use(Tag)(properties)`. That of Astro has the tag itself.
 pub fn interface(
     ctx: &Context,
     ls: &LanguageService,
@@ -48,16 +49,22 @@ pub fn interface(
     let (program, file) = ls.get_program_and_file(uri);
     let positions =
         ls.converters().from_lsp_position_for_source_file(file, position, Feature::Hover);
-    let (script, call) = positions.iter().find_map(|found| {
+    let (script, call, argument) = positions.iter().find_map(|found| {
         let token = tsrs_astnav::get_token_at_position(found.script, found.position);
+        let opening = |node: P<Node>| {
+            matches!(node.kind(), Kind::JsxOpeningElement | Kind::JsxSelfClosingElement)
+        };
+        if let Some(element) = ast::find_ancestor(token, opening) {
+            return Some((found.script, None, element.attributes()?));
+        }
         let call = ast::find_ancestor(token, |node| {
             node.kind() == Kind::CallExpression
                 && node.as_call_expression().expression.kind() == Kind::Identifier
                 && node.as_call_expression().expression.text() == "__VLS_use"
         })?;
-        Some((found.script, call.parent().filter(|node| node.kind() == Kind::CallExpression)?))
+        let call = call.parent().filter(|node| node.kind() == Kind::CallExpression)?;
+        Some((found.script, Some(call), *call.as_call_expression().arguments.nodes().last()?))
     })?;
-    let argument = *call.as_call_expression().arguments.nodes().last()?;
     let mut checker = program.get_type_checker_for_file(ctx, script);
     let mut interface = Interface::default();
     if let Some(accepted) = checker.get_contextual_type(argument, ContextFlags::None) {
@@ -76,6 +83,9 @@ pub fn interface(
             });
         }
     }
+    let Some(call) = call else {
+        return Some(interface);
+    };
     let instance = checker.get_type_at_location(call);
     if let Some(slots) = checker.get_type_of_property_of_type_exported(instance, "$slots") {
         for symbol in checker.get_apparent_properties(slots) {
@@ -130,6 +140,11 @@ struct Scripts {
     main: Option<Span>,
     /// Whether the names of the script are in the template without being registered.
     is_setup: bool,
+}
+
+/// Whether the offset is in a script, whose names TypeScript knows.
+pub fn is_in_script(document: &Document, language: Language, offset: u32) -> bool {
+    scripts(document, language).all.iter().any(|script| script.touches(offset))
 }
 
 fn scripts(document: &Document, language: Language) -> Scripts {

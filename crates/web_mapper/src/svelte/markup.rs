@@ -215,7 +215,7 @@ impl<'a> Generator<'a> {
             }
         }
         if let Some(close) = element.close_tag.filter(|_| is_component) {
-            self.code.copy(source, close, crate::code::LINK);
+            self.code.copy(source, close, crate::code::LINK | Feature::Hover);
             self.code.push(";\n");
         }
         self.code.push("}\n");

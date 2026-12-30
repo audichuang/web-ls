@@ -79,6 +79,8 @@ pub struct Html {
     pub tags: Vec<Tag>,
     pub global: Vec<Attribute>,
     sets: FxHashMap<&'static str, &'static str>,
+    /// The names of characters: `nbsp`.
+    pub entities: Vec<(&'static str, String)>,
 }
 
 fn document(description: &str, syntax: &str, page: &str) -> Option<String> {
@@ -147,7 +149,12 @@ pub fn css() -> &'static Css {
 pub fn html() -> &'static Html {
     static HTML: OnceLock<Html> = OnceLock::new();
     HTML.get_or_init(|| {
-        let mut html = Html { tags: Vec::new(), global: Vec::new(), sets: FxHashMap::default() };
+        let mut html = Html {
+            tags: Vec::new(),
+            global: Vec::new(),
+            sets: FxHashMap::default(),
+            entities: Vec::new(),
+        };
         let mut is_global = false;
         for line in include_str!("../data/html.tsv").lines() {
             let mut fields = line.split('\t');
@@ -160,6 +167,12 @@ pub fn html() -> &'static Html {
                     html.tags.push(Tag { item, attributes: Vec::new() });
                 }
                 "g" => is_global = true,
+                "e" => {
+                    let codes = next().split(' ');
+                    let characters = codes
+                        .filter_map(|code| char::from_u32(u32::from_str_radix(code, 16).ok()?));
+                    html.entities.push((name, characters.collect()));
+                }
                 "a" => {
                     let values = next();
                     let attribute = Attribute {
@@ -210,9 +223,13 @@ const VALUES: &[(&str, &str, &str)] = &[
     (
         "",
         "role",
-        "alert alertdialog banner button checkbox combobox complementary contentinfo dialog grid group heading img \
-         link list listbox listitem main menu menuitem navigation none option presentation progressbar radio region \
-         row search slider status switch tab tablist tabpanel textbox toolbar tooltip tree treeitem",
+        "alert alertdialog application article banner blockquote button caption cell checkbox code columnheader combobox \
+         complementary contentinfo definition deletion dialog document emphasis feed figure form generic grid gridcell \
+         group heading img insertion link list listbox listitem log main marquee math menu menubar menuitem \
+         menuitemcheckbox menuitemradio meter navigation none note option paragraph presentation progressbar radio \
+         radiogroup region row rowgroup rowheader scrollbar search searchbox separator slider spinbutton status strong \
+         subscript superscript switch tab table tablist tabpanel term textbox time timer toolbar tooltip tree \
+         treegrid treeitem",
     ),
 ];
 
@@ -401,13 +418,29 @@ pub const MEDIA_FEATURES: &[(&str, &str)] = &[
     ("update", "fast slow none"),
     ("overflow-block", "scroll paged none"),
     ("overflow-inline", "scroll none"),
+    ("prefers-reduced-data", "reduce no-preference"),
+    ("video-dynamic-range", "standard high"),
+    ("video-color-gamut", "srgb p3 rec2020"),
+    ("environment-blending", "opaque additive subtractive"),
+    ("nav-controls", "none back"),
+    ("horizontal-viewport-segments", ""),
+    ("vertical-viewport-segments", ""),
+    ("shape", "rect round"),
+    ("scan", "interlace progressive"),
+    ("grid", "0 1"),
+    ("color", ""),
+    ("color-index", ""),
+    ("monochrome", ""),
+    ("device-width", ""),
+    ("device-height", ""),
+    ("device-aspect-ratio", ""),
 ];
 
 pub const MEDIA_TYPES: [&str; 7] = ["screen", "print", "all", "and", "not", "only", "or"];
 
-pub const SCSS_AT_RULES: [&str; 14] = [
+pub const SCSS_AT_RULES: [&str; 16] = [
     "use", "forward", "mixin", "include", "function", "return", "extend", "if", "else", "each",
-    "for", "while", "debug", "error",
+    "for", "while", "debug", "error", "warn", "at-root",
 ];
 
 /// The modules of Sass.
@@ -438,55 +471,19 @@ pub const SASS_MODULES: &[(&str, &str)] = &[
 
 /// Functions of Less that are used for colors and numbers.
 pub const LESS_FUNCTIONS: &str = "lighten() darken() saturate() desaturate() fade() fadein() fadeout() spin() mix() \
-                                  tint() shade() contrast() percentage() ceil() floor() round() e() unit() if() range()";
+                                  tint() shade() contrast() percentage() ceil() floor() round() e() unit() if() range() \
+                                  boolean() length() extract() each() escape() replace() convert() abs() acos() asin() \
+                                  atan() cos() sin() tan() sqrt() pi() pow() mod() min() max() greyscale() multiply() \
+                                  screen() overlay() hue() saturation() lightness() red() green() blue() alpha() luma() \
+                                  isnumber() isstring() iscolor() iskeyword() isurl() ispixel() isem() ispercentage()";
 
-/// Character references: their names and the characters.
-pub const ENTITIES: &[(&str, &str)] = &[
-    ("nbsp", "\u{a0}"),
-    ("lt", "<"),
-    ("gt", ">"),
-    ("amp", "&"),
-    ("quot", "\""),
-    ("apos", "'"),
-    ("copy", "©"),
-    ("reg", "®"),
-    ("trade", "™"),
-    ("hellip", "…"),
-    ("mdash", "—"),
-    ("ndash", "–"),
-    ("laquo", "«"),
-    ("raquo", "»"),
-    ("lsquo", "‘"),
-    ("rsquo", "’"),
-    ("ldquo", "“"),
-    ("rdquo", "”"),
-    ("bull", "•"),
-    ("middot", "·"),
-    ("times", "×"),
-    ("divide", "÷"),
-    ("plusmn", "±"),
-    ("minus", "−"),
-    ("deg", "°"),
-    ("larr", "←"),
-    ("rarr", "→"),
-    ("uarr", "↑"),
-    ("darr", "↓"),
-    ("check", "✓"),
-    ("euro", "€"),
-    ("pound", "£"),
-    ("yen", "¥"),
-    ("sect", "§"),
-    ("para", "¶"),
-    ("ensp", "\u{2002}"),
-    ("emsp", "\u{2003}"),
-    ("thinsp", "\u{2009}"),
-    ("shy", "\u{ad}"),
-    ("zwj", "\u{200d}"),
-    ("zwnj", "\u{200c}"),
-    ("infin", "∞"),
-    ("ne", "≠"),
-    ("le", "≤"),
-    ("ge", "≥"),
-    ("sum", "∑"),
-    ("hearts", "♥"),
-];
+/// The functions of Sass that need no module.
+pub const SCSS_FUNCTIONS: &str = "if() unquote() quote() str-length() str-insert() str-index() str-slice() \
+                                  to-upper-case() to-lower-case() percentage() round() ceil() floor() abs() min() max() \
+                                  random() length() nth() set-nth() join() append() zip() index() list-separator() \
+                                  map-get() map-merge() map-remove() map-keys() map-values() map-has-key() keywords() \
+                                  feature-exists() variable-exists() global-variable-exists() function-exists() \
+                                  mixin-exists() inspect() type-of() unit() unitless() comparable() call() lighten() \
+                                  darken() mix() rgba() scale-color() adjust-color() change-color() \
+                                  selector-nest() selector-append() selector-extend() selector-replace() \
+                                  selector-unify() is-superselector() simple-selectors() selector-parse()";
