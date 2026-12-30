@@ -7,10 +7,12 @@ mod conversions;
 mod extract_function;
 mod extract_variable;
 mod inline_variable;
+mod modules;
 mod move_to_file;
 mod narrowing;
 mod quick_fixes;
 mod signature;
+mod types;
 
 use tsrs_ast::{self as ast, Kind, Node, SourceFile};
 use tsrs_core::collections::OrderedMap;
@@ -123,12 +125,18 @@ pub fn code_actions(
     }
     if wants(CodeActionKind::REFACTOR_EXTRACT) {
         found.extend(extract_function::extract_function(&selection));
+        found.extend(types::extract_type(&selection));
     }
     if wants(CodeActionKind::REFACTOR_REWRITE) {
         found.extend(conversions::conversions(&selection));
+        found.extend(types::to_optional_chain(&selection));
+        found.extend(types::infer_return_type(&selection));
+        found.extend(types::generate_accessors(&selection));
         if is_explicit {
             found.extend(signature::delete_unused(&selection));
             found.extend(signature::remove_parameter(&selection));
+            found.extend(modules::convert_import(&selection));
+            found.extend(modules::convert_export(&selection));
         }
     }
     if is_explicit && wants(CodeActionKind::REFACTOR_MOVE) {

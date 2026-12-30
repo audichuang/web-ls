@@ -585,3 +585,154 @@ fn components() {
     );
     assert!(extracted.unwrap().contains("function getValue(a: number)"));
 }
+
+#[test]
+fn types_and_members() {
+    for (source, kind, title, expected) in [
+        (
+            "let a: /*<*/{ b: string }/*>*/;\n",
+            "refactor.extract",
+            "Extract to interface",
+            Some("interface NewType { b: string }\n\nlet a: NewType;\n"),
+        ),
+        (
+            "function f<T extends string>(a: /*<*/T | T[]/*>*/) {}\n",
+            "refactor.extract",
+            "Extract to type alias",
+            Some(
+                "type NewType<T extends string> = T | T[];\n\nfunction f<T extends string>(a: NewType<T>) {}\n",
+            ),
+        ),
+        (
+            "type A<T> = T extends (infer /*<*/U/*>*/)[] ? U : 0;\n",
+            "refactor.extract",
+            "Extract to type",
+            None,
+        ),
+        (
+            "function /*|*/f(a: number) { return a; }\n",
+            "refactor.rewrite",
+            "Add the inferred return type",
+            Some("function f(a: number): number { return a; }\n"),
+        ),
+        (
+            "const f: (a: number) => void = /*|*/a => a;\n",
+            "refactor.rewrite",
+            "Add the inferred return type",
+            Some("const f: (a: number) => void = (a): number => a;\n"),
+        ),
+        ("function /*|*/f(): 1 { return 1; }\n", "refactor.rewrite", "Add the inferred", None),
+        (
+            "class A {\n  static /*|*/b = 1;\n}\n",
+            "refactor.rewrite",
+            "Generate",
+            Some(
+                "class A {\n  private static _b = 1;\n  static get b(): number {\n    return A._b;\n  }\n  static set b(value: number) {\n    A._b = value;\n  }\n}\n",
+            ),
+        ),
+        (
+            "class A {\n  readonly /*|*/b: string;\n  constructor() { this.b = ''; }\n}\n",
+            "refactor.rewrite",
+            "Generate",
+            Some(
+                "class A {\n  private readonly _b: string;\n  get b(): string {\n    return this._b;\n  }\n  constructor() { this._b = ''; }\n}\n",
+            ),
+        ),
+        (
+            "declare const a: { b?: { c(): {} } };\nconst d = a./*|*/b && a.b.c();\n",
+            "refactor.rewrite",
+            "Convert to optional",
+            Some("declare const a: { b?: { c(): {} } };\nconst d = a.b?.c();\n"),
+        ),
+        // `null` and `0` are not `undefined`.
+        (
+            "declare const a: { b: {} } | null;\nconst d = /*|*/a && a.b;\n",
+            "refactor.rewrite",
+            "Convert to optional",
+            None,
+        ),
+        (
+            "declare const a: { b: {} } | null;\nif (/*|*/a && a.b) {}\n",
+            "refactor.rewrite",
+            "Convert to optional",
+            Some("declare const a: { b: {} } | null;\nif (a?.b) {}\n"),
+        ),
+        (
+            "declare const a: string;\nif (/*|*/a && a.length) {}\n",
+            "refactor.rewrite",
+            "Convert to optional",
+            None,
+        ),
+    ] {
+        assert_eq!(refactor("a.ts", source, kind, title).as_deref(), expected, "{source}");
+    }
+}
+
+#[test]
+fn imports_and_exports() {
+    let library = "export const a = 1; export type B = 1; export default function c() {}";
+    for (source, title, expected) in [
+        (
+            "import * as /*|*/ns from './lib';\nconst a = 2; ns.a; let b: ns.B;\n",
+            "Convert namespace",
+            Some("import { a as a1, B } from './lib';\nconst a = 2; a1; let b: B;\n"),
+        ),
+        ("import * as /*|*/ns from './lib';\nns.a; f(ns);\n", "Convert namespace", None),
+        (
+            "import { /*|*/a as d, B } from './lib';\nf({ d }, d); let b: B;\n",
+            "Convert named",
+            Some("import * as lib from './lib';\nf({ d: lib.a }, lib.a); let b: lib.B;\n"),
+        ),
+        ("import { /*|*/a } from './lib';\nexport { a };\n", "Convert named", None),
+    ] {
+        let changed =
+            refactor_files(&[("lib.ts", library), ("a.ts", source)], "refactor.rewrite", title);
+        let text = changed.map(|mut files| files.pop().unwrap().1);
+        assert_eq!(text.as_deref(), expected, "{source}");
+    }
+    let export = |source, user, title| {
+        refactor_files(&[("lib.ts", source), ("user.ts", user)], "refactor.rewrite", title)
+            .map(|files| files.into_iter().map(|(_, text)| text).collect::<Vec<_>>())
+    };
+    assert_eq!(
+        export(
+            "export default function /*|*/c() {}\n",
+            "import d, { type E } from './lib';\nd();\n",
+            "Convert default",
+        )
+        .unwrap(),
+        ["export function c() {}\n", "import { c as d, type E } from './lib';\nd();\n"]
+    );
+    assert_eq!(
+        export(
+            "export class /*|*/c {}\nexport const e = 1;\n",
+            "import { c, e } from './lib';\nnew c(); e;\n",
+            "Convert named",
+        )
+        .unwrap(),
+        [
+            "export default class c {}\nexport const e = 1;\n",
+            "import c, { e } from './lib';\nnew c(); e;\n"
+        ]
+    );
+    assert_eq!(
+        export("export class /*|*/c {}\n", "export { c } from './lib';\n", "Convert named"),
+        None
+    );
+}
+
+#[test]
+fn missing_imports() {
+    assert_eq!(
+        refactor_files(
+            &[
+                ("lib.ts", "export const a = 1;\nexport class B {}\n"),
+                ("a.ts", "/*|*/a; new B();\n")
+            ],
+            "source.addMissingImports",
+            "Add all",
+        )
+        .unwrap(),
+        [("a.ts".to_string(), "import { B, a } from \"./lib\";\n\na; new B();\n".to_string())]
+    );
+}

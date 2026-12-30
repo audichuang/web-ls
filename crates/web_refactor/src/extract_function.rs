@@ -406,9 +406,18 @@ pub fn printed_type(selection: &Selection, expression: P<Node>, scope: P<Node>) 
             return Some(name.to_string());
         }
     }
+    printed(selection, &mut checker, kind, scope)
+}
+
+/// A type as it can be written at `scope`. None if a name in it means nothing there.
+pub fn printed(
+    selection: &Selection,
+    checker: &mut Checker,
+    kind: P<tsrs_checker::Type>,
+    scope: P<Node>,
+) -> Option<String> {
     let kind = checker.type_to_string_ex(kind, Some(scope), printed_flags(), None);
-    (can_name_types(&mut checker, &kind, scope) && can_import_types(selection, &kind))
-        .then_some(kind)
+    (can_name_types(checker, &kind, scope) && can_import_types(selection, &kind)).then_some(kind)
 }
 
 fn mentions_type_parameter(kind: P<tsrs_checker::Type>) -> bool {
