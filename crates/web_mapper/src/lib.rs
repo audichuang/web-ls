@@ -27,6 +27,7 @@ use tsrs_core::arena::Region;
 use tsrs_core::{Locale, P, ScriptKind, TextRange, tspath};
 use tsrs_spanmap::{Feature, Kind};
 
+pub use angular::is_pipe;
 use code::Piece;
 pub use code::{Code, Span};
 
