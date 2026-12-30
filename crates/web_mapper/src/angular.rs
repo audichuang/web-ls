@@ -1156,7 +1156,10 @@ impl Writer<'_> {
             let event = event.split('.').next().unwrap_or_default();
             let event = quoted(event.split(':').next_back().unwrap_or_default());
             let kind = if element.tag.text(source).contains('-') {
-                self.member(&lookup("Component", element.tag.text(source)), name, 1);
+                // `(name)` or `on-name`
+                let (before, after) = if text.starts_with('(') { (1, 1) } else { ("on-".len(), 0) };
+                let name = Span::new(name.start as usize + before, name.end as usize - after);
+                self.member(&lookup("Component", element.tag.text(source)), name, 0);
                 format!("__VLS_Output<__VLS_Component, __VLS_Directives, {output}, any>")
             } else {
                 format!(
