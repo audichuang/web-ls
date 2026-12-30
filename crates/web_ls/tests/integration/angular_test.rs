@@ -697,6 +697,37 @@ fn generic_components() {
 }
 
 #[test]
+fn names_for_themselves() {
+    for (template, expected) in [
+        (
+            "@if (user; as user) { {{ user.id }}{{ user.nope }}<p (click)=\"select(user)\"></p> }",
+            vec!["2339 nope"],
+        ),
+        (
+            "@if (user?.name; as user) { {{ user.length }}{{ user.nope }} }{{ user.id }}",
+            vec!["2339 nope", "2531 user"],
+        ),
+        (
+            "@for (users of users; track users.id) { {{ users.id }}{{ users.nope }} }",
+            vec!["2339 nope"],
+        ),
+        (
+            "@for (u of users; track track(i, u); let i = $index) { {{ i.nope }} }",
+            vec!["2339 nope"],
+        ),
+        ("@for (u of users; track i.nope; let i = $index) { }", vec!["2339 nope"]),
+        (
+            "@for (u of users; track n; let i = $index, n = $count) { {{ n }} }",
+            vec!["2448 n", "2454 n"],
+        ),
+    ] {
+        let mut found = errors(project(&[(TEMPLATE, &format!("/*|*/{template}\n")), COMPONENT]));
+        found.sort();
+        assert_eq!(found, expected, "{template}");
+    }
+}
+
+#[test]
 fn nested_pipes() {
     let strict =
         CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
