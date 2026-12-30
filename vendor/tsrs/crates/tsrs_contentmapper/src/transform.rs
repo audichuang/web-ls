@@ -37,8 +37,12 @@ pub fn transform_and_parse(
         Ok(transform_identity) => transform_identity,
         Err(err) => return Err(new_transform_error(TransformErrorKind::Project, Some(err)).into()),
     };
-    let result =
-        project.transform(mapper, Request { file_name: &parse_options.file_name, content })?;
+    let request = Request {
+        file_name: &parse_options.file_name,
+        content,
+        mapper_options: parse_options.mapper_options,
+    };
+    let result = project.transform(mapper, request)?;
     parse_result(parse_options, content, mapper, &transform_identity, result)
 }
 

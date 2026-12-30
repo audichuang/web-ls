@@ -5,6 +5,7 @@ use tsrs_ast::{SourceFile, SourceFileParseOptions};
 use tsrs_compiler::CompilerHost;
 use tsrs_contentmapper as contentmapper;
 use tsrs_core::P;
+use tsrs_core::arena::Region;
 use tsrs_core::context::{Context, locale_from_context};
 use tsrs_core::tspath::Path;
 use tsrs_diagnostics::Message;
@@ -51,6 +52,7 @@ pub struct CompilerHostImpl {
     logger: RwLock<LogTree>,
     // Go: contentMapperProject + contentMapperOnce.
     content_mapper_project: OnceLock<Option<Arc<dyn contentmapper::Project>>>,
+    mapper_options: OnceLock<u32>,
 }
 
 // compilerhost.go:36
@@ -82,6 +84,7 @@ pub fn new_compiler_host(
         })),
         logger: RwLock::new(logger),
         content_mapper_project: OnceLock::new(),
+        mapper_options: OnceLock::new(),
     })
 }
 
@@ -138,6 +141,31 @@ impl CompilerHostImpl {
 
     pub(crate) fn builder_ctx(&self) -> Context {
         self.builder.read().unwrap().as_ref().map_or_default(|b| b.ctx.clone())
+    }
+}
+
+// tsrs-only, like `mapper_options`.
+impl tsrs_module::ResolutionHost for CompilerHostImpl {
+    fn fs(&self) -> &dyn FS {
+        &*self.source_fs
+    }
+
+    fn get_current_directory(&self) -> &str {
+        &self.current_directory
+    }
+}
+
+impl contentmapper::ConfigFiles for CompilerHostImpl {
+    fn read(&self, file_name: &str) -> Option<String> {
+        self.source_fs.read_file(file_name)
+    }
+
+    fn resolve(&self, package: &str, from: &str) -> Option<String> {
+        // Only the name is kept of what the resolver allocates.
+        let region = Region::new(4096);
+        let _scope = region.enter();
+        let resolved = tsrs_module::resolve_config(package, from, self);
+        resolved.is_resolved().then(|| resolved.resolved_file_name.to_string())
     }
 }
 
@@ -278,6 +306,21 @@ impl CompilerHost for CompilerHostImpl {
     fn referenced_files(&self, file: P<SourceFile>) -> Vec<String> {
         let builtin = self.session_options.builtin_content_mappers.as_ref();
         builtin.and_then(|own| own.referenced).map_or_else(Vec::new, |referenced| referenced(file))
+    }
+
+    // tsrs-only (tsrs_contentmapper builtin.rs).
+    fn mapper_options(&self) -> u32 {
+        *self.mapper_options.get_or_init(|| {
+            let builtin = self.session_options.builtin_content_mappers.as_ref();
+            let Some(options) = builtin.and_then(|own| own.options) else {
+                return 0;
+            };
+            let config = self.project.read().unwrap().as_ref().and_then(|project| project.1);
+            // Without a configuration file, the defaults for the directory apply.
+            let default = format!("{}/tsconfig.json", self.current_directory);
+            let name = config.as_ref().map(|config| config.config_name());
+            options(self, name.filter(|name| !name.is_empty()).unwrap_or(&default))
+        })
     }
 
     // compilerhost.go:172

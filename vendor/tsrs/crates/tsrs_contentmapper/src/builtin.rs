@@ -20,10 +20,22 @@ pub struct BuiltinContentMappers {
     pub host: Arc<dyn Host>,
     /// Finds code in another language inside an ordinary source file, such as a template in a string, and translates
     /// it to files that are checked along with that file. The file itself stays as it is.
-    pub embedded: Option<fn(P<SourceFile>) -> Vec<MappedResult>>,
+    /// It gets the bits of `options`, too.
+    pub embedded: Option<fn(P<SourceFile>, u32) -> Vec<MappedResult>>,
     /// Names the files an ordinary source file refers to without importing them, such as a template. Those with a
     /// `referenced_only` mapper join its program if they exist.
     pub referenced: Option<fn(P<SourceFile>) -> Vec<String>>,
+    /// What the translation depends on in a project's configuration, as bits (`SourceFileParseOptions::mapper_options`).
+    /// A project whose bits change translates its files again. The function gets the name of the configuration file, or of the
+    /// one that a project without one would have.
+    pub options: Option<fn(&dyn ConfigFiles, &str) -> u32>,
+}
+
+/// What `BuiltinContentMappers::options` reads. The files are watched like those of the program.
+pub trait ConfigFiles {
+    fn read(&self, file_name: &str) -> Option<String>;
+    /// The file that a package in `extends` of the file `from` is.
+    fn resolve(&self, package: &str, from: &str) -> Option<String>;
 }
 
 impl fmt::Debug for BuiltinContentMappers {

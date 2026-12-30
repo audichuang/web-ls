@@ -273,6 +273,8 @@ pub struct Request<'a> {
     pub file_name: &'a str,
     // Content is the content-mapped source file's text.
     pub content: &'a str,
+    // tsrs-only: `SourceFileParseOptions::mapper_options`, for a built-in mapper.
+    pub mapper_options: u32,
 }
 
 // ProjectSpec describes the project configuration visible to its content mappers.

@@ -1175,6 +1175,12 @@ pub(crate) fn parse_options_for(
             &options,
             metadata,
         ),
+        // A declaration file has nothing that depends on them, and other programs and the auto-import index share it.
+        mapper_options: if tspath::is_declaration_file_name(normalized_file_path) {
+            0
+        } else {
+            host.mapper_options()
+        },
     }
 }
 

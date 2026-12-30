@@ -37,6 +37,10 @@ pub trait CompilerHost: Send + Sync {
     fn referenced_files(&self, _file: P<SourceFile>) -> Vec<String> {
         Vec::new()
     }
+    // tsrs-only: `SourceFileParseOptions::mapper_options` for the files of the program.
+    fn mapper_options(&self) -> u32 {
+        0
+    }
     fn get_resolved_project_reference(
         &self,
         file_name: &str,
