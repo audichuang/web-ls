@@ -7,13 +7,14 @@
 //! any other name every expression has the type `any`.
 
 use std::fmt::Write as _;
+use std::ops::Range;
 
 use tsrs_ast::{Kind as SyntaxKind, Node as SyntaxNode, SourceFile};
 use tsrs_core::{P, ScriptKind, tspath};
 use tsrs_scanner::get_token_pos_of_node;
 use tsrs_spanmap::{Feature, Kind};
 
-use crate::angular_types::{self, interface, is_name, lookup};
+use crate::angular_types::{self, HTML_ATTRIBUTES, interface, is_name, lookup};
 use crate::code::{Code, Edit, Piece, Span};
 use crate::expression::{Stop, camelize, capitalize, closers, is_identifier, quoted, scan_to};
 use crate::scope::free_names;
@@ -67,6 +68,33 @@ const BLOCKS: [&str; 13] = [
     "let",
 ];
 
+/// Attributes of HTML besides `HTML_ATTRIBUTES` that say nothing about a directive if they have no brackets.
+const MORE_ATTRIBUTES: [&str; 23] = [
+    "accept",
+    "background",
+    "border",
+    "color",
+    "cols",
+    "controls",
+    "default",
+    "kind",
+    "loading",
+    "loop",
+    "media",
+    "method",
+    "muted",
+    "rel",
+    "rows",
+    "scope",
+    "span",
+    "start",
+    "step",
+    "summary",
+    "target",
+    "width",
+    "wrap",
+];
+
 /// Nesting beyond this is read as if it were flat.
 const MAX_DEPTH: usize = 200;
 
@@ -89,6 +117,17 @@ pub fn inline(file: P<SourceFile>) -> Vec<Output> {
     {
         return Vec::new();
     }
+    templates(file)
+        .into_iter()
+        .map(|(class, template)| {
+            translate(file.file_name(), &source[..template.end], template.start, module, &[class])
+        })
+        .collect()
+}
+
+/// The names of the classes with a template string that is translated, and where its text is.
+pub fn templates(file: P<SourceFile>) -> Vec<(&'static str, Range<usize>)> {
+    let source = file.text();
     let mut result = Vec::new();
     for class in file.statements().nodes() {
         if class.kind() != SyntaxKind::ClassDeclaration {
@@ -105,13 +144,7 @@ pub fn inline(file: P<SourceFile>) -> Vec<Output> {
                 && !source[start..end].contains('\\')
                 && source.as_bytes()[start - 1] == source.as_bytes()[end];
             if is_plain {
-                result.push(translate(
-                    file.file_name(),
-                    &source[..end],
-                    start,
-                    module,
-                    &[name.text()],
-                ));
+                result.push((name.text(), start..end));
             }
         }
     }
@@ -457,6 +490,8 @@ impl<'a> Parser<'a> {
             } else {
                 let length =
                     rest.find(|c: char| c.is_whitespace() || c == '>').unwrap_or(rest.len());
+                let is_closing = rest[..length].ends_with('/') && rest[length..].starts_with('>');
+                let length = length - usize::from(is_closing);
                 let start = self.pos;
                 self.pos += length;
                 Span::new(start, self.pos)
@@ -1011,8 +1046,13 @@ impl Writer<'_> {
             self.code.mapped("tag", element.tag, Kind::ATOM, LINK);
             self.code.push(";\n");
         }
-        self.hosts(element);
+        let directives = self.hosts(element);
         for &(name, value) in &element.attributes {
+            if let Some(directives) = directives
+                && is_text(name.text(source))
+            {
+                self.text_attribute(directives, name, value);
+            }
             if let Some(value) = value {
                 self.attribute(element, name, value);
             }
@@ -1036,29 +1076,69 @@ impl Writer<'_> {
         }
     }
 
-    /// Declares the interfaces of everything that can be on the element, once for all of its bindings. The names of the
-    /// bindings select, too.
-    fn hosts(&mut self, element: &Element) {
+    /// Declares the interfaces of everything that can be on the element, once for all of its attributes. The names of
+    /// bindings select, too. Returns the directives whose inputs can be attributes without brackets.
+    fn hosts(&mut self, element: &Element) -> Option<&'static str> {
         let names = || element.attributes.iter().map(|(name, _)| name.text(self.source));
-        if !names().any(|name| name.starts_with(['[', '(']) || name.starts_with("on-")) {
-            return;
-        }
         let tag = element.tag.text(self.source);
         let component = if tag.contains('-') {
             quoted(&interface("Component", tag))
         } else {
             "never".to_string()
         };
+        // Elements have the attributes of HTML, too, and the directive may not be in scope.
+        let is_native = |name| {
+            is_text(name) && (HTML_ATTRIBUTES.contains(&name) || MORE_ATTRIBUTES.contains(&name))
+        };
         let mut directives = String::new();
-        for name in names().map(|name| name.trim_matches(['[', ']', '(', ')'])) {
+        let mut of_text = String::new();
+        for text in names() {
+            let name = text.trim_matches(['[', ']', '(', ')']);
             if is_name(name) {
-                directives.push_str(&quoted(&interface("Directive", name)));
-                directives.push_str(" | ");
+                let directive = format!("{} | ", quoted(&interface("Directive", name)));
+                directives.push_str(&directive);
+                if !is_native(text) {
+                    of_text.push_str(&directive);
+                }
             }
+        }
+        let has_text = tag != "ng-content"
+            && (tag.contains('-') || !of_text.is_empty())
+            && names().any(is_text);
+        if !has_text && !names().any(|name| name.starts_with(['[', '(']) || name.starts_with("on-"))
+        {
+            return None;
         }
         self.code.push(&format!(
             "type __VLS_Component = {component};\ntype __VLS_Directives = {directives}never;\n"
         ));
+        if !has_text {
+            return None;
+        }
+        if of_text == directives {
+            return Some("__VLS_Directives");
+        }
+        self.code.push(&format!("type __VLS_OfText = {of_text}never;\n"));
+        Some("__VLS_OfText")
+    }
+
+    /// `name="value"` and `name`. If it is an input, Angular assigns the string to it.
+    fn text_attribute(&mut self, directives: &str, name: Span, value: Option<Span>) {
+        let key = name.text(self.source);
+        let text = value.map_or("", |value| value.text(self.source));
+        let is_bound = text.contains("{{");
+        // Angular 20 binds `name` for `data-name="{{ value }}"`, Angular 22 does not. An entity stands for another text.
+        let is_unknown = if is_bound { key.starts_with("data-") } else { text.contains('&') };
+        if is_unknown {
+            return;
+        }
+        let string = if is_bound { "\"\" as string".to_string() } else { quoted(text) };
+        self.code.push(&format!("({string} "));
+        // Nothing else in a template gives the error of `satisfies`, which is at this word.
+        let span = value.filter(|_| !text.is_empty()).unwrap_or(name);
+        self.code.mapped("satisfies", span, Kind::ATOM, Feature::None);
+        self.code
+            .push(&format!(" __VLS_Input<__VLS_Component, {directives}, {}>);\n", quoted(key)));
     }
 
     /// `[name]="value"`, `[(name)]="value"`
@@ -1138,6 +1218,15 @@ impl Writer<'_> {
             }
         }
     }
+}
+
+/// Whether an attribute of this name is no binding, declaration or note for translators.
+fn is_text(name: &str) -> bool {
+    !name.starts_with(['[', '(', '*', '#', '@'])
+        && name != "i18n"
+        && !["bind-", "bindon-", "on-", "let-", "ref-", "i18n-"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
 }
 
 /// What the names of elements, inputs and outputs are good for. They complete as HTML.
