@@ -1951,10 +1951,7 @@ fn names_for_themselves() {
             vec!["2339 nope"],
         ),
         ("@for (u of users; track i.nope; let i = $index) { }", vec!["2339 nope"]),
-        (
-            "@for (u of users; track n; let i = $index, n = $count) { {{ n }} }",
-            vec!["2448 n", "2454 n"],
-        ),
+        ("@for (u of users; track n; let i = $index, n = $count) { {{ n }} }", vec!["8009 n"]),
     ] {
         let mut found = errors(project(&[(TEMPLATE, &format!("/*|*/{template}\n")), COMPONENT]));
         found.sort();
@@ -2103,10 +2100,10 @@ fn nested_pipes() {
                 "2345 users",
             ],
         ),
-        // Angular has no pipes in handlers and in `track`.
+        // Angular has no pipes in handlers. In `track` they are a mistake of their own.
         (
             "<p (click)=\"count = [count | shout].length\"></p>@for (c of users; track [c.id | shout]) { }",
-            vec!["2339 shout", "2339 shout"],
+            vec!["2339 shout", "2345 c.id", "5002 track"],
         ),
         ("{{ [...users | shout, ...['a' | shout]] }}", vec!["2345 users"]),
         (

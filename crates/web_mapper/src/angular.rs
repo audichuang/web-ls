@@ -25,12 +25,19 @@ use crate::expression::{camelize, capitalize, closers, is_identifier, quoted};
 use crate::scope::free_names;
 use crate::{Options, Output, with_syntax_tree};
 
+mod blocks;
+
+pub use blocks::Problem;
+use blocks::{Found, LOOP_VARIABLES, Scope};
+
 const HELPERS: &str = "\
 declare function $any(value: any): any;
 declare function $safeNavigationMigration<T>(value: T): T;
 type __VLS_Event<K extends string> = K extends keyof HTMLElementEventMap ? HTMLElementEventMap[K] : any;
 declare function __VLS_dom<K extends string>(tag: K): K extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[K] : any;
 declare function __VLS_each<T>(list: T): __VLS_Any<T> extends true ? any[] : NonNullable<T> extends Iterable<infer U> ? U[] : any[];
+type __VLS_List<T> = __VLS_Any<typeof __VLS_Class> extends true ? T extends Iterable<any> ? T : any : T;
+declare function __VLS_misused(value: () => void): any;
 declare function __VLS_target<K extends keyof HTMLElementTagNameMap>(target: unknown): asserts target is typeof import(\"@angular/core\") extends { ɵassertType: any } ? HTMLElementTagNameMap[K] : unknown;
 type __VLS_ClassOf<C> = C extends abstract new (...args: any) => infer I ? abstract new () => I : C;
 type __VLS_Common = typeof import(\"@angular/common\");
@@ -166,6 +173,23 @@ fn plain_text(file: P<SourceFile>, string: P<SyntaxNode>) -> Option<Span> {
     is_plain.then(|| Span::new(start, end))
 }
 
+/// The mistakes in the blocks, `@let` and variables of the file's templates. The file is a template or a module.
+pub fn problems(file: P<SourceFile>, source: &str) -> Vec<Problem> {
+    let options = Options(file.parse_options().mapper_options);
+    let problems = parsed(file, source).flat_map(|template| {
+        let mut writer = Writer::new(&template.text, options);
+        writer.view(&template.nodes);
+        let problems = writer.into_problems().into_iter();
+        problems
+            .map(|mut problem| {
+                problem.span = template.to_source(problem.span);
+                problem
+            })
+            .collect::<Vec<_>>()
+    });
+    problems.collect()
+}
+
 /// What is in a view of its own, such as in `<ng-template>` and `@if`: Angular checks that only with `Options::FULL`.
 /// In the order of the source.
 fn add_in_views(source: &str, nodes: &[Node], is_embedded: bool, result: &mut Vec<Span>) {
@@ -186,7 +210,8 @@ fn add_in_views(source: &str, nodes: &[Node], is_embedded: bool, result: &mut Ve
                 let is_view = is_inner || element.tag.text(source) == "ng-template";
                 add_in_views(source, &element.children, is_view, result);
             }
-            Node::Block { name, parameters, children } => {
+            Node::Text(_) => {}
+            Node::Block { name, parameters, children, .. } => {
                 result.extend(parameters.filter(|_| is_embedded));
                 // The parts of `@defer` are checked with what it is in, and only `@case` can be in `@switch`.
                 let is_same =
@@ -268,7 +293,7 @@ fn used_pipes(file: P<SourceFile>, source: &str) -> Vec<Span> {
 fn add_elements(source: &str, nodes: &[Node], is_text: bool, result: &mut Vec<TemplateElement>) {
     for node in nodes {
         match node {
-            Node::Interpolation(_) => {}
+            Node::Interpolation(_) | Node::Text(_) => {}
             Node::Element(element) => {
                 let bound = element.attributes.iter().filter(|_| !is_text);
                 // Names are never decoded, so their places are those in the file.
@@ -641,6 +666,15 @@ struct Writer<'a> {
     reserved: Vec<Span>,
     /// Declarations for after the class.
     shared: Vec<String>,
+    /// The names around the position, by the block or template that declares them.
+    scopes: Vec<Scope<'a>>,
+    /// Whether the position is in `track`, which cannot use all of them.
+    is_track: bool,
+    /// Whether the position is in an event handler, which runs after every `@let` has its value.
+    is_handler: bool,
+    /// The names in the expression that is written that Angular does not allow there, and the code around each.
+    misused: Vec<(Span, String, &'static str)>,
+    found: Found<'a>,
 }
 
 impl<'a> Writer<'a> {
@@ -655,11 +689,16 @@ impl<'a> Writer<'a> {
             untyped: Vec::new(),
             reserved: Vec::new(),
             shared: Vec::new(),
+            scopes: vec![Scope::default()],
+            is_track: false,
+            is_handler: false,
+            misused: Vec::new(),
+            found: Found::default(),
         }
     }
 
     /// Writes `const name`.
-    fn declare(&mut self, name: Span) {
+    fn write_name(&mut self, name: Span) {
         self.code.push("const ");
         let text = name.text(self.source);
         if KEYWORDS.contains(&text) || STRICT_KEYWORDS.contains(&text) {
@@ -684,6 +723,24 @@ impl<'a> Writer<'a> {
 
     fn copy(&mut self, span: Span) {
         let start = self.code.len();
+        let mut from = span.start;
+        let misused = std::mem::take(&mut self.misused);
+        for (name, before, after) in &misused {
+            if name.start < from || span.end < name.end {
+                continue;
+            }
+            self.copy_part(Span { start: from, end: name.start });
+            self.code.push(before);
+            self.copy_part(*name);
+            self.code.push(after);
+            from = name.end;
+        }
+        self.misused = misused;
+        self.copy_part(Span { start: from, end: span.end });
+        self.expressions.push((start, self.code.len()));
+    }
+
+    fn copy_part(&mut self, span: Span) {
         let mut from = span.start as usize;
         for (name, prefix) in self.prefixes(span.text(self.source)) {
             let at = span.start as usize + name;
@@ -700,7 +757,6 @@ impl<'a> Writer<'a> {
             }
         }
         self.code.copy(self.source, Span::new(from, span.end as usize), Feature::All);
-        self.expressions.push((start, self.code.len()));
     }
 
     /// Writes `(expression)`. One that would break the code around it is left out.
@@ -725,7 +781,7 @@ impl<'a> Writer<'a> {
         self.content_with(span, true);
     }
 
-    /// In handlers and `track` Angular has no pipes: a `|` stays what it is, which is an error, too.
+    /// In handlers Angular has no pipes: a `|` stays what it is, which is an error, too.
     fn content_with(&mut self, span: Span, has_pipes: bool) {
         let text = span.text(self.source);
         match closers(text) {
@@ -736,11 +792,13 @@ impl<'a> Writer<'a> {
                 self.code.copy(self.source, span, Feature::All);
             }
             Some(closers) => {
-                if closers.is_empty() && has_pipes {
-                    self.piped(&pipes_of(self.source, span));
+                let expression = if closers.is_empty() && has_pipes {
+                    pipes_of(self.source, span)
                 } else {
-                    self.copy(span);
-                }
+                    Expression { span, pipes: Vec::new() }
+                };
+                self.check_names(&expression);
+                self.piped(&expression);
                 match closers.strip_prefix(['"', '\'']) {
                     // The line break ends the string, which is a problem at the end of the expression. A quote would start
                     // another string.
@@ -820,7 +878,9 @@ impl<'a> Writer<'a> {
         }
         let code = std::mem::take(&mut self.code);
         let count = self.expressions.len();
-        self.piped(&pipes_of(self.source, span));
+        let expression = pipes_of(self.source, span);
+        self.check_names(&expression);
+        self.piped(&expression);
         self.expressions.truncate(count);
         Some(std::mem::replace(&mut self.code, code).text)
     }
@@ -839,8 +899,8 @@ impl<'a> Writer<'a> {
 
     /// Writes the contents of a view: an element's `#name` can be used anywhere in it.
     fn view(&mut self, nodes: &[Node]) {
-        self.references(nodes, &mut Vec::new());
-        self.nodes(nodes);
+        self.declarations(None, nodes);
+        self.nodes(nodes, "");
     }
 
     /// Writes the value of an element's `#name`, after its declaration.
@@ -854,65 +914,31 @@ impl<'a> Writer<'a> {
         self.code.push(" = {} as any;\n");
     }
 
-    /// Declares the names of elements in a view, but for those in `seen`: the first one with a name has it.
-    fn references(&mut self, nodes: &[Node], seen: &mut Vec<&'a str>) {
-        for node in nodes {
-            let Node::Element(element) = node else {
-                continue;
-            };
-            let tag = element.tag.text(self.source);
-            let is_own_view = matches!(tag, "ng-template" | "ng-content")
-                || element
-                    .attributes
-                    .iter()
-                    .any(|(name, _)| name.text(self.source).starts_with('*'));
-            let mut names = Vec::new();
-            for &(name, value) in &element.attributes {
-                let text = name.text(self.source);
-                let variable = Span { start: name.start + 1, end: name.end };
-                // Inside a view of its own the element's name is not visible here, unlike a template's.
-                if !text.starts_with('#')
-                    || !is_identifier(&text[1..])
-                    || is_own_view && tag != "ng-template"
-                {
-                    continue;
-                }
-                // Twice in one element is a mistake.
-                let is_twice = names.contains(&&text[1..]);
-                names.push(&text[1..]);
-                if seen.contains(&&text[1..]) && !is_twice {
-                    continue;
-                }
-                self.declare(variable);
-                self.reference(&text[1..], tag, value.is_some());
-            }
-            seen.extend(names);
-            if !is_own_view {
-                self.references(element.bound_children(), seen);
-            }
-        }
-    }
-
-    fn nodes(&mut self, nodes: &[Node]) {
+    /// Writes what is in a view, an element, or the block `parent`.
+    fn nodes(&mut self, nodes: &[Node], parent: &str) {
+        self.check_blocks(nodes, parent);
         // The conditions before an `@else`.
         let mut chain: Vec<String> = Vec::new();
         // The blocks of the `@error` before the node that are still open, for the next one.
         let mut open = 0;
         for node in nodes {
-            if let Node::Block { name: "boundary error", parameters, children } = node {
+            if let Node::Block { name: "boundary error", parameters, children, .. } = node {
                 open += self.boundary_error(*parameters, children);
                 continue;
             }
             self.code.push(&"}\n".repeat(std::mem::take(&mut open)));
             match node {
                 Node::Interpolation(span) => self.statement(*span),
+                Node::Text(_) => {}
                 Node::Element(element) => self.element(element),
-                Node::Block { name, parameters, children } => {
-                    let reserved = self.reserved.len();
-                    self.block(name, *parameters, children, &mut chain);
-                    if *name != "let" {
-                        self.reserved.truncate(reserved);
-                    }
+                // It is declared where the view starts.
+                Node::Block { name: "let", parameters, .. } => self.after_let(*parameters),
+                Node::Block { name, head, parameters, children, .. } => {
+                    let scope = (self.reserved.len(), self.scopes.len());
+                    let has_content = head.text(self.source).ends_with('{');
+                    self.block(name, *parameters, children, has_content, &mut chain);
+                    self.reserved.truncate(scope.0);
+                    self.scopes.truncate(scope.1);
                 }
             }
         }
@@ -925,10 +951,12 @@ impl<'a> Writer<'a> {
     /// shortcut: that one sees the names of this one, too, which matters if it uses one by mistake.
     fn boundary_error(&mut self, parameters: Option<Span>, children: &[Node]) -> usize {
         let declared = self.declared.len();
+        let scopes = self.scopes.len();
+        self.open_scope("boundary error");
         self.code.push("{\n");
         for (name, value) in BOUNDARY_VARIABLES {
             self.code.push(&format!("const {name} = {value};\n"));
-            self.declared.push(name);
+            self.add_variable(name, false);
         }
         let mut condition = None;
         for part in self.statements_of(parameters) {
@@ -963,6 +991,7 @@ impl<'a> Writer<'a> {
         self.end_view(start);
         self.code.push("}\n");
         self.declared.truncate(declared);
+        self.scopes.truncate(scopes);
         if condition.is_none() {
             self.code.push("}\n");
             return 0;
@@ -976,26 +1005,11 @@ impl<'a> Writer<'a> {
         name: &str,
         parameters: Option<Span>,
         children: &[Node],
+        has_content: bool,
         chain: &mut Vec<String>,
     ) {
         let declared = self.declared.len();
         match name {
-            "let" => {
-                let Some(span) = parameters else {
-                    return;
-                };
-                let text = span.text(self.source);
-                if let Some(equals) = text.find('=') {
-                    let start = span.start as usize;
-                    let variable = Span::new(start, start + equals).trimmed(self.source);
-                    if is_identifier(variable.text(self.source)) {
-                        self.declare(variable);
-                        self.code.push(" = ");
-                        let value = Span::new(start + equals + 1, span.end as usize);
-                        self.statement(value);
-                    }
-                }
-            }
             "if" | "else if" | "else" => {
                 if name == "if" {
                     chain.clear();
@@ -1037,7 +1051,9 @@ impl<'a> Writer<'a> {
                     chain.push("false".to_string());
                 }
                 self.code.push("{\n");
+                self.open_scope(name);
                 let blocks = condition.map_or(1, |_| 1 + self.aliases(&aliases, text));
+                self.open_view();
                 let start = self.code.len();
                 self.view(children);
                 self.end_view(start);
@@ -1051,39 +1067,35 @@ impl<'a> Writer<'a> {
                 let parts = self.statements_of(parameters);
                 let head = parts.first().copied();
                 self.each(head);
-                for name in ["$index", "$count"] {
-                    self.code.push(&format!("const {name} = 0 as number;\n"));
-                    self.declared.push(name);
+                for name in LOOP_VARIABLES {
+                    if self.add_variable(name, name == "$index") {
+                        let value = loop_variable(&name[1..]);
+                        self.code.push(&format!("const {name} = {value};\n"));
+                    }
                 }
-                for name in ["$first", "$last", "$even", "$odd"] {
-                    self.code.push(&format!("const {name} = false as boolean;\n"));
-                    self.declared.push(name);
-                }
-                let parts = || parts.iter().skip(1).map(|part| part.trimmed(self.source));
-                // `track` can use a name for `$index`, also one that is after it.
-                let is_index = |span: &Span| span.text(self.source).trim_end().ends_with("$index");
-                let (indexes, others): (Vec<Span>, Vec<Span>) = parts()
-                    .filter(|part| part.text(self.source).starts_with("let "))
-                    .map(|part| Span { start: part.start + 4, end: part.end })
-                    .flat_map(|list| split_top_level(self.source, list, b','))
-                    .partition(is_index);
-                let keys: Vec<Span> = parts()
-                    .filter(|part| part.text(self.source).starts_with("track"))
-                    .map(|part| Span { start: part.start + 5, end: part.end })
-                    .collect();
-                for declaration in indexes {
-                    self.declaration(declaration);
-                }
-                for key in keys {
-                    self.code.push("(");
-                    self.content_with(key, false);
-                    self.code.push(");\n");
-                }
-                for declaration in others {
-                    self.declaration(declaration);
+                let mut keys = Vec::new();
+                for part in parts.iter().skip(1).map(|part| part.trimmed(self.source)) {
+                    let text = part.text(self.source);
+                    if text.starts_with("let ") {
+                        let list = Span { start: part.start + 4, end: part.end };
+                        for declaration in split_top_level(self.source, list, b',') {
+                            self.declaration(declaration);
+                        }
+                    } else if text.starts_with("track") {
+                        keys.push(Span { start: part.start + 5, end: part.end });
+                    }
                 }
                 let start = self.code.len();
-                self.view(children);
+                self.declarations(None, children);
+                self.end_view(start);
+                self.is_track = true;
+                for key in keys {
+                    // That there is none is a problem of its own.
+                    self.key(key);
+                }
+                self.is_track = false;
+                let start = self.code.len();
+                self.nodes(children, "");
                 self.end_view(start);
                 self.code.push("}\n}\n");
             }
@@ -1094,9 +1106,17 @@ impl<'a> Writer<'a> {
                     None => self.code.push("(0 as any)"),
                 }
                 self.code.push(" {\n");
-                self.nodes(children);
+                self.nodes(children, "switch");
+                let last = children.iter().find_map(|node| match node {
+                    Node::Block { name: "default never", parameters, .. } => Some(*parameters),
+                    _ => None,
+                });
+                if let Some(value) = last {
+                    self.no_other_case(parameters, value);
+                }
                 self.code.push("}\n");
             }
+            "default never" => {}
             "case" | "default" => {
                 // Outside of a `@switch` it is text that is still being written.
                 if name == "case" {
@@ -1108,11 +1128,16 @@ impl<'a> Writer<'a> {
                 } else {
                     self.code.push("default");
                 }
-                self.code.push(": {\n");
-                let start = self.code.len();
-                self.view(children);
-                self.end_view(start);
-                self.code.push("break;\n}\n");
+                self.code.push(":\n");
+                // The next case is for this one, too, if it has no content.
+                if has_content {
+                    self.code.push("{\n");
+                    self.open_scope(name);
+                    let start = self.code.len();
+                    self.view(children);
+                    self.end_view(start);
+                    self.code.push("break;\n}\n");
+                }
             }
             _ => {
                 // `@defer (when condition; prefetch when condition)`
@@ -1132,6 +1157,7 @@ impl<'a> Writer<'a> {
                     }
                 }
                 self.code.push("{\n");
+                self.open_scope(name);
                 let start = self.code.len();
                 self.view(children);
                 // The parts of `@defer` are checked with what it is in.
@@ -1141,9 +1167,28 @@ impl<'a> Writer<'a> {
                 self.code.push("}\n");
             }
         }
-        if name != "let" {
-            self.declared.truncate(declared);
+        self.declared.truncate(declared);
+    }
+
+    /// Writes what `@default never;` or `@default never(value);` says: that no value is left after the other cases.
+    fn no_other_case(&mut self, switched: Option<Span>, value: Option<Span>) {
+        let Some(place) = value.or(switched) else {
+            return;
+        };
+        self.code.push("default: { const ");
+        self.code.mapped("__VLS_never", place.trimmed(self.source), Kind::ATOM, Feature::None);
+        self.code.push(": never = ");
+        if let Some(value) = value {
+            self.statement(value);
+        } else {
+            // Its own problems are those of the `@switch`.
+            let text = self.repeated(place).unwrap_or_else(|| "null! as never".to_string());
+            let start = self.code.len();
+            self.code.push(&text);
+            self.expressions.push((start, self.code.len()));
+            self.code.push(";\n");
         }
+        self.code.push("}\n");
     }
 
     /// Declares the names of a condition's value, in the block that depends on it, and returns how many blocks that opens.
@@ -1159,8 +1204,9 @@ impl<'a> Writer<'a> {
             self.code.push(");\nif (__VLS_value) {\n");
         }
         for &name in names {
-            self.declare(name);
-            self.code.push(if is_known { " = __VLS_value;\n" } else { " = {} as any;\n" });
+            if self.declare(name, false) {
+                self.code.push(if is_known { " = __VLS_value;\n" } else { " = {} as any;\n" });
+            }
         }
         usize::from(is_known)
     }
@@ -1172,7 +1218,9 @@ impl<'a> Writer<'a> {
         let start = span.start as usize;
         let name = Span::new(start, start + equals).trimmed(self.source);
         let value = text.get(equals + 1..).unwrap_or_default().trim().trim_start_matches('$');
-        self.constant(name, loop_variable(value));
+        if is_identifier(name.text(self.source)) && self.declare(name, value == "index") {
+            self.code.push(&format!(" = {};\n", loop_variable(value)));
+        }
     }
 
     /// Opens the two blocks of a loop over `item of list`.
@@ -1192,13 +1240,24 @@ impl<'a> Writer<'a> {
         });
         if let Some((item, list)) = parts {
             // The list is not about the item, which can have a name in it.
-            self.code.push("const __VLS_list = __VLS_each");
-            self.statement(list);
+            self.code.push("const __VLS_list = ");
+            self.expression(list);
+            self.code.push("!;\n");
+            self.open_scope("for");
             self.code.push("for (");
-            self.declare(item);
-            self.code.push(" of __VLS_list) ");
-        } else if let Some(head) = head {
-            self.statement(head);
+            self.declare(item, true);
+            self.code.push(" of ");
+            // That it cannot be iterated is a problem of the whole list.
+            // If nothing is known about the component, a pipe that gets a member of it returns `unknown`.
+            let place = list.trimmed(self.source);
+            let code = "__VLS_list as __VLS_List<typeof __VLS_list>";
+            self.code.mapped(code, place, Kind::ATOM, Feature::None);
+            self.code.push(") ");
+        } else {
+            if let Some(head) = head {
+                self.statement(head);
+            }
+            self.open_scope("for");
         }
         self.code.push("{\n");
     }
@@ -1227,11 +1286,15 @@ impl<'a> Writer<'a> {
                     for &(_, value) in &inputs {
                         self.key(value);
                     }
+                    self.open_structural(&variables);
                     for variable in &variables {
                         self.constant(variable.name, "{} as any");
                     }
                     return 1;
                 };
+                for &(_, value) in &inputs[1..] {
+                    self.key(value);
+                }
                 // Angular doesn't report a value here that is always true.
                 self.code.push("if (true && ");
                 self.expression(condition);
@@ -1240,12 +1303,9 @@ impl<'a> Writer<'a> {
                 if let Some(text) = &text {
                     self.guards.push((format!("if (!({text}\n)) return;\n"), self.declared.len()));
                 }
+                self.open_structural(&variables);
                 let names: Vec<Span> = variables.iter().map(|variable| variable.name).collect();
-                let blocks = 1 + self.aliases(&names, text.filter(|_| is_typed));
-                for &(_, value) in &inputs[1..] {
-                    self.key(value);
-                }
-                blocks
+                1 + self.aliases(&names, text.filter(|_| is_typed))
             }
             "ngFor" => {
                 self.code.push("{\n");
@@ -1254,13 +1314,19 @@ impl<'a> Writer<'a> {
                     self.code.push("const __VLS_list = ");
                     self.statement(inputs[list].1);
                 }
+                for (i, &(_, value)) in inputs.iter().enumerate() {
+                    if Some(i) != list {
+                        self.key(value);
+                    }
+                }
+                self.open_structural(&variables);
                 let mut items = variables.iter().filter(|variable| variable.member == "$implicit");
                 let item = items.next().filter(|v| is_identifier(v.name.text(source)));
                 if let Some(item) = item
                     && list.is_some()
                 {
                     self.code.push("for (");
-                    self.declare(item.name);
+                    self.declare(item.name, false);
                     let list = if is_typed { "__VLS_each(__VLS_list)" } else { "[] as any[]" };
                     self.code.push(&format!(" of {list}) "));
                 }
@@ -1282,11 +1348,6 @@ impl<'a> Writer<'a> {
                         (member, _) => loop_variable(member),
                     };
                     self.constant(variable.name, value);
-                }
-                for (i, &(_, value)) in inputs.iter().enumerate() {
-                    if Some(i) != list {
-                        self.key(value);
-                    }
                 }
                 2
             }
@@ -1355,6 +1416,7 @@ impl<'a> Writer<'a> {
             })
             .filter_map(|((input, _), code)| Some((input, code?)))
             .collect();
+        self.open_structural(variables);
         if variables.is_empty() && conditions.is_empty() {
             return 1;
         }
@@ -1388,11 +1450,13 @@ impl<'a> Writer<'a> {
         // The conditions are not about the variables.
         self.code.push(if has_conditions { "{\n" } else { "" });
         let start = self.code.len();
-        for Variable { name, member, key } in variables {
+        for Variable { name, member, key, .. } in variables {
             if !is_identifier(name.text(source)) {
                 continue;
             }
-            self.declare(*name);
+            if !self.declare(*name, false) {
+                continue;
+            }
             self.code.push(" = __VLS_context");
             match key {
                 Some(key) if is_identifier(member) => {
@@ -1420,8 +1484,7 @@ impl<'a> Writer<'a> {
 
     /// `const name = value`
     fn constant(&mut self, name: Span, value: &str) {
-        if is_identifier(name.text(self.source)) {
-            self.declare(name);
+        if is_identifier(name.text(self.source)) && self.declare(name, false) {
             self.code.push(&format!(" = {value};\n"));
         }
     }
@@ -1430,10 +1493,10 @@ impl<'a> Writer<'a> {
         let source = self.source;
         let tag = element.tag.text(source);
         let depth = self.guards.len();
-        let scope = (self.declared.len(), self.reserved.len());
+        let scope = (self.declared.len(), self.reserved.len(), self.scopes.len());
         let structural =
             element.attributes.iter().find(|(name, _)| name.text(source).starts_with('*'));
-        let blocks = if let Some(&(name, value)) = structural {
+        let mut blocks = if let Some(&(name, value)) = structural {
             self.structural(name, value)
         } else {
             self.code.push("{\n");
@@ -1441,29 +1504,11 @@ impl<'a> Writer<'a> {
         };
         let start = self.code.len();
         let is_view = structural.is_some() || matches!(tag, "ng-template" | "ng-content");
-        let mut seen: Vec<&str> = Vec::new();
-        if structural.is_some() {
-            let names = element.attributes.iter().map(|(name, _)| name.text(source));
-            seen.extend(names.filter_map(|name| name.strip_prefix('#')));
-            self.references(element.bound_children(), &mut seen);
-        }
-        // Names of the element itself, in its own view.
-        for &(name, value) in &element.attributes {
-            let text = name.text(source);
-            if tag == "ng-template" && text.starts_with("let-") {
-                let variable = Span { start: name.start + 4, end: name.end };
-                if is_identifier(variable.text(source)) {
-                    self.declare(variable);
-                    self.code.push(" = {} as any;\n");
-                }
-            } else if text.starts_with('#')
-                && structural.is_some()
-                && tag != "ng-template"
-                && is_identifier(&text[1..])
-            {
-                self.declare(Span { start: name.start + 1, end: name.end });
-                self.reference(&text[1..], tag, value.is_some());
-            }
+        if structural.is_some() && tag == "ng-template" {
+            // What is in it is a view of its own, inside of this one.
+            self.declarations(Some(element), &[]);
+        } else if structural.is_some() {
+            self.declarations(Some(element), element.bound_children());
         }
         if tag.contains('-') {
             self.code.push(&format!("({{}} as {}).", lookup("Component", tag)));
@@ -1484,23 +1529,62 @@ impl<'a> Writer<'a> {
         if !is_view {
             // `@let` in an element is for the rest of the view.
             self.code.push("}\n");
-            self.nodes(element.bound_children());
+            self.nodes(element.bound_children(), "");
             return;
         }
-        if structural.is_none() {
+        if structural.is_none() || tag == "ng-template" {
+            // The variables are not those that its own attributes can have.
+            self.code.push("{\n");
+            blocks += 1;
+            self.open_scope(tag);
+            if tag == "ng-template" {
+                self.template_variables(element);
+            }
             let start = self.code.len();
             self.view(element.bound_children());
             if tag == "ng-template" {
                 self.end_view(start);
             }
         } else {
-            self.nodes(element.bound_children());
+            self.nodes(element.bound_children(), "");
+        }
+        if structural.is_some() {
             self.end_view(start);
         }
         self.code.push(&"}\n".repeat(blocks));
         self.guards.truncate(depth);
         self.declared.truncate(scope.0);
         self.reserved.truncate(scope.1);
+        self.scopes.truncate(scope.2);
+    }
+
+    /// Declares the variables of `<ng-template let-name="key">`.
+    fn template_variables(&mut self, element: &Element) {
+        let mut variables = Vec::new();
+        for &(name, value) in &element.attributes {
+            if name.text(self.source).starts_with("let-") {
+                let end = value.filter(|value| value.start > name.end).map_or(name.end, |value| {
+                    let quote = self.source[value.end as usize..].starts_with(['"', '\'']);
+                    value.end + u32::from(quote)
+                });
+                variables.push(Variable {
+                    name: Span { start: name.start + 4, end: name.end },
+                    member: String::new(),
+                    key: None,
+                    whole: Span { start: name.start, end },
+                });
+            }
+        }
+        self.check_variables(&variables);
+        for variable in variables {
+            self.constant(variable.name, "{} as any");
+        }
+    }
+
+    /// Starts the view of a structural directive.
+    fn open_structural(&mut self, variables: &[Variable]) {
+        self.open_scope("*");
+        self.check_variables(variables);
     }
 
     /// Refers to the member of a component or directive that an attribute in brackets names. `classes` is the type of
@@ -1852,7 +1936,9 @@ impl<'a> Writer<'a> {
                 self.code.push(&guard);
                 self.expressions.push((start, self.code.len()));
             }
+            self.is_handler = true;
             self.content_with(value, false);
+            self.is_handler = false;
             self.end(value, "}");
             self.code.push(");\n");
         } else if text.starts_with('[') || text.starts_with("bind-") {
@@ -2254,7 +2340,7 @@ impl Pipes<'_> {
         }
         if self.word("as") {
             let name = self.key();
-            result.variables.push(Variable { name, member: input, key: None });
+            result.variables.push(Variable { name, member: input, key: None, whole: name });
         }
     }
 
@@ -2311,10 +2397,10 @@ impl Pipes<'_> {
 
     /// Whether the slash after an expression from `start` on is no division.
     fn is_pattern(&self, start: usize) -> bool {
-        let before = self.bytes[start..self.pos].trim_ascii_end();
         // `!/a/.test(b)` or `a! / b`
-        let before = before.strip_suffix(b"!").unwrap_or(before).trim_ascii_end();
-        before.last().is_none_or(|byte| b"=!<>&|?+-*/%~^".contains(byte))
+        let before =
+            self.source[start..self.pos].trim_end_matches(|c: char| c == '!' || c.is_whitespace());
+        before.is_empty() || before.ends_with(|c| "=<>&|?+-*/%~^".contains(c))
     }
 
     /// A regular expression.
@@ -2367,6 +2453,8 @@ struct Variable {
     name: Span,
     member: String,
     key: Option<Span>,
+    /// All that declares it: `let name = key`.
+    whole: Span,
 }
 
 /// Reads the value of a structural directive like Angular's parser. Separators are optional.
@@ -2391,6 +2479,7 @@ fn microsyntax(source: &str, directive: &str, value: Option<Span>) -> Microsynta
             scanner.pos += 1;
             continue;
         }
+        let start = scanner.pos;
         if scanner.word("let") {
             let name = scanner.key();
             scanner.space();
@@ -2399,7 +2488,15 @@ fn microsyntax(source: &str, directive: &str, value: Option<Span>) -> Microsynta
                 scanner.key()
             });
             let member = key.map_or("$implicit", |key| key.text(source)).to_string();
-            result.variables.push(Variable { name, member, key });
+            // For Angular it goes on until the next one.
+            while scanner
+                .peek()
+                .is_some_and(|byte| byte.is_ascii_whitespace() || b";,".contains(&byte))
+            {
+                scanner.pos += 1;
+            }
+            let whole = Span::new(start, scanner.pos);
+            result.variables.push(Variable { name, member, key, whole });
             continue;
         }
         let key = scanner.key();
@@ -2409,7 +2506,13 @@ fn microsyntax(source: &str, directive: &str, value: Option<Span>) -> Microsynta
             scanner.pos += scanner.rest().chars().next().map_or(1, char::len_utf8);
         } else if scanner.word("as") {
             let name = scanner.key();
-            result.variables.push(Variable { name, member: text.to_string(), key: Some(key) });
+            let whole = Span { start: key.start, end: name.end };
+            result.variables.push(Variable {
+                name,
+                member: text.to_string(),
+                key: Some(key),
+                whole,
+            });
         } else {
             scanner.binding(format!("{directive}{}", capitalize(text)), &mut result);
         }

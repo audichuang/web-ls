@@ -32,7 +32,9 @@ use tsrs_core::arena::Region;
 use tsrs_core::{Locale, P, ScriptKind, TextRange, tspath};
 use tsrs_spanmap::{Feature, Kind};
 
-pub use angular::{TemplateElement, TemplateNames, inline_templates, template_names};
+pub use angular::{
+    Problem, TemplateElement, TemplateNames, inline_templates, problems, template_names,
+};
 pub use angular_facts::{
     AngularClass, AngularFacts, AngularGroup, AngularHost, AngularItem, AngularSchemas,
     facts as angular_facts_of,

@@ -17,7 +17,7 @@ pub fn is_void(tag: &str) -> bool {
     VOID_ELEMENTS.iter().any(|name| name.eq_ignore_ascii_case(tag))
 }
 
-const BLOCKS: [&str; 14] = [
+const BLOCKS: [&str; 15] = [
     "if",
     "else",
     "for",
@@ -25,6 +25,7 @@ const BLOCKS: [&str; 14] = [
     "switch",
     "case",
     "default",
+    "default never",
     "defer",
     "placeholder",
     "loading",
@@ -55,11 +56,16 @@ impl Element {
 pub enum Node {
     Element(Element),
     Interpolation(Span),
+    /// Text other than blanks.
+    Text(Span),
     /// `@name (parameters) { ... }`
     Block {
         name: &'static str,
+        /// From the `@` to the `{`, or all of it if it has no content.
+        head: Span,
         parameters: Option<Span>,
         children: Vec<Node>,
+        end: u32,
     },
 }
 
@@ -254,6 +260,10 @@ impl<'a> Parser<'a> {
             let start = self.pos;
             self.pos =
                 self.rest().find(['<', '{', '}', '@']).map_or(self.source.len(), |n| start + n);
+            let blank = |text: &str| text.trim().is_empty();
+            if !self.source[start..self.pos].split("&nbsp;").all(blank) {
+                result.push(Node::Text(Span::new(start, self.pos)));
+            }
             let rest = self.rest();
             let is_message = rest.starts_with('{') && !rest.starts_with("{{");
             let is_tag = rest.starts_with('<') && is_tag_start(rest.as_bytes(), 0);
@@ -536,12 +546,15 @@ impl<'a> Parser<'a> {
         if name == "let" {
             // `@let name = expression;`
             let end = find_outside_strings(self.source, self.pos, |byte| byte == b';');
+            let after = (end + 1).min(self.source.len());
             result.push(Node::Block {
                 name,
+                head: Span::new(start - 1, after),
                 parameters: Some(self.decode(Span::new(self.pos, end), Entities::None)),
                 children: Vec::new(),
+                end: after as u32,
             });
-            self.pos = end;
+            self.pos = after;
             return;
         }
         self.skip_whitespace();
@@ -552,6 +565,15 @@ impl<'a> Parser<'a> {
         {
             name = "else if";
             self.pos += 2;
+            self.skip_whitespace();
+        }
+        if name == "default"
+            && self.pos > start + length
+            && let Some(after) = self.rest().strip_prefix("never")
+            && !after.starts_with(char::is_alphanumeric)
+        {
+            name = "default never";
+            self.pos += "never".len();
             self.skip_whitespace();
         }
         let is_of_boundary =
@@ -578,19 +600,30 @@ impl<'a> Parser<'a> {
         }
         if !self.rest().starts_with('{') {
             // Text that looks like one, or one still being written.
-            if parameters.is_none() {
+            if parameters.is_none() && name != "default never" {
                 self.pos = start;
                 return;
             }
-            result.push(Node::Block { name, parameters, children: Vec::new() });
+            if name == "default never" && self.rest().starts_with(';') {
+                self.pos += 1;
+            }
+            let head = Span::new(start - 1, self.pos);
+            result.push(Node::Block {
+                name,
+                head,
+                parameters,
+                children: Vec::new(),
+                end: head.end,
+            });
             return;
         }
         self.pos += 1;
+        let head = Span::new(start - 1, self.pos);
         let children = self.children("{");
         if self.rest().starts_with('}') {
             self.pos += 1;
         }
-        result.push(Node::Block { name, parameters, children });
+        result.push(Node::Block { name, head, parameters, children, end: self.pos as u32 });
     }
 
     /// Whether what is at the position is in `<svg>` or `<math>`, where the names of HTML mean nothing.

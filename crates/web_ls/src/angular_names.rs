@@ -734,14 +734,9 @@ impl Workspace {
                 }
             }
         }
-        let problems = problems.into_iter().map(|(span, code, text)| lsproto::Diagnostic {
-            range: document.range(web_syntax::Span { start: span.start, end: span.end }),
-            severity: Some(lsproto::DiagnosticSeverity::ERROR),
-            code: Some(lsproto::IntegerOrString { integer: Some(code), ..Default::default() }),
-            source: Some(crate::template::SOURCE.to_string()),
-            message: lsproto::StringOrMarkupContent { string: Some(text), ..Default::default() },
-            ..Default::default()
-        });
+        let problems = problems
+            .into_iter()
+            .map(|(span, code, text)| crate::template::diagnostic(document, span, code, text));
         problems.collect()
     }
 }

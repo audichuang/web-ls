@@ -1,3 +1,4 @@
+mod angular_blocks_test;
 mod angular_conformance_test;
 mod angular_html_test;
 mod angular_options_test;
