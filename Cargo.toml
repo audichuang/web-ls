@@ -25,6 +25,7 @@ web_syntax = { path = "crates/web_syntax" }
 tsrs_ast = { path = "vendor/tsrs/crates/tsrs_ast" }
 tsrs_astnav = { path = "vendor/tsrs/crates/tsrs_astnav" }
 tsrs_checker = { path = "vendor/tsrs/crates/tsrs_checker" }
+tsrs_compiler = { path = "vendor/tsrs/crates/tsrs_compiler" }
 tsrs_cli = { path = "vendor/tsrs/crates/tsrs_cli" }
 tsrs_contentmapper = { path = "vendor/tsrs/crates/tsrs_contentmapper" }
 tsrs_core = { path = "vendor/tsrs/crates/tsrs_core" }

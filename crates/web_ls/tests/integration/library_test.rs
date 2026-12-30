@@ -176,14 +176,17 @@ const ANGULAR: [(&str, &str); 7] = [
         "node_modules/@angular/core/package.json",
         r#"{"name":"@angular/core","version":"21.0.0","types":"index.d.ts"}"#,
     ),
-    ("node_modules/@angular/core/index.d.ts", "export declare const Component: any;\n"),
+    (
+        "node_modules/@angular/core/index.d.ts",
+        "export declare const Component: any;\nexport declare const linkedSignal: any;\n",
+    ),
     (
         "node_modules/ng-kit/package.json",
         r#"{"name":"ng-kit","version":"1.0.0","exports":{"./button":{"types":"./types/button.d.ts"}},"peerDependencies":{"@angular/core":"21"}}"#,
     ),
     (
         "node_modules/ng-kit/types/button.d.ts",
-        "import { KitTip } from './_tip-chunk.js';\nexport declare class KitButton {\n    static ɵcmp: \
+        "import * as i1 from './_tip-chunk.js';\nimport { KitTip } from './_tip-chunk.js';\nexport declare class KitButton {\n    static ɵcmp: \
          i0.ɵɵComponentDeclaration<KitButton, \"button[kitButton], a[kitButton]\", never, { \"look\": { \"alias\": \
          \"kitButton\"; \"required\": false; }; \"color\": { \"alias\": \"color\"; \"required\": false; }; }, { \
          \"pressed\": \"pressed\"; }, never, [\"*\"], true, never>;\n}\nexport declare class KitIcon {\n    static \
@@ -284,5 +287,24 @@ fn angular_library_inputs() {
     let found = complete(&project);
     assert!(!found.iter().any(|item| item.label == "[color]"));
     assert!(found.iter().any(|item| item.label == "kitButton"));
+    project.close();
+}
+
+/// The name of a default export is the one in the file that imports it.
+#[test]
+fn angular_default_exports() {
+    let declared = "import { Component, Input } from '@angular/core';\n@Component({ selector: 'app-dot', template: '' })\nexport default class Dot { @Input() tone = '' }\n";
+    let component = angular_component("\n  imports: [Dot],", "import Dot from './dot.component';");
+    let mut files = vec![
+        ("a.component.html", "<app-dot /*|*/ />"),
+        ("a.component.ts", &*component),
+        ("dot.component.ts", declared),
+        CONFIG,
+    ];
+    files.extend(ANGULAR);
+    let project = Project::new(&files);
+    let found = complete(&project);
+    let item = found.iter().find(|item| item.label == "[tone]");
+    assert!(item.is_some_and(|item| item.command.is_none()));
     project.close();
 }

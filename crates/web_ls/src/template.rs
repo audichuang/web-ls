@@ -1,5 +1,7 @@
 //! Which problems of Angular templates are shown.
 
+use std::sync::Arc;
+
 use tsrs_ls::LanguageService;
 use tsrs_lsproto::{self as lsproto, DocumentUri};
 use web_mapper::Options;
@@ -7,6 +9,9 @@ use web_syntax::markup::{self, Language, Place};
 
 use crate::document::Document;
 use crate::rename::offsets;
+
+/// Of the problems that the type checker does not find.
+pub const SOURCE: &str = "angular";
 
 /// `noPropertyAccessFromIndexSignature`, which templates have no other way to satisfy.
 const INDEX_SIGNATURE: i32 = 4111;
@@ -19,7 +24,7 @@ const PRIVATE: i32 = 2341;
 pub fn filter(
     ls: &LanguageService,
     uri: &DocumentUri,
-    document: impl FnOnce(&str) -> Option<Document>,
+    document: impl FnOnce(&str) -> Option<Arc<Document>>,
     diagnostics: &mut Vec<lsproto::Diagnostic>,
 ) {
     let code = |diagnostic: &lsproto::Diagnostic| {
