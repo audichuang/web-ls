@@ -2,7 +2,8 @@
 //!
 //! A template names them by their selectors, which are no part of their types. So each module that declares some also
 //! gets a file that adds them to global interfaces, one for each selector, and the code generated for a template looks
-//! them up there. The checker connects the two, whichever file changes.
+//! them up there. The checker connects the two, whichever file changes. A template in a file of its own finds its class
+//! in the same way, by its path.
 
 use std::fmt::Write as _;
 
@@ -37,16 +38,42 @@ pub fn lookup(kind: &str, name: &str) -> String {
     format!("__VLS_Lookup<\"{}\">", interface(kind, name))
 }
 
-/// The global interface for a selector: `kind` is `Component`, `Directive` or `Pipe`.
+/// The global interface for a template file, to which the script of its component adds the class. It is not a member of
+/// `__VLS_Angular`: a project has a thousand of them, and the checker would go through all after every edit.
+pub fn template_interface(template: &str) -> String {
+    interface("Template", template)
+}
+
+/// The template files that a class at the top of a script names in its decorator.
+fn templates_of(file: P<SourceFile>, class: P<SyntaxNode>) -> Vec<String> {
+    // The component of a test only borrows a template.
+    if class.kind() != SyntaxKind::ClassDeclaration || file.file_name().ends_with(".spec.ts") {
+        return Vec::new();
+    }
+    let directory = tspath::get_directory_path(file.file_name());
+    let decorators = class.modifier_nodes().iter().filter_map(|&node| decorator(node));
+    decorators
+        .filter(|(name, _)| *name == "Component")
+        .filter_map(|(_, call)| string_option(*call.arguments().first()?, "templateUrl"))
+        // Which directory `/` is depends on the build.
+        .filter(|url| !url.starts_with('/') && url.strip_suffix(".html").is_some())
+        .map(|url| tspath::resolve_path(&directory, &[url]))
+        .collect()
+}
+
+pub fn templates(file: P<SourceFile>) -> Vec<String> {
+    file.statements().nodes().iter().flat_map(|&class| templates_of(file, class)).collect()
+}
+
+/// The global interface for a selector: `kind` is `Component`, `Directive` or `Pipe`. That of a file is a `Template`.
 fn interface(kind: &str, name: &str) -> String {
     let mut result = format!("__VLS_{kind}_");
     for c in name.chars() {
         match c {
             '-' => result.push('_'),
-            '_' => result.push_str("__"),
             c if c.is_alphanumeric() => result.push(c),
             c => {
-                let _ = write!(result, "_{:x}_", c as u32);
+                let _ = write!(result, "${:x}$", c as u32);
             }
         }
     }
@@ -71,10 +98,48 @@ pub fn declarations(file: P<SourceFile>) -> Option<Output> {
     let module = base.strip_suffix(".ts")?;
     let mut code = Code::default();
     for &class in file.statements().nodes() {
-        let is_exported = class
-            .modifiers()
-            .is_some_and(|list| list.nodes().iter().any(|m| m.kind() == SyntaxKind::ExportKeyword));
-        if class.kind() != SyntaxKind::ClassDeclaration || !is_exported {
+        let has_modifier = |kind| {
+            class.modifiers().is_some_and(|list| list.nodes().iter().any(|m| m.kind() == kind))
+        };
+        for template in templates_of(file, class) {
+            let name = match class.name() {
+                _ if has_modifier(SyntaxKind::DefaultKeyword) => "default",
+                Some(name) => name.text(),
+                None => continue,
+            };
+            // Of several components with the template, the one in `x.ts` is the owner of `x.html`. Among others the
+            // first declaration of the property has its type.
+            let is_own = template.strip_suffix(".html") == file.file_name().strip_suffix(".ts");
+            let interface = template_interface(&template);
+            let module = quoted(&format!("./{module}.js"));
+            // A generic class can only be extended with its type arguments, those without a default at least.
+            let required = class
+                .type_parameters()
+                .iter()
+                .filter(|p| p.as_type_parameter_declaration().default_type().is_none());
+            let class = match required.count() {
+                0 => format!("typeof import({module}).{name}"),
+                count => format!(
+                    "abstract new (...args: any) => import({module}).{name}<{}>",
+                    vec!["any"; count].join(", ")
+                ),
+            };
+            let owner = match (has_modifier(SyntaxKind::ExportKeyword), is_own) {
+                // Nothing outside of the module can name it.
+                (false, _) => String::new(),
+                (true, true) => format!("own: {class}; "),
+                (true, false) => format!("other: {class}; "),
+            };
+            code.push(if code.is_empty() { "declare global {\n" } else { "" });
+            // The program is only built again if the imports of a file change, so the template is one.
+            let _ = writeln!(
+                code.text,
+                "interface {interface} {{ {owner}file: import({}) }}",
+                quoted(&template),
+            );
+        }
+        if class.kind() != SyntaxKind::ClassDeclaration || !has_modifier(SyntaxKind::ExportKeyword)
+        {
             continue;
         }
         let Some(name) = class.name() else {

@@ -143,6 +143,17 @@ impl WebExtension {
         Some(Dispatch::Respond(Box::new(move || workspace.answer(&path, &req))))
     }
 
+    /// Whether the server gets the scripts of an open HTML file and not the file: decided when it opens.
+    fn has_scripts(&self, workspace: &Workspace, path: &str, method: Method) -> bool {
+        if method != Method::TEXT_DOCUMENT_DID_OPEN {
+            return self.scripts.lock().unwrap().contains(path);
+        }
+        !is_angular_template(workspace, path)
+            && workspace
+                .document(path)
+                .is_some_and(|document| !scripts::contents(&document.text).is_empty())
+    }
+
     /// What the TypeScript server does with a message about an HTML file: it knows the scripts in it.
     fn script_message(
         &self,
@@ -248,6 +259,12 @@ fn is_owned(path: &str) -> bool {
 /// Whether the file is the template of an Angular component, which TypeScript has. The same conditions as the
 /// program's (`web_mapper::referenced`).
 fn is_angular_template(workspace: &Workspace, path: &str) -> bool {
+    path.strip_suffix(".html").is_some()
+        && (is_usual_template(workspace, path) || workspace.component_of(path).is_some())
+}
+
+/// Whether the script with the name of the template mentions it.
+fn is_usual_template(workspace: &Workspace, path: &str) -> bool {
     let Some(stem) = path.strip_suffix(".html") else {
         return false;
     };
@@ -564,9 +581,20 @@ impl Extension for WebExtension {
         let Some(path) = path_of(&uri) else {
             return Ok(Dispatch::Pass);
         };
-        // The project system has the text of open scripts; a copy is worth it only where style names are likely.
-        if !is_plain_script(&path) || req.method == Method::TEXT_DOCUMENT_DID_CLOSE {
+        // The project system has the text of open scripts; a copy is worth it only where style names are likely, and with
+        // Angular, whose components name their templates.
+        let is_script = is_plain_script(&path);
+        let is_followed = match req.method {
+            _ if !is_script => true,
+            Method::TEXT_DOCUMENT_DID_OPEN => workspace.uses_angular(&path),
+            Method::TEXT_DOCUMENT_DID_CHANGE => workspace.index.overlay(&path).is_some(),
+            method => method == Method::TEXT_DOCUMENT_DID_CLOSE,
+        };
+        if is_followed {
             workspace.sync(req)?;
+            if is_script {
+                self.libraries.angular.file_changed(&path);
+            }
         }
         // Clients ask about colors in every language; the TypeScript server does not know these requests.
         if req.method == lsproto::TEXT_DOCUMENT_COLOR_PRESENTATION_INFO.method {
@@ -593,7 +621,19 @@ impl Extension for WebExtension {
                 Ok(links.unwrap_or_else(|| Value::Array(Vec::new())))
             })));
         }
-        if !is_owned(&path) || is_angular_template(&workspace, &path) {
+        let is_typescripts = if !is_owned(&path) {
+            true
+        } else if req.id.is_none() && path.strip_suffix(".html").is_some() {
+            // An edit of a script can make any open file a template.
+            !self.has_scripts(&workspace, &path, req.method)
+                && (is_usual_template(&workspace, &path) || workspace.uses_angular(&path))
+        } else {
+            // TypeScript does not format markup.
+            is_angular_template(&workspace, &path)
+                && (req.method != Method::TEXT_DOCUMENT_FORMATTING
+                    || is_usual_template(&workspace, &path))
+        };
+        if is_typescripts {
             // Decided here: what is not about markup is TypeScript's to answer.
             let is_structural = matches!(
                 req.method,

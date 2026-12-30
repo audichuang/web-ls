@@ -27,9 +27,15 @@ fn problems(files: &[(&str, &str)]) -> Vec<String> {
 
 /// The problems in the file with the cursor, as the source they mark and the code.
 pub fn errors(project: Project) -> Vec<String> {
+    let result = current_errors(&project);
+    project.close();
+    result
+}
+
+pub fn current_errors(project: &Project) -> Vec<String> {
     let report: lsproto::RelatedFullDocumentDiagnosticReport =
         project.typed(Method::TEXT_DOCUMENT_DIAGNOSTIC, "");
-    let result = report
+    report
         .items
         .iter()
         .filter(|item| item.severity == Some(lsproto::DiagnosticSeverity::ERROR))
@@ -37,9 +43,7 @@ pub fn errors(project: Project) -> Vec<String> {
             let code = item.code.as_ref().and_then(|code| code.integer).unwrap_or_default();
             format!("{code} {}", project.marked(item.range))
         })
-        .collect();
-    project.close();
-    result
+        .collect()
 }
 
 fn in_template(script: &str, template: &str) -> String {
