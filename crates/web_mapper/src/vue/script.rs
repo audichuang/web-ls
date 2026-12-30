@@ -11,9 +11,9 @@ use tsrs_spanmap::{Feature, Kind as MapKind};
 use super::property_key;
 use super::template::Element;
 use crate::code::{Code, Edit, Piece, Span};
-use crate::export_name;
 use crate::expression::quoted;
 use crate::scope::declared_names;
+use crate::{export, export_name};
 
 /// The script blocks of a file.
 pub struct Blocks<'a> {
@@ -432,10 +432,10 @@ impl Script {
             Piece::Text(text),
             export_name(),
             Piece::Text(
-                ": __VLS_Component & (new (...args: any[]) => __VLS_Public);\n\
-                 export default __VLS_export;\n"
-                    .to_string(),
+                ": __VLS_Component & (new (...args: any[]) => __VLS_Public);\n".to_string(),
             ),
+            export(),
+            Piece::Text("\n".to_string()),
         ]);
         pieces
     }
@@ -478,9 +478,8 @@ impl Script {
         ));
         let end = "return {} as { props: __VLS_Props & __VLS_PublicProps & \
                    import(\"vue\").EmitsToProps<__VLS_Emits> & Record<string, unknown>; \
-                   instance: __VLS_Public };\n})()) => ({} as import(\"vue\").VNode & { __ctx?: any } & typeof __VLS_setup[\"instance\"]);\n\
-                   export default __VLS_export;\n";
-        (start, vec![Piece::Text(end.to_string())])
+                   instance: __VLS_Public };\n})()) => ({} as import(\"vue\").VNode & { __ctx?: any } & typeof __VLS_setup[\"instance\"]);\n";
+        (start, vec![Piece::Text(end.to_string()), export(), Piece::Text("\n".to_string())])
     }
 
     fn names_in_order(&self) -> Vec<&'static str> {

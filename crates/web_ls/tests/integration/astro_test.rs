@@ -76,6 +76,15 @@ fn local_props_without_astro_types() {
 }
 
 #[test]
+fn props_of_static_paths() {
+    let paths = "export async function getStaticPaths() { return [{ params: { id: '1' }, props: { post: { title: 'a' } } }] }";
+    let source =
+        ["---\n", paths, "\nconst { post } = Astro.props\n---\n{post.title}{post./*|*/nope}\n"]
+            .concat();
+    assert_eq!(errors(project(&[("[id].astro", &source)])), ["2339 nope"], "{source}");
+}
+
+#[test]
 fn go_to_definition() {
     for (template, expected) in [
         ("<Ca/*|*/rd title=\"a\" />", "Card.astro:1:"),

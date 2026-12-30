@@ -30,7 +30,30 @@ pub fn is_relevant(path: &str, text: &str) -> bool {
 
 /// Parses `text` only if it can contain style names, and frees the tree before returning.
 pub fn scan(path: &str, text: &str) -> ScriptFacts {
-    if is_relevant(path, text) { parsed(path, text, collect) } else { ScriptFacts::default() }
+    let mut own =
+        if is_relevant(path, text) { parsed(path, text, collect) } else { ScriptFacts::default() };
+    // The templates and styles of Angular components.
+    if is_plain_script(path) && memmem::find(text.as_bytes(), b"@Component(").is_some() {
+        let inline = web_syntax::angular::inline(text);
+        if !inline.templates.is_empty() {
+            let markup = inline.markup(text);
+            let document = web_syntax::html::parse(&markup);
+            own.facts.extend(class_expressions(&markup, &document.class_expressions));
+            own.facts.extend(document.facts);
+        }
+        for style in &inline.styles {
+            let sheet = web_syntax::css::parse(style.text(text), web_syntax::css::Dialect::Scss);
+            // What a style imports is not followed.
+            own.facts.extend(
+                sheet
+                    .facts
+                    .into_iter()
+                    .filter(|fact| fact.import.is_none())
+                    .map(|fact| Fact { span: fact.span.shifted(style.start), ..fact }),
+            );
+        }
+    }
+    own
 }
 
 /// The class names in expressions of a template.
@@ -57,7 +80,10 @@ pub fn class_expressions(source: &str, expressions: &[Span]) -> Vec<Fact> {
     let mut facts = parsed("/template.ts", &text, |file| {
         let mut collector =
             Collector { file, bindings: FxHashMap::default(), result: ScriptFacts::default() };
-        for expression in file.statements().nodes().iter().filter_map(|node| node.expression()) {
+        // While it is written the text can hold other statements.
+        let statements = file.statements().nodes().iter();
+        let expressions = statements.filter(|node| node.kind() == Kind::ExpressionStatement);
+        for expression in expressions.filter_map(|node| node.expression()) {
             collector.class_value(expression);
         }
         collector.result

@@ -269,7 +269,7 @@ pub fn problems(document: &Document) -> Vec<Problem> {
             for style in web_syntax::html::parse(text).styles {
                 check(style.content.text(text), style.content.start, style.dialect, false);
             }
-            let Some(language) = Language::from_path(&document.path) else {
+            let Some(language) = document.language else {
                 return found;
             };
             let tree = markup::parse(text, language);

@@ -91,6 +91,17 @@ fn export_name() -> Piece {
     }
 }
 
+/// Exports the component. As an expression, because the references of an exported name are only those of the file that
+/// was asked about. Going to an imported component goes here, too.
+fn export() -> Piece {
+    Piece::Source {
+        text: "export default null! as typeof __VLS_export;".to_string(),
+        span: Span { start: 0, end: 0 },
+        kind: Kind::ATOM,
+        features: Feature::Definition | Feature::TypeDefinition,
+    }
+}
+
 /// Parses generated text for as long as `action` runs, whose result must not refer to the tree.
 fn with_syntax_tree<T>(
     file_name: &str,

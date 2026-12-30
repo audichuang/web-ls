@@ -480,6 +480,11 @@ pub const ANGULAR_BLOCKS: &[Word] = &[
     word("@placeholder", "@placeholder {\n\t$0\n}", "Shown before `@defer` starts to load."),
     word("@loading", "@loading {\n\t$0\n}", "Shown while `@defer` loads."),
     word("@error", "@error {\n\t$0\n}", "Shown when `@defer` fails to load."),
+    word(
+        "@boundary",
+        "@boundary {\n\t$0\n}",
+        "Keeps errors of its content from the rest; `@error` follows it.",
+    ),
     word("@let", "@let ${1:name} = $0;", "Defines a value for the template."),
 ];
 
@@ -525,4 +530,43 @@ fn find(name: &str) -> Option<&'static Word> {
     .into_iter()
     .flatten()
     .find(is_same)
+}
+
+/// The properties of an element that are not attributes with the same name: what a template of Angular can bind.
+pub fn dom_properties(tag: &str) -> impl Iterator<Item = &'static str> {
+    let own = match tag {
+        "input" => {
+            "checked defaultValue defaultChecked files htmlFor indeterminate maxLength minLength readOnly \
+             selectionDirection selectionEnd selectionStart value valueAsDate valueAsNumber"
+        }
+        "textarea" => {
+            "defaultValue maxLength minLength readOnly selectionDirection selectionEnd selectionStart value"
+        }
+        "select" => "length selectedIndex value",
+        "option" => "defaultSelected selected text value",
+        "label" | "output" => "htmlFor",
+        "audio" | "video" => {
+            "currentTime defaultMuted defaultPlaybackRate playbackRate srcObject volume disableRemotePlayback"
+        }
+        "td" | "th" => "colSpan rowSpan",
+        "a" => "hash host hostname pathname port protocol relList search text",
+        "img" => "crossOrigin srcset useMap referrerPolicy",
+        "form" => "acceptCharset noValidate",
+        "iframe" => "allowFullscreen referrerPolicy",
+        "dialog" => "returnValue",
+        "progress" | "meter" => "value",
+        "script" => "text noModule",
+        _ => "",
+    };
+    let all = "ariaActiveDescendantElement ariaAtomic ariaAutoComplete ariaBusy ariaChecked ariaColCount \
+               ariaColIndex ariaColIndexText ariaColSpan ariaControlsElements ariaCurrent \
+               ariaDescribedByElements ariaDescription ariaDetailsElements ariaDisabled \
+               ariaErrorMessageElements ariaExpanded ariaFlowToElements ariaHasPopup ariaHidden ariaInvalid \
+               ariaKeyShortcuts ariaLabel ariaLabelledByElements ariaLevel ariaLive ariaModal ariaMultiLine \
+               ariaMultiSelectable ariaOrientation ariaOwnsElements ariaPlaceholder ariaPosInSet ariaPressed \
+               ariaReadOnly ariaRelevant ariaRequired ariaRoleDescription ariaRowCount ariaRowIndex \
+               ariaRowIndexText ariaRowSpan ariaSelected ariaSetSize ariaSort ariaValueMax ariaValueMin \
+               ariaValueNow ariaValueText classList className contentEditable elementTiming innerHTML \
+               innerText accessKey enterKeyHint inputMode virtualKeyboardPolicy outerHTML outerText scrollLeft scrollTop tabIndex textContent";
+    own.split(' ').chain(all.split(' ')).filter(|name| !name.is_empty())
 }

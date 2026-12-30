@@ -6,12 +6,12 @@ use tsrs_lsproto::{self as lsproto, InsertTextFormat, Json, Value};
 use web_syntax::Span;
 use web_syntax::markup::{self, Element, Language, Place, Tree};
 
-use crate::Workspace;
 use crate::document::Document;
 use crate::paths::use_of_attribute;
+use crate::{Workspace, vocabulary};
 
 fn tree_of(document: &Document) -> Option<Tree> {
-    Some(markup::parse(&document.text, Language::from_path(&document.path)?))
+    Some(markup::parse(&document.text, document.language?))
 }
 
 /// The element with its closing tag.
@@ -34,7 +34,7 @@ pub fn auto_insert(
     position: lsproto::Position,
     character: &str,
 ) -> Option<lsproto::VSOnAutoInsertResponse> {
-    let language = Language::from_path(&document.path)?;
+    let language = document.language?;
     let text = &*document.text;
     let offset = document.offset(position);
     let before = &text[..offset as usize];
@@ -84,7 +84,7 @@ pub fn linked_ranges(
 /// which are names of the script, nor of the parts of a component file.
 pub fn renamed_tags(document: &Document, position: lsproto::Position) -> Option<[Span; 2]> {
     let text = &*document.text;
-    let language = Language::from_path(&document.path)?;
+    let language = document.language?;
     let pair = tree_of(document)?.tag_pair_at(text, document.offset(position))?;
     let name = pair[0].text(text);
     let is_element = match language {
@@ -140,7 +140,7 @@ pub fn tag_highlights(
     let tree = tree_of(document)?;
     let names = match tree.tag_pair_at(&document.text, offset) {
         Some(pair) => pair.to_vec(),
-        None if Language::from_path(&document.path) == Some(Language::Svelte) => {
+        None if document.language == Some(Language::Svelte) => {
             svelte_block(&document.text, offset)?
         }
         None => return None,
@@ -258,12 +258,13 @@ pub fn is_in_markup(document: &Document, positions: &[lsproto::Position]) -> boo
     })
 }
 
-pub fn element_symbols(document: &Document) -> Vec<lsproto::DocumentSymbol> {
+/// The outline of the markup. Templates of Angular have their blocks and variables in it.
+pub fn element_symbols(document: &Document, is_angular: bool) -> Vec<lsproto::DocumentSymbol> {
     let Some(tree) = tree_of(document) else {
         return Vec::new();
     };
     let text = &*document.text;
-    let is_html = Language::from_path(&document.path) == Some(Language::Html);
+    let is_html = document.language == Some(Language::Html);
     let mut children: Vec<Vec<lsproto::DocumentSymbol>> = vec![Vec::new(); tree.elements.len()];
     let mut roots = Vec::new();
     // Children come after their parents.
@@ -304,7 +305,172 @@ pub fn element_symbols(document: &Document) -> Vec<lsproto::DocumentSymbol> {
         }
     }
     roots.reverse();
+    if is_angular {
+        let mut all: Vec<lsproto::DocumentSymbol> = Vec::new();
+        flatten(roots, &mut all);
+        control_flow(document, &tree, &mut all);
+        return nested(all);
+    }
     roots
+}
+
+fn flatten(symbols: Vec<lsproto::DocumentSymbol>, all: &mut Vec<lsproto::DocumentSymbol>) {
+    for mut symbol in symbols {
+        let children = symbol.children.take();
+        all.push(symbol);
+        flatten(children.unwrap_or_default(), all);
+    }
+}
+
+/// Puts the symbols into those around them.
+fn nested(mut all: Vec<lsproto::DocumentSymbol>) -> Vec<lsproto::DocumentSymbol> {
+    let start =
+        |symbol: &lsproto::DocumentSymbol| (symbol.range.start.line, symbol.range.start.character);
+    let end =
+        |symbol: &lsproto::DocumentSymbol| (symbol.range.end.line, symbol.range.end.character);
+    all.sort_by(|a, b| start(a).cmp(&start(b)).then(end(b).cmp(&end(a))));
+    let mut open: Vec<lsproto::DocumentSymbol> = Vec::new();
+    let mut roots = Vec::new();
+    let mut close = |open: &mut Vec<lsproto::DocumentSymbol>| {
+        let Some(symbol) = open.pop() else {
+            return;
+        };
+        match open.last_mut() {
+            Some(parent) => parent.children.get_or_insert_default().push(symbol),
+            None => roots.push(symbol),
+        }
+    };
+    for symbol in all {
+        while open.last().is_some_and(|last| end(last) <= start(&symbol)) {
+            close(&mut open);
+        }
+        open.push(symbol);
+    }
+    while !open.is_empty() {
+        close(&mut open);
+    }
+    roots
+}
+
+/// The end of what the bracket at the offset opens.
+fn closing(text: &str, open: usize) -> usize {
+    let bytes = text.as_bytes();
+    let (start, end) = if bytes[open] == b'(' { (b'(', b')') } else { (b'{', b'}') };
+    let mut depth = 0;
+    for (at, &byte) in bytes.iter().enumerate().skip(open) {
+        if byte == start {
+            depth += 1;
+        } else if byte == end {
+            depth -= 1;
+            if depth == 0 {
+                return at;
+            }
+        }
+    }
+    text.len()
+}
+
+/// The blocks, `@let` and `#name` of a template of Angular.
+fn control_flow(document: &Document, tree: &Tree, symbols: &mut Vec<lsproto::DocumentSymbol>) {
+    let text = &*document.text;
+    let mut add = |name: String, kind: lsproto::SymbolKind, range: Span, selection: Span| {
+        symbols.push(lsproto::DocumentSymbol {
+            name,
+            kind,
+            range: document.range(range),
+            selection_range: document.range(selection),
+            ..Default::default()
+        });
+    };
+    for attribute in tree.elements.iter().flat_map(|element| &element.attributes) {
+        if attribute.name.text(text).starts_with('#') {
+            let name = attribute.name;
+            add(name.text(text).to_string(), lsproto::SymbolKind::VARIABLE, name, name);
+        }
+    }
+    let is_word = |c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '$';
+    for (start, _) in text.match_indices('@') {
+        let offset = start as u32;
+        if tree.elements.iter().any(|own| own.open.start < offset && offset < own.open.end)
+            || tree.comments.iter().any(|own| own.start < offset && offset < own.end)
+        {
+            continue;
+        }
+        let word = start + 1;
+        let word_end = word + text[word..].find(is_word).unwrap_or(text.len() - word);
+        let mut name = &text[start..word_end];
+        if name == "@let" {
+            let from = word_end + (text[word_end..].len() - text[word_end..].trim_start().len());
+            let to = from + text[from..].find(is_word).unwrap_or(text.len() - from);
+            let end = to + text[to..].find(';').map_or(text.len() - to, |at| at + 1);
+            let own = Span::new(from, to);
+            let label = format!("@let {}", own.text(text));
+            add(label, lsproto::SymbolKind::VARIABLE, Span::new(start, end), own);
+            continue;
+        }
+        if !vocabulary::ANGULAR_BLOCKS.iter().any(|own| own.name == name) {
+            continue;
+        }
+        let mut at = word_end;
+        // `@else if`
+        if name == "@else" && text[at..].trim_start().starts_with("if") {
+            at += text[at..].find("if").unwrap_or_default() + 2;
+            name = &text[start..at];
+        }
+        let head = at;
+        let next = |at: usize| text.len() - text[at..].trim_start().len();
+        let mut label = name.to_string();
+        let mut parameters = None;
+        if text[next(at)..].starts_with('(') {
+            let open = next(at);
+            let close = closing(text, open);
+            let content = &text[open + 1..close];
+            let shown: Vec<&str> = content
+                .split(';')
+                .map(str::trim)
+                .filter(|part| !part.starts_with("track"))
+                .collect();
+            label = format!("{name} ({})", shown.join("; "));
+            parameters = Some((open + 1, content));
+            at = (close + 1).min(text.len());
+        }
+        let body = next(at);
+        let end = if text[body..].starts_with('{') {
+            (closing(text, body) + 1).min(text.len())
+        } else {
+            at
+        };
+        add(label, lsproto::SymbolKind::STRUCT, Span::new(start, end), Span::new(start, head));
+        // `user of users`, `; let i = $index, last = $last`, `; as own`
+        let Some((from, content)) = parameters else {
+            continue;
+        };
+        let mut part_start = from;
+        for (i, part) in content.split(';').enumerate() {
+            let trimmed = part_start + (part.len() - part.trim_start().len());
+            let part_text = part.trim();
+            let mut variable = |at: usize, label: &str| {
+                let end = at + text[at..].find(is_word).unwrap_or(text.len() - at);
+                if end > at {
+                    let own = Span::new(at, end);
+                    let label = format!("{label} {}", own.text(text));
+                    add(label, lsproto::SymbolKind::VARIABLE, own, own);
+                }
+            };
+            if i == 0 && name == "@for" {
+                variable(trimmed, "let");
+            } else if part_text.starts_with("as ") {
+                variable(trimmed + 3, "as");
+            } else if let Some(list) = part_text.strip_prefix("let ") {
+                let mut at = trimmed + 4;
+                for entry in list.split(',') {
+                    variable(at + (entry.len() - entry.trim_start().len()), "let");
+                    at += entry.len() + 1;
+                }
+            }
+            part_start += part.len() + 1;
+        }
+    }
 }
 
 impl Workspace {

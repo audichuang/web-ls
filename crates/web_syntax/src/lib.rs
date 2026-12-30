@@ -3,6 +3,7 @@
 //! The parsers accept any text, because an editor sends text that is being typed. They keep offsets only, and report
 //! the names a file defines and uses (`Fact`), which is all the workspace index stores.
 
+pub mod angular;
 pub mod css;
 pub mod html;
 mod line_index;

@@ -178,12 +178,31 @@ fn go_to_definition() {
         ("{cou/*|*/nt}", "App.svelte:6:count"),
         ("<Chi/*|*/ld title=\"a\" />", "Child.svelte:1:"),
         ("<Child ti/*|*/tle=\"a\" />", "Child.svelte:6:title"),
+        ("<Plain own/*|*/er={1} />", "Plain.svelte:2:owner"),
     ] {
-        let source = format!("{SCRIPT}{markup}\n");
-        let project = project(&[("App.svelte", &source)]);
+        let source =
+            format!("{SCRIPT}<script module>import Plain from './Plain.svelte'</script>{markup}\n");
+        let plain = "<script>\nconst { owner } = $props()\n</script>\n{owner}";
+        let project = project(&[("App.svelte", &source), ("Plain.svelte", plain)]);
         let response: lsproto::DefinitionResponse =
             project.typed(Method::TEXT_DOCUMENT_DEFINITION, "");
         assert_eq!(project.show(response.locations), [expected], "{markup}");
         project.close();
+    }
+}
+
+#[test]
+fn route_properties() {
+    let types = "export type PageData = { user: { name: string } }; export type ActionData = { error: string }";
+    for (script, expected) in [
+        ("const { data } = $props()", vec!["2339 nope"]),
+        ("export let data", vec!["2339 nope"]),
+        ("const { data }: { data: any } = $props()", vec![]),
+    ] {
+        let source = format!(
+            "<script lang=\"ts\">\n{script}\n</script>\n{{data.user.name}}{{data./*|*/nope}}"
+        );
+        let files = [("+page.svelte", &*source), ("$types.d.ts", types)];
+        assert_eq!(errors(project(&files)), expected, "{script}");
     }
 }

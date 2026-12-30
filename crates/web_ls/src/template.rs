@@ -55,11 +55,14 @@ pub fn filter(
     });
 }
 
-/// Whether the range is in the value of `[name]="..."`.
+/// Whether the range is in the value of `[name]="..."` or `name="..."`.
 fn in_binding(document: &Document, range: lsproto::Range) -> bool {
     let before = &document.text[..offsets(document, range).0];
-    [("]=\"", '"'), ("]='", '\'')].iter().any(|&(opening, quote)| {
-        before.rfind(opening).is_some_and(|at| !before[at + opening.len()..].contains(quote))
+    [("=\"", '"'), ("='", '\'')].iter().any(|&(opening, quote)| {
+        before.rfind(opening).is_some_and(|at| {
+            let name = before[..at].rsplit(char::is_whitespace).next().unwrap_or_default();
+            !name.starts_with('(') && !before[at + opening.len()..].contains(quote)
+        })
     })
 }
 

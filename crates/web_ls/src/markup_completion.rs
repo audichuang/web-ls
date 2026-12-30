@@ -7,6 +7,7 @@ use web_syntax::css::{self, Dialect};
 use web_syntax::markup::{self, Language, Place, Tree};
 use web_syntax::{NameKind, html};
 
+use crate::Workspace;
 use crate::angular::Declaration;
 use crate::component::{self, Import, Interface};
 use crate::data;
@@ -15,7 +16,6 @@ use crate::items::{Added, Items};
 use crate::paths::use_of_attribute;
 use crate::project::Project;
 use crate::vocabulary::{self, Word};
-use crate::{Workspace, is_angular_template};
 
 /// How many declarations that are not imported yet one answer has.
 const MAX_IMPORTABLE: usize = 200;
@@ -175,7 +175,7 @@ impl Request<'_> {
     }
 
     fn angular_tags(&self, items: &mut Items, typed: &str) -> Result<(), lsproto::Error> {
-        let scope = self.workspace.angular_scope(&self.document.path);
+        let scope = self.workspace.angular_scope(self.document, self.offset);
         let named = |list: &'_ [std::sync::Arc<Declaration>]| -> Vec<(String, usize)> {
             let tags = list.iter().enumerate().flat_map(|(i, declaration)| {
                 let own = declaration.selectors.iter().filter(|own| own.attributes.is_empty());
@@ -330,6 +330,17 @@ impl Request<'_> {
             }
             if has_value {
                 added.snippet(word.name.trim_end_matches(':'));
+            }
+        }
+        if self.is_angular && typed.starts_with('[') {
+            for name in vocabulary::dom_properties(tag) {
+                let label = format!("[{name}]");
+                let text = Self::attribute_snippet(&label, false, has_value);
+                items
+                    .push(label, text.clone(), CompletionItemKind::PROPERTY)
+                    .snippet(&text)
+                    .rank(4)
+                    .detail("Property of the element".to_string());
             }
         }
         let html = data::html();
@@ -516,7 +527,7 @@ impl Request<'_> {
     ) -> Result<FxHashMap<String, lsproto::Command>, lsproto::Error> {
         let tag = element.tag.text(self.text);
         let typed = &self.text[name.start as usize..self.offset as usize];
-        let scope = self.workspace.angular_scope(&self.document.path);
+        let scope = self.workspace.angular_scope(self.document, self.offset);
         let attributes = element.attributes.iter().filter(|attribute| attribute.name != name);
         let written: FxHashSet<&str> =
             attributes.map(|attribute| bare(attribute.name.text(self.text))).collect();
@@ -671,6 +682,52 @@ impl Request<'_> {
         items
     }
 
+    /// The pipes after `value |`.
+    fn pipes(&self) -> Result<Option<Items>, lsproto::Error> {
+        let before = &self.text[..self.offset as usize];
+        let start = before.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_').len();
+        let Some(value) = before[..start].trim_end().strip_suffix('|') else {
+            return Ok(None);
+        };
+        let quotes = |mark| {
+            value.rsplit(mark).next().is_some_and(|own| own.contains("=\"") || own.contains("='"))
+        };
+        let is_expression =
+            is_in_expression(value) || quotes('<') || value.trim_end().ends_with(')');
+        if !self.is_angular || value.ends_with('|') || !is_expression {
+            return Ok(None);
+        }
+        let mut items = self.items(start as u32);
+        let scope = self.workspace.angular_scope(self.document, self.offset);
+        for own in &scope.available {
+            if let Some(name) = &own.pipe {
+                items
+                    .add(name, CompletionItemKind::FUNCTION)
+                    .rank(0)
+                    .detail(own.class().to_string());
+            }
+        }
+        if let Some(project) = self.project {
+            let wanted: Vec<&Declaration> = scope
+                .importable
+                .iter()
+                .map(|own| &**own)
+                .filter(|own| own.pipe.is_some())
+                .collect();
+            let commands = self.workspace.angular_imports(project, &scope, &wanted)?;
+            for own in wanted {
+                if let (Some(name), Some(command)) = (&own.pipe, commands.get(own.class())) {
+                    items
+                        .add(name, CompletionItemKind::FUNCTION)
+                        .rank(1)
+                        .detail(format!("{} ({})", own.class(), own.origin()))
+                        .command(Some(command.clone()));
+                }
+            }
+        }
+        Ok(Some(items))
+    }
+
     fn text(&self, word: Span) -> Items {
         let typed = word.text(self.text);
         let mut items = self.items(word.start);
@@ -773,7 +830,7 @@ impl Workspace {
         project: Option<&Project>,
     ) -> Result<Items, lsproto::Error> {
         let empty = || self.items(document, offset, offset);
-        let Some(language) = Language::from_path(&document.path) else {
+        let Some(language) = document.language else {
             return Ok(empty());
         };
         let text = &*document.text;
@@ -802,7 +859,7 @@ impl Workspace {
             };
             return Ok(self.style_completion(document, &style, offset, true));
         }
-        let is_angular = language == Language::Html && is_angular_template(self, &document.path);
+        let is_angular = language == Language::Html && self.is_angular(document);
         let request = Request {
             workspace: self,
             document,
@@ -813,6 +870,9 @@ impl Workspace {
             offset,
             project,
         };
+        if let Some(pipes) = request.pipes()? {
+            return Ok(pipes);
+        }
         Ok(match place {
             Some(Place::Attribute { element, name, has_value }) => {
                 request.attributes(element, name, has_value)?
@@ -826,5 +886,33 @@ impl Workspace {
             Some(Place::Text(word)) => request.text(word),
             None => empty(),
         })
+    }
+}
+
+/// Adds the literals of an expression in a template of Angular, and removes the names of the generated code.
+pub fn complete_expression(
+    document: &Document,
+    position: lsproto::Position,
+    response: &mut lsproto::CompletionResponse,
+) {
+    let Some(list) = &mut response.list else {
+        return;
+    };
+    list.items.retain(|item| !item.label.starts_with("__VLS_"));
+    let before = &document.text[..document.offset(position) as usize];
+    let before = before.trim_end_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$'));
+    // Not after `name.`, and only where there are names.
+    if before.ends_with('.') || list.items.is_empty() {
+        return;
+    }
+    for name in ["true", "false", "null", "undefined"] {
+        if !list.items.iter().any(|item| item.label == name) {
+            list.items.push(lsproto::CompletionItem {
+                label: name.to_string(),
+                kind: Some(CompletionItemKind::KEYWORD),
+                sort_text: Some("15".to_string()),
+                ..Default::default()
+            });
+        }
     }
 }

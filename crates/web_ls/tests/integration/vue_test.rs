@@ -260,6 +260,29 @@ fn rename_keeps_kebab_case() {
 }
 
 #[test]
+fn events_of_an_interface_with_calls() {
+    let child = "<script setup lang=\"ts\">
+interface Emits { (e: 'update', id: number): void; (e: 'close'): void }
+const emit = defineEmits<Emits>()
+</script>
+<template><p @click=\"emit('close')\" /></template>";
+    let source = "<script setup lang=\"ts\">
+import Row from './Row.vue'
+</script>
+<template><Row @update=\"id => id./*|*/nope\" @close=\"() => {}\" /></template>";
+    assert_eq!(problems(&[("App.vue", source), ("Row.vue", child)]), ["2339 nope"]);
+}
+
+#[test]
+fn definition_of_a_global_component() {
+    let source = "<template><Keep/*|*/Alive /></template>\n";
+    let project = project(&[("App.vue", source)]);
+    let response: lsproto::DefinitionResponse = project.typed(Method::TEXT_DOCUMENT_DEFINITION, "");
+    assert_eq!(project.show(response.locations), ["node_modules/vue/index.d.ts:40:KeepAlive"]);
+    project.close();
+}
+
+#[test]
 fn go_to_definition() {
     for (app, expected) in [
         (

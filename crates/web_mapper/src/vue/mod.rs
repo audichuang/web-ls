@@ -47,7 +47,9 @@ declare function __VLS_slot<T, K extends string>(component: T, name: K): T exten
 type __VLS_Each<T> = __VLS_Any<T> extends true ? any : T extends number ? [number, number] : T extends Iterable<infer U> ? [U, number] : [T[keyof T], Extract<keyof T, string>, number];
 declare function __VLS_each<T>(source: T): __VLS_Each<NonNullable<T>>[];
 type __VLS_Global<K extends string, L extends string> = K extends keyof import(\"vue\").GlobalComponents ? import(\"vue\").GlobalComponents[K] : L extends keyof import(\"vue\").GlobalComponents ? import(\"vue\").GlobalComponents[L] : any;
-type __VLS_EmitsOf<T> = T extends (...args: any) => any ? {} : import(\"vue\").ShortEmitsToObject<T>;
+type __VLS_Overloads<T, P = unknown> = T extends (...args: infer A) => infer R ? P extends T ? never : __VLS_Overloads<P & T, P & ((...args: A) => R) & Pick<T, keyof T>> | A : never;
+type __VLS_CallEmits<A> = { [E in A as E extends [infer N extends string, ...any] ? N : never]: E extends [any, ...infer V] ? (...args: V) => any : never };
+type __VLS_EmitsOf<T> = T extends (...args: any) => any ? __VLS_CallEmits<__VLS_Overloads<(() => never) & T>> : import(\"vue\").ShortEmitsToObject<T>;
 type __VLS_PublicProps = import(\"vue\").VNodeProps & import(\"vue\").AllowedComponentProps & import(\"vue\").ComponentCustomProps;
 type __VLS_Instance<P, E extends import(\"vue\").EmitsOptions> = import(\"vue\").ComponentPublicInstance<P, {}, {}, {}, {}, E, __VLS_PublicProps & import(\"vue\").EmitsToProps<E>>;
 ";
@@ -120,6 +122,7 @@ pub fn generate(file_name: &str, source: &str) -> Output {
             links_text.push(Piece::Text(close.to_string()));
         };
 
+        let mut globals = Vec::new();
         let template = file.statements().nodes().iter().copied().find(|statement| {
             statement.kind() == SyntaxKind::FunctionDeclaration
                 && statement.name().is_some_and(|name| name.text() == "__VLS_template")
@@ -186,6 +189,18 @@ pub fn generate(file_name: &str, source: &str) -> Output {
             } else if capitalize(&camel) == own_name(file_name) {
                 vec![Piece::Text("{} as __VLS_Component".to_string())]
             } else {
+                // Those that are registered for all, such as the router's, lead to where their package declares them.
+                let name = capitalize(&camel);
+                globals.push(Piece::Text(
+                    "({} as import(\"vue\").GlobalComponents & Record<string, any>).".to_string(),
+                ));
+                globals.push(Piece::Source {
+                    kind: if name == text { Kind::VERBATIM } else { Kind::ALIAS },
+                    text: name,
+                    span: tag.span,
+                    features: Feature::Definition | Feature::TypeDefinition,
+                });
+                globals.push(Piece::Text(", ".to_string()));
                 vec![
                     Piece::Text("{} as __VLS_Global<".to_string()),
                     Piece::Text(quoted(&capitalize(&camel))),
@@ -194,6 +209,7 @@ pub fn generate(file_name: &str, source: &str) -> Output {
             };
             edits.push(Edit { start: tag.start, end: tag.end, pieces });
         }
+        links_text.append(&mut globals);
         links_text.push(Piece::Text("]".to_string()));
         edits.push(Edit { start: links, end: links, pieces: links_text });
         let mut declarations = script.declarations();

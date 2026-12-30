@@ -419,3 +419,153 @@ fn names_of_other_components() {
     assert!(format!("{hover:?}").contains("class Card"), "{hover:?}");
     project.close();
 }
+
+const LIBRARY: &str = "export declare class NgClass { set ngClass(value: any); static ɵdir: i0.ɵɵDirectiveDeclaration<NgClass, \"[ngClass]\", never, { \"ngClass\": { \"alias\": \"ngClass\"; \"required\": false; }; }, {}, never, never, true, never>; }
+export declare class UpperCasePipe { transform(value: string): string; static ɵpipe: i0.ɵɵPipeDeclaration<UpperCasePipe, \"uppercase\", true>; }
+";
+const PACKAGE: &str = r#"{ "dependencies": { "@angular/core": "1", "@angular/common": "1" } }"#;
+const VERSION: &str = r#"{ "name": "@angular/core", "version": "21.0.0" }"#;
+
+/// Two components in a file; the second uses the first. The template of the second is `page.html` or in the file.
+fn pages(template: &str) -> String {
+    format!(
+        "import {{ Component }} from '@angular/core'
+import {{ NgClass, UpperCasePipe }} from '@angular/common'
+@Component({{ selector: 'app-row', template: `<i class=\"own\"></i>`, styles: `.own {{ color: red }}` }})
+export class Row {{ size = 1 }}
+@Component({{ selector: 'app-page', imports: [Row, NgClass, UpperCasePipe], {template} }})
+export default class Page {{ count = 1 }}
+"
+    )
+}
+
+fn page_project(files: &[(&str, &str)]) -> Project {
+    let mut all = vec![
+        ("node_modules/@angular/core/index.d.ts", CORE),
+        ("node_modules/@angular/core/package.json", VERSION),
+        ("node_modules/@angular/common/index.d.ts", LIBRARY),
+        (
+            "node_modules/@angular/common/package.json",
+            r#"{ "name": "@angular/common", "types": "index.d.ts", "peerDependencies": { "@angular/core": "21" } }"#,
+        ),
+        ("package.json", PACKAGE),
+        ("tsconfig.json", CONFIG),
+    ];
+    all.extend_from_slice(files);
+    Project::new(&all)
+}
+
+#[test]
+fn inline_templates_are_markup() {
+    let labels = |template: &str| {
+        let project = page_project(&[("page.ts", &pages(&format!("template: `{template}`")))]);
+        let response: lsproto::CompletionResponse =
+            project.typed(Method::TEXT_DOCUMENT_COMPLETION, "");
+        project.close();
+        let items = response.list.map(|list| list.items).or(response.items).unwrap_or_default();
+        items.into_iter().map(|item| item.label).collect::<Vec<_>>()
+    };
+    for (template, expected) in [
+        ("</*|*/", "app-row"),
+        ("<p /*|*/></p>", "[ngClass]"),
+        ("<p [/*|*/]></p>", "[textContent]"),
+        ("@/*|*/", "@for"),
+        ("<input type=\"/*|*/\">", "checkbox"),
+        ("{{ count | /*|*/ }}", "uppercase"),
+        ("{{ /*|*/ }}", "true"),
+    ] {
+        let found = labels(template);
+        assert!(found.iter().any(|label| label == expected), "{template}: {found:?}");
+        assert!(!found.iter().any(|label| label.starts_with("__VLS")), "{template}: {found:?}");
+    }
+    let project =
+        page_project(&[("page.ts", &pages("template: `@fo/*|*/r (a of [1]; track a) {}`"))]);
+    let hover: lsproto::Hover = project.typed(Method::TEXT_DOCUMENT_HOVER, "");
+    assert!(hover.contents.markup_content.is_some());
+    project.close();
+}
+
+#[test]
+fn default_exported_components_have_types() {
+    for (files, expected) in [
+        (vec![("page.ts", pages("template: `{{ count.nope }}/*|*/`"))], "2339 nope"),
+        (
+            vec![
+                ("page.html", "{{ count.nope }}/*|*/".to_string()),
+                ("page.ts", pages("templateUrl: './page.html'")),
+            ],
+            "2339 nope",
+        ),
+    ] {
+        let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (*path, &**text)).collect();
+        assert_eq!(errors(page_project(&files)), [expected]);
+    }
+}
+
+#[test]
+fn pipes_have_to_be_imported() {
+    for (template, imports, expected) in [
+        ("{{ 'a' | uppercase }}/*|*/", "UpperCasePipe] ", vec![]),
+        ("{{ 'a' | uppercase }}/*|*/", "NgClass]", vec!["8004 uppercase"]),
+        ("<p [title]=\"'a|b' | nope\"></p>/*|*/", "NgClass]", vec!["8004 nope"]),
+        // What cannot be found can have it.
+        ("{{ 'a' | nope }}/*|*/", "Unknown]", vec![]),
+    ] {
+        let source = pages(&format!("template: `{template}`"))
+            .replace("Row, NgClass, UpperCasePipe]", &format!("Row, {imports}"));
+        let mut found = errors(page_project(&[("page.ts", &source)]));
+        found.retain(|error| error.starts_with("8004"));
+        assert_eq!(found, expected, "{template} {imports}");
+    }
+}
+
+#[test]
+fn definitions_and_references_of_what_templates_use() {
+    let page = pages("templateUrl: './page.html'");
+    for (template, expected) in [
+        ("<p [ng/*|*/Class]=\"1\"></p>", "node_modules/@angular/common/index.d.ts:1:NgClass"),
+        ("{{ 'a' | upper/*|*/case }}", "node_modules/@angular/common/index.d.ts:2:UpperCasePipe"),
+        ("<app-/*|*/row />", "page.ts:4:Row"),
+    ] {
+        let project = page_project(&[("page.html", template), ("page.ts", &page)]);
+        let response: lsproto::DefinitionResponse =
+            project.typed(Method::TEXT_DOCUMENT_DEFINITION, "");
+        assert_eq!(project.show(response.locations), [expected], "{template}");
+        project.close();
+    }
+    let marked = page.replace("class Row", "class R/*|*/ow");
+    for files in [
+        [("page.html", "<app-row />"), ("page.ts", &*marked)],
+        [("page.html", "<app-/*|*/row />"), ("page.ts", &*page)],
+    ] {
+        let project = page_project(&files);
+        let response: lsproto::ReferencesResponse = project
+            .typed(Method::TEXT_DOCUMENT_REFERENCES, r#","context":{"includeDeclaration":true}"#);
+        let mut found = project.show(response.locations);
+        found.sort();
+        assert_eq!(found, ["page.html:1:app-row", "page.ts:4:Row", "page.ts:5:Row"]);
+        project.close();
+    }
+}
+
+#[test]
+fn outline_of_control_flow() {
+    let template = "/*|*/@for (user of users; track user) { <p #field>{{ user }}</p> } @empty { <i></i> }\n@let total = 1;";
+    let project =
+        page_project(&[("page.html", template), ("page.ts", &pages("templateUrl: './page.html'"))]);
+    let response: lsproto::DocumentSymbolResponse =
+        project.typed(Method::TEXT_DOCUMENT_DOCUMENT_SYMBOL, "");
+    project.close();
+    let mut names = Vec::new();
+    let mut rest = response.document_symbols.unwrap_or_default();
+    rest.reverse();
+    while let Some(symbol) = rest.pop() {
+        names.push(symbol.name);
+        rest.extend(symbol.children.into_iter().flatten().rev());
+    }
+    names.extend(response.symbol_informations.into_iter().flatten().map(|symbol| symbol.name));
+    assert_eq!(
+        names,
+        ["@for (user of users)", "let user", "p", "#field", "@empty", "i", "@let total"]
+    );
+}

@@ -60,6 +60,20 @@ fn completion() {
 }
 
 #[test]
+fn nested_fields() {
+    for (file, text, expected) in [
+        ("package.json", "{ \"engines\": { \"/*|*/\" } }", "node"),
+        ("package.json", "{ \"exports\": { \".\": { \"/*|*/\" } } }", "import"),
+        ("package.json", "{ \"publishConfig\": { \"access\": \"/*|*/\" } }", "public"),
+        ("tsconfig.json", "{ \"references\": [{ \"/*|*/\" }] }", "path"),
+        ("tsconfig.json", "{ \"watchOptions\": { \"watchFile\": \"/*|*/\" } }", "useFsEvents"),
+    ] {
+        let found = labels(file, text);
+        assert!(found.iter().any(|label| label == expected), "{text}: {found:?}");
+    }
+}
+
+#[test]
 #[expect(clippy::literal_string_with_formatting_args, reason = "The texts are snippets.")]
 fn accepted_items() {
     for (text, label, expected) in [
@@ -91,6 +105,8 @@ fn hover_and_definition() {
             "strict",
             "/p/tsconfig.json",
         ),
+        // A value is explained as its key.
+        ("tsconfig.json", "{ \"compilerOptions\": { \"strict\": tr/*|*/ue } }", "strict", ""),
         ("tsconfig.json", "{ \"extends\": \"./tsconfig.ba/*|*/se\" }", "", "/p/tsconfig.base.json"),
         (
             "tsconfig.json",

@@ -73,6 +73,13 @@ const FIELDS: &[(&str, &str, &str)] = &[
     ("bin", "\"$0\"", "The commands the package installs."),
     ("files", "[\"$0\"]", "The files that are published."),
     ("sideEffects", "${0:false}", "Whether importing a module does something by itself."),
+    ("bundledDependencies", "[$0]", "The same as `bundleDependencies`."),
+    ("patchedDependencies", "{\n\t$0\n}", "Patches that Bun applies to dependencies."),
+    ("volta", "{\n\t$0\n}", "The versions of the tools that Volta uses."),
+    ("eslintConfig", "{\n\t$0\n}", "Settings of ESLint before version 9."),
+    ("prettier", "{\n\t$0\n}", "Settings of Prettier."),
+    ("stylelint", "{\n\t$0\n}", "Settings of Stylelint."),
+    ("browserslist", "[\"$0\"]", "The browsers the project supports."),
     ("engines", "{\n\t\"node\": \"$0\"\n}", "The versions of Node.js the package works with."),
     ("devEngines", "{\n\t$0\n}", "The runtime and package manager to develop the package with."),
     ("os", "[\"$0\"]", "The operating systems the package works on."),
@@ -104,7 +111,7 @@ const DEPENDENCIES: [&str; 7] = [
     "bundleDependencies",
 ];
 
-const SCRIPTS: [&str; 14] = [
+const SCRIPTS: [&str; 37] = [
     "dev",
     "build",
     "start",
@@ -113,12 +120,35 @@ const SCRIPTS: [&str; 14] = [
     "format",
     "typecheck",
     "preview",
-    "prepare",
-    "prepublishOnly",
-    "preinstall",
-    "postinstall",
+    "serve",
+    "stop",
+    "restart",
     "clean",
     "watch",
+    "prepare",
+    "prepublish",
+    "prepublishOnly",
+    "prepack",
+    "postpack",
+    "publish",
+    "postpublish",
+    "preinstall",
+    "install",
+    "postinstall",
+    "preuninstall",
+    "uninstall",
+    "postuninstall",
+    "preversion",
+    "version",
+    "postversion",
+    "pretest",
+    "posttest",
+    "prestart",
+    "poststart",
+    "prestop",
+    "poststop",
+    "prerestart",
+    "postrestart",
 ];
 
 /// Fields of `tsconfig.json` besides the compiler options.
@@ -131,8 +161,240 @@ const PROJECT_FIELDS: &[(&str, &str, &str)] = &[
     ("references", "[{ \"path\": \"$0\" }]", "The projects this one depends on."),
     ("watchOptions", "{\n\t$0\n}", "How `--watch` follows files."),
     ("typeAcquisition", "{\n\t$0\n}", "Which types to download for JavaScript projects."),
+    (
+        "$schema",
+        "\"${0:https://json.schemastore.org/tsconfig}\"",
+        "The schema that describes the file.",
+    ),
     ("compileOnSave", "${0:true}", "Whether editors compile a file when it is saved."),
 ];
+
+/// The fields of an object: its key, and as above.
+type Group = (Kind, &'static str, &'static [(&'static str, &'static str, &'static str)]);
+
+const GROUPS: &[Group] = &[
+    (
+        Kind::Package,
+        "engines",
+        &[
+            ("node", "\"${0:>=22}\"", "The versions of Node.js."),
+            ("npm", "\"$0\"", "The versions of npm."),
+            ("pnpm", "\"$0\"", "The versions of pnpm."),
+            ("yarn", "\"$0\"", "The versions of Yarn."),
+            ("bun", "\"$0\"", "The versions of Bun."),
+            ("vscode", "\"$0\"", "The versions of Visual Studio Code, for extensions."),
+            ("runtime", "{\n\t$0\n}", "The JavaScript runtimes, by name and version."),
+        ],
+    ),
+    (
+        Kind::Package,
+        "devEngines",
+        &[
+            ("runtime", "{\n\t$0\n}", "The runtime to develop with."),
+            ("packageManager", "{\n\t$0\n}", "The package manager to develop with."),
+            ("cpu", "{\n\t$0\n}", "The processor to develop on."),
+            ("os", "{\n\t$0\n}", "The operating system to develop on."),
+            ("libc", "{\n\t$0\n}", "The C library to develop with."),
+        ],
+    ),
+    (
+        Kind::Package,
+        "repository",
+        &[
+            ("type", "\"${0:git}\"", "The version control system."),
+            ("url", "\"$0\"", "The address of the repository."),
+            ("directory", "\"$0\"", "Where the package is in the repository."),
+        ],
+    ),
+    (
+        Kind::Package,
+        "bugs",
+        &[
+            ("url", "\"$0\"", "The issue tracker."),
+            ("email", "\"$0\"", "The address to report problems to."),
+        ],
+    ),
+    (
+        Kind::Package,
+        "author",
+        &[
+            ("name", "\"$0\"", "The name."),
+            ("email", "\"$0\"", "The email address."),
+            ("url", "\"$0\"", "The website."),
+        ],
+    ),
+    (
+        Kind::Package,
+        "funding",
+        &[
+            ("type", "\"$0\"", "The kind of funding, such as `github`."),
+            ("url", "\"$0\"", "Where to support the package."),
+        ],
+    ),
+    (
+        Kind::Package,
+        "directories",
+        &[
+            ("bin", "\"$0\"", "The directory with the commands."),
+            ("man", "\"$0\"", "The directory with the manual pages."),
+            ("lib", "\"$0\"", "The directory with the library."),
+            ("doc", "\"$0\"", "The directory with the documentation."),
+            ("example", "\"$0\"", "The directory with examples."),
+            ("test", "\"$0\"", "The directory with the tests."),
+        ],
+    ),
+    (
+        Kind::Package,
+        "publishConfig",
+        &[
+            (
+                "access",
+                "\"${0:public}\"",
+                "Who can install a scoped package: `public` or `restricted`.",
+            ),
+            ("tag", "\"${0:latest}\"", "The tag the version is published with."),
+            ("registry", "\"$0\"", "The registry to publish to."),
+            ("provenance", "${0:true}", "Whether to publish where and how the package was built."),
+            ("directory", "\"$0\"", "The directory that pnpm publishes."),
+            (
+                "linkDirectory",
+                "${0:true}",
+                "Whether pnpm links that directory in a workspace, too.",
+            ),
+            ("executableFiles", "[\"$0\"]", "Files that pnpm marks as executable."),
+        ],
+    ),
+    (
+        Kind::Project,
+        "references",
+        &[
+            ("path", "\"$0\"", "The configuration file of the project, or its directory."),
+            ("circular", "${0:true}", "Whether the projects can depend on each other."),
+        ],
+    ),
+    (
+        Kind::Project,
+        "watchOptions",
+        &[
+            ("watchFile", "\"$0\"", "How single files are watched."),
+            (
+                "watchDirectory",
+                "\"$0\"",
+                "How directories are watched where the system cannot watch them with all that is in them.",
+            ),
+            (
+                "fallbackPolling",
+                "\"$0\"",
+                "How files are polled if the system runs out of watchers.",
+            ),
+            (
+                "synchronousWatchDirectory",
+                "${0:true}",
+                "Whether to handle changes of directories at once.",
+            ),
+            ("excludeDirectories", "[\"$0\"]", "Directories not to watch."),
+            ("excludeFiles", "[\"$0\"]", "Files not to watch."),
+        ],
+    ),
+    (
+        Kind::Project,
+        "typeAcquisition",
+        &[
+            ("enable", "${0:true}", "Whether to download types for JavaScript."),
+            ("include", "[\"$0\"]", "Packages to download the types of."),
+            ("exclude", "[\"$0\"]", "Packages not to download the types of."),
+            (
+                "disableFilenameBasedTypeAcquisition",
+                "${0:true}",
+                "Whether not to guess packages from the names of files.",
+            ),
+        ],
+    ),
+];
+
+/// In `exports` and `imports` at any depth.
+const CONDITIONS: &[(&str, &str, &str)] = &[
+    (".", "\"$0\"", "What importing the package by its name loads."),
+    ("types", "\"$0\"", "The types, for TypeScript. It goes first."),
+    ("import", "\"$0\"", "The file for `import`."),
+    ("require", "\"$0\"", "The file for `require`."),
+    (
+        "module-sync",
+        "\"$0\"",
+        "An ES module without top-level `await`, for `import` and `require`.",
+    ),
+    ("node", "\"$0\"", "The file for Node.js."),
+    ("browser", "\"$0\"", "The file for browsers, for bundlers."),
+    ("development", "\"$0\"", "The file while developing, for bundlers."),
+    ("production", "\"$0\"", "The file for production, for bundlers."),
+    ("default", "\"$0\"", "The file if no other condition matches. It goes last."),
+];
+
+/// In `devEngines` at the second level.
+const ENGINE: &[(&str, &str, &str)] = &[
+    ("name", "\"${0:node}\"", "The name of the runtime or package manager."),
+    ("version", "\"$0\"", "The versions that are allowed."),
+    (
+        "onFail",
+        "\"${0:error}\"",
+        "What to do with another version: `ignore`, `warn`, `error` or `download`.",
+    ),
+];
+
+/// The values of fields in `GROUPS`.
+const GROUP_VALUES: &[(Kind, &str, &str, &[&str])] = &[
+    (Kind::Package, "publishConfig", "access", &["public", "restricted"]),
+    (Kind::Package, "publishConfig", "provenance", &["true", "false"]),
+    (Kind::Package, "repository", "type", &["git"]),
+    (
+        Kind::Project,
+        "watchOptions",
+        "watchFile",
+        &[
+            "fixedPollingInterval",
+            "priorityPollingInterval",
+            "dynamicPriorityPolling",
+            "fixedChunkSizePolling",
+            "useFsEvents",
+            "useFsEventsOnParentDirectory",
+        ],
+    ),
+    (
+        Kind::Project,
+        "watchOptions",
+        "watchDirectory",
+        &["useFsEvents", "fixedPollingInterval", "dynamicPriorityPolling", "fixedChunkSizePolling"],
+    ),
+    (
+        Kind::Project,
+        "watchOptions",
+        "fallbackPolling",
+        &["fixedInterval", "priorityInterval", "dynamicPriority", "fixedChunkSize"],
+    ),
+    (Kind::Project, "watchOptions", "synchronousWatchDirectory", &["true", "false"]),
+    (Kind::Project, "typeAcquisition", "enable", &["true", "false"]),
+    (Kind::Project, "typeAcquisition", "disableFilenameBasedTypeAcquisition", &["true", "false"]),
+];
+
+/// The fields that an object at the path can have, if they are fixed.
+fn fields_at(
+    kind: Kind,
+    path: &[String],
+) -> Option<&'static [(&'static str, &'static str, &'static str)]> {
+    let names: Vec<&str> =
+        path.iter().map(String::as_str).filter(|name| !name.is_empty()).collect();
+    match (kind, names.as_slice()) {
+        (Kind::Package, []) => Some(FIELDS),
+        (Kind::Project, []) => Some(PROJECT_FIELDS),
+        (Kind::Package, ["exports" | "imports", ..]) => Some(CONDITIONS),
+        (Kind::Package, ["devEngines", _] | ["engines", "runtime"]) => Some(ENGINE),
+        (_, [name]) => GROUPS
+            .iter()
+            .find(|(own, key, _)| *own == kind && key == name)
+            .map(|(.., fields)| *fields),
+        _ => None,
+    }
+}
 
 /// What a string or a gap in JSON is.
 #[derive(Debug, Default)]
@@ -371,11 +633,6 @@ impl Workspace {
         let directory = tspath::get_directory_path(&document.path);
         if place.is_key {
             match kind {
-                Kind::Package if place.path.is_empty() => {
-                    for (name, value, help) in FIELDS {
-                        add_key(name, value, Some((*help).to_string()));
-                    }
-                }
                 Kind::Package if is_in(&place, "scripts") => {
                     for name in SCRIPTS {
                         add_key(name, "\"$0\"", None);
@@ -401,11 +658,6 @@ impl Workspace {
                         }
                     }
                 }
-                Kind::Project if place.path.is_empty() => {
-                    for (name, value, help) in PROJECT_FIELDS {
-                        add_key(name, value, Some((*help).to_string()));
-                    }
-                }
                 Kind::Project if is_in(&place, "compilerOptions") => {
                     for option in options() {
                         let value = match option.kind {
@@ -420,7 +672,11 @@ impl Workspace {
                         add_key(option.name, value, Some(explain_option(option)));
                     }
                 }
-                _ => return None,
+                _ => {
+                    for (name, value, help) in fields_at(kind, &place.path)? {
+                        add_key(name, value, Some((*help).to_string()));
+                    }
+                }
             }
             return Some(items.response());
         }
@@ -449,9 +705,27 @@ impl Workspace {
                         "MIT",
                         "Apache-2.0",
                         "ISC",
+                        "BSD-2-Clause",
                         "BSD-3-Clause",
+                        "BSL-1.0",
                         "MPL-2.0",
-                        "GPL-3.0",
+                        "MS-PL",
+                        "CC0-1.0",
+                        "CDDL-1.0",
+                        "CDDL-1.1",
+                        "EPL-1.0",
+                        "EPL-2.0",
+                        "AGPL-3.0-only",
+                        "AGPL-3.0-or-later",
+                        "GPL-2.0-only",
+                        "GPL-2.0-or-later",
+                        "GPL-3.0-only",
+                        "GPL-3.0-or-later",
+                        "LGPL-2.0-only",
+                        "LGPL-2.1-only",
+                        "LGPL-2.1-or-later",
+                        "LGPL-3.0-only",
+                        "LGPL-3.0-or-later",
                         "UNLICENSED",
                     ]
                     .into_iter()
@@ -468,6 +742,12 @@ impl Workspace {
                 }
                 ["workspace:*", "latest"].into_iter().for_each(&mut add_value);
             }
+            (_, [group]) => {
+                let (.., values) = GROUP_VALUES
+                    .iter()
+                    .find(|(own, name, field, _)| *own == kind && name == group && field == key)?;
+                values.iter().copied().for_each(&mut add_value);
+            }
             _ => return None,
         }
         Some(items.response())
@@ -479,20 +759,28 @@ impl Workspace {
         position: lsproto::Position,
     ) -> Option<(Span, String)> {
         let kind = Kind::of(&document.path)?;
-        let place = place_at(&document.text, document.offset(position) as usize)?;
-        let name = place.span.text(&document.text);
+        let (text, offset) = (&*document.text, document.offset(position) as usize);
+        let mut place = place_at(text, offset)?;
+        if !place.is_key && !place.is_quoted {
+            // `true`
+            let word = |c: char| c.is_alphanumeric();
+            let end = text[offset..].find(|c| !word(c)).unwrap_or(text.len() - offset);
+            place.span = Span::new(text[..offset].trim_end_matches(word).len(), offset + end);
+        }
+        let name = place.span.text(text);
         if place.span.is_empty() {
             return None;
         }
-        let describe = |fields: &[(&str, &str, &str)]| {
-            fields.iter().find(|(own, ..)| *own == name).map(|(.., help)| (*help).to_string())
+        // A value is explained as its key; an element of an array has the key of the array.
+        let (field, path) = match (&place.key, place.path.as_slice()) {
+            _ if place.is_key => (name, place.path.as_slice()),
+            (Some(key), path) | (None, [path @ .., key]) => (key.as_str(), path),
+            _ => return None,
         };
         let directory = tspath::get_directory_path(&document.path);
         let help = match kind {
-            Kind::Package if place.is_key && place.path.is_empty() => describe(FIELDS),
-            Kind::Project if place.is_key && place.path.is_empty() => describe(PROJECT_FIELDS),
-            Kind::Project if place.is_key && is_in(&place, "compilerOptions") => {
-                options().find(|option| option.name == name).map(explain_option)
+            Kind::Project if matches!(path, [only] if only == "compilerOptions") => {
+                options().find(|option| option.name == field).map(explain_option)
             }
             Kind::Package if DEPENDENCIES.iter().any(|list| is_in(&place, list)) => {
                 let package = if place.is_key { name } else { place.key.as_deref()? };
@@ -504,7 +792,10 @@ impl Workspace {
                     } + &format!("\n\n[npm](https://www.npmjs.com/package/{package})"),
                 )
             }
-            _ => None,
+            _ => fields_at(kind, path)?
+                .iter()
+                .find(|(own, ..)| *own == field)
+                .map(|(.., help)| (*help).to_string()),
         }?;
         Some((place.span, help))
     }

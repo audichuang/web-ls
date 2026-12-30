@@ -35,6 +35,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use rustc_hash::FxHashSet;
 use tsrs_core::context::Context;
 use tsrs_ls::LanguageService;
+use tsrs_ls::lsconv::file_name_to_document_uri;
 use tsrs_lsp::extension::{Dispatch, Extension};
 use tsrs_lsproto::{
     self as lsproto, CodeActionKind, DocumentUri, Error, Json, Method, RequestMessage, Value,
@@ -56,6 +57,8 @@ pub struct WebExtension {
     snippets: OnceLock<bool>,
     /// The open HTML files whose scripts the TypeScript server has.
     scripts: Mutex<FxHashSet<String>>,
+    /// The open scripts with Angular components that have their template or styles in them.
+    components: Mutex<FxHashSet<String>>,
 }
 
 /// What the features work with.
@@ -90,13 +93,61 @@ impl WebExtension {
         })
     }
 
+    /// Whether this crate keeps the text of the document. It follows the scripts that have a template or styles, too.
+    fn is_followed(&self, path: &str, req: &RequestMessage) -> bool {
+        if !is_plain_script(path) {
+            return true;
+        }
+        let mut components = self.components.lock().unwrap();
+        match req.method {
+            Method::TEXT_DOCUMENT_DID_OPEN => {
+                let is_component = req
+                    .unmarshal_params::<lsproto::DidOpenTextDocumentParams>()
+                    .is_ok_and(|params| params.text_document.text.contains("@Component"));
+                if is_component {
+                    components.insert(path.to_string());
+                }
+                is_component
+            }
+            Method::TEXT_DOCUMENT_DID_CLOSE => {
+                components.remove(path);
+                true
+            }
+            _ => components.contains(path),
+        }
+    }
+
+    /// The template or the styles in a script that the position is in, as the language server has them.
+    fn inline_document(
+        &self,
+        ls: &LanguageService,
+        uri: &DocumentUri,
+        position: lsproto::Position,
+    ) -> Option<(Workspace, Document)> {
+        let path = path_of(uri).filter(|path| is_plain_script(path))?;
+        let text = ls.get_program_and_file(uri).1.original_text();
+        if !text.contains("@Component") {
+            return None;
+        }
+        let workspace = self.workspace()?;
+        let document = workspace.inline_document(&path, text.into())?;
+        let is_inside = document
+            .inline
+            .as_ref()
+            .is_some_and(|(inline, _)| inline.at(document.offset(position)).is_some());
+        is_inside.then_some((workspace, document))
+    }
+
     /// What a component file or a template of Angular has besides TypeScript: names of styles, elements, an outline.
     fn component_message(
         workspace: &Workspace,
         path: &str,
         req: &RequestMessage,
     ) -> Option<Dispatch> {
-        Language::from_path(path)?;
+        let document = || {
+            let script = || workspace.inline_document(path, workspace.index.text(path)?);
+            if is_plain_script(path) { script() } else { workspace.document(path) }
+        };
         let position = match req.method {
             Method::TEXT_DOCUMENT_DEFINITION
             | Method::TEXT_DOCUMENT_REFERENCES
@@ -109,7 +160,7 @@ impl WebExtension {
                 _ => return None,
             },
             Method::TEXT_DOCUMENT_DOCUMENT_SYMBOL => {
-                let document = workspace.document(path)?;
+                let document = document()?;
                 let own = workspace.symbols(&document).document_symbols?;
                 let uri = document.uri();
                 let restore = move |result| with_symbols(result, own, &uri);
@@ -123,7 +174,32 @@ impl WebExtension {
             }
             _ => return None,
         };
-        let document = workspace.document(path)?;
+        let document = document()?;
+        document.language?;
+        if document
+            .inline
+            .as_ref()
+            .is_some_and(|(inline, _)| inline.at(document.offset(position)).is_none())
+        {
+            return None;
+        }
+        if req.method == Method::TEXT_DOCUMENT_REFERENCES
+            && workspace.is_angular(&document)
+            && let Some((declaration, class)) =
+                workspace.template_target(&document, document.offset(position))
+        {
+            // Those of the class, with the ones in templates.
+            let mut params = req.unmarshal_params::<lsproto::ReferenceParams>().ok()?;
+            params.text_document.uri = class.uri;
+            params.position = class.range.start;
+            let message = RequestMessage {
+                id: req.id.clone(),
+                method: req.method,
+                params: Some(params.to_json()),
+                ..Default::default()
+            };
+            return Some(Self::with_template_uses(workspace, message, move |_| Some(declaration)));
+        }
         let is_rename = matches!(
             req.method,
             Method::TEXT_DOCUMENT_PREPARE_RENAME | Method::TEXT_DOCUMENT_RENAME
@@ -133,14 +209,65 @@ impl WebExtension {
         if !is_own {
             return None;
         }
-        let (workspace, path) = (workspace.clone(), path.to_string());
+        let workspace = workspace.clone();
         let req = RequestMessage {
             id: req.id.clone(),
             method: req.method,
             params: req.params.clone(),
             ..Default::default()
         };
-        Some(Dispatch::Respond(Box::new(move || workspace.answer(&path, &req))))
+        Some(Dispatch::Respond(Box::new(move || workspace.answer(&document, &req))))
+    }
+
+    /// Adds the uses in templates to the references of the class of a component, directive or pipe.
+    fn with_template_uses(
+        workspace: &Workspace,
+        message: RequestMessage,
+        declaration: impl FnOnce(&Workspace) -> Option<Arc<angular::Declaration>> + Send + 'static,
+    ) -> Dispatch {
+        let workspace = workspace.clone();
+        let restore = move |result: Value| {
+            let Some(declaration) = declaration(&workspace) else {
+                return result;
+            };
+            let Ok(mut response) = lsproto::ReferencesResponse::from_json(&result) else {
+                return result;
+            };
+            let locations = response.locations.get_or_insert_default();
+            for own in workspace.template_uses(&declaration) {
+                if !locations.contains(&own) {
+                    locations.push(own);
+                }
+            }
+            response.to_json()
+        };
+        Dispatch::Redirect(Box::new(message), Some(Box::new(restore)))
+    }
+
+    /// The references of a class that templates can use.
+    fn class_references(
+        workspace: &Workspace,
+        path: &str,
+        req: &RequestMessage,
+    ) -> Option<Dispatch> {
+        if req.method != Method::TEXT_DOCUMENT_REFERENCES || !is_plain_script(path) {
+            return None;
+        }
+        let position = req.unmarshal_params::<lsproto::ReferenceParams>().ok()?.position;
+        let text = workspace.index.text(path)?;
+        let document = workspace.other_document(path, Arc::clone(&text));
+        let word = word_at(&text, document.offset(position)).to_string();
+        workspace.script_target(path, &text, &word)?;
+        let message = RequestMessage {
+            id: req.id.clone(),
+            method: req.method,
+            params: req.params.clone(),
+            ..Default::default()
+        };
+        let path = path.to_string();
+        Some(Self::with_template_uses(workspace, message, move |workspace| {
+            workspace.script_target(&path, &text, &word)
+        }))
     }
 
     /// What the TypeScript server does with a message about an HTML file: it knows the scripts in it.
@@ -223,7 +350,8 @@ impl WebExtension {
             if !is_relevant(&path, text) {
                 return None;
             }
-            if workspace.index.text(&path).is_none_or(|indexed| *indexed != *text) {
+            let is_followed = self.components.lock().unwrap().contains(&path);
+            if !is_followed && workspace.index.text(&path).is_none_or(|indexed| *indexed != *text) {
                 workspace.index.set_overlay(&path, text.into());
             }
         }
@@ -276,6 +404,11 @@ fn uri_of(params: Option<&Value>) -> Option<DocumentUri> {
 }
 
 impl Workspace {
+    /// Whether the markup is the template of an Angular component.
+    pub(crate) fn is_angular(&self, document: &Document) -> bool {
+        document.inline.is_some() || is_angular_template(self, &document.path)
+    }
+
     fn sync(&self, req: &RequestMessage) -> Result<(), Error> {
         match req.method {
             Method::TEXT_DOCUMENT_DID_OPEN => {
@@ -308,50 +441,47 @@ impl Workspace {
 
     /// Answers a request about a document this crate owns. Unsupported requests get an empty result: the server
     /// announces its capabilities for all languages at once.
-    fn answer(&self, path: &str, req: &RequestMessage) -> Result<Value, Error> {
-        let Some(document) = self.document(path) else {
-            return Ok(Value::Null);
-        };
+    fn answer(&self, document: &Document, req: &RequestMessage) -> Result<Value, Error> {
         Ok(match req.method {
             Method::TEXT_DOCUMENT_FORMATTING => {
                 let params = req.unmarshal_params::<lsproto::DocumentFormattingParams>()?;
-                formatting::format(&document, params.options).to_json()
+                formatting::format(document, params.options).to_json()
             }
             Method::TEXT_DOCUMENT_DIAGNOSTIC => {
-                let items = check::diagnostics(&document);
+                let items = check::diagnostics(document);
                 lsproto::RelatedFullDocumentDiagnosticReport { items, ..Default::default() }
                     .to_json()
             }
             Method::TEXT_DOCUMENT_CODE_ACTION => {
                 let params = req.unmarshal_params::<lsproto::CodeActionParams>()?;
-                let actions = check::fixes(&document, params.range, params.context.only.as_deref());
+                let actions = check::fixes(document, params.range, params.context.only.as_deref());
                 lsproto::CodeActionResponse { command_or_code_action_array: Some(actions) }
                     .to_json()
             }
             Method::TEXT_DOCUMENT_HOVER => {
                 let params = req.unmarshal_params::<lsproto::HoverParams>()?;
-                lsproto::HoverOrNull { hover: self.hover(&document, params.position) }.to_json()
+                lsproto::HoverOrNull { hover: self.hover(document, params.position) }.to_json()
             }
             Method::TEXT_DOCUMENT_DEFINITION => {
                 let params = req.unmarshal_params::<lsproto::DefinitionParams>()?;
-                self.definition(&document, params.position).to_json()
+                self.definition(document, params.position).to_json()
             }
             Method::TEXT_DOCUMENT_REFERENCES => {
                 let params = req.unmarshal_params::<lsproto::ReferenceParams>()?;
-                self.references(&document, params.position, params.context.include_declaration)
+                self.references(document, params.position, params.context.include_declaration)
                     .to_json()
             }
             Method::TEXT_DOCUMENT_DOCUMENT_HIGHLIGHT => {
                 let params = req.unmarshal_params::<lsproto::DocumentHighlightParams>()?;
-                self.highlights(&document, params.position).to_json()
+                self.highlights(document, params.position).to_json()
             }
             Method::TEXT_DOCUMENT_PREPARE_RENAME => {
                 let params = req.unmarshal_params::<lsproto::PrepareRenameParams>()?;
-                self.prepare_rename(&document, params.position).to_json()
+                self.prepare_rename(document, params.position).to_json()
             }
             Method::TEXT_DOCUMENT_RENAME => {
                 let params = req.unmarshal_params::<lsproto::RenameParams>()?;
-                self.rename(&document, params.position, &params.new_name)?.to_json()
+                self.rename(document, params.position, &params.new_name)?.to_json()
             }
             Method::TEXT_DOCUMENT_COMPLETION => {
                 let params = req.unmarshal_params::<lsproto::CompletionParams>()?;
@@ -359,16 +489,16 @@ impl Workspace {
                     .context
                     .as_ref()
                     .and_then(|context| context.trigger_character.as_deref());
-                self.completion(&document, params.position, trigger, None)?.response().to_json()
+                self.completion(document, params.position, trigger, None)?.response().to_json()
             }
-            Method::TEXT_DOCUMENT_DOCUMENT_SYMBOL => self.symbols(&document).to_json(),
+            Method::TEXT_DOCUMENT_DOCUMENT_SYMBOL => self.symbols(document).to_json(),
             Method::TEXT_DOCUMENT_FOLDING_RANGE => {
-                let folding_ranges = Some(self.folding_ranges(&document));
+                let folding_ranges = Some(self.folding_ranges(document));
                 lsproto::FoldingRangeResponse { folding_ranges }.to_json()
             }
             Method::TEXT_DOCUMENT_SELECTION_RANGE
             | Method::TEXT_DOCUMENT_LINKED_EDITING_RANGE
-            | AUTO_INSERT => structural(&document, req)?.unwrap_or_default(),
+            | AUTO_INSERT => structural(document, req)?.unwrap_or_default(),
             _ => Value::Null,
         })
     }
@@ -402,6 +532,33 @@ fn with_symbols(result: Value, own: Vec<lsproto::DocumentSymbol>, uri: &Document
     symbols.extend(own);
     symbols.sort_by_key(|symbol| (symbol.range.start.line, symbol.range.start.character));
     response.to_json()
+}
+
+/// The identifier at the offset.
+fn word_at(text: &str, offset: u32) -> &str {
+    let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    let (before, after) = text.split_at(offset as usize);
+    let start = before.trim_end_matches(is_word).len();
+    let end = after.find(|c| !is_word(c)).unwrap_or(after.len());
+    &text[start..offset as usize + end]
+}
+
+/// Where Astro's types declare what `Astro` is. The name itself is declared by the compiler.
+fn astro_global(ls: &LanguageService) -> Vec<lsproto::Location> {
+    const NAME: &str = "interface AstroGlobal<";
+    let files = ls.get_program().source_files().iter();
+    files
+        .filter(|file| file.is_declaration_file() && file.file_name().contains("astro"))
+        .filter_map(|file| {
+            let start = file.text().find(NAME)? + "interface ".len();
+            let range =
+                tsrs_core::TextRange::new(start as u32, (start + "AstroGlobal".len()) as u32);
+            Some(lsproto::Location {
+                uri: file_name_to_document_uri(file.file_name()),
+                range: ls.converters().to_lsp_range(&**file, range).0,
+            })
+        })
+        .collect()
 }
 
 /// Characters that ask for completion in styles and markup only: `!important`, `color:`, `&nbsp;`, `var(`, `*ngIf`,
@@ -565,8 +722,11 @@ impl Extension for WebExtension {
             return Ok(Dispatch::Pass);
         };
         // The project system has the text of open scripts; a copy is worth it only where style names are likely.
-        if !is_plain_script(&path) || req.method == Method::TEXT_DOCUMENT_DID_CLOSE {
+        if self.is_followed(&path, req) {
             workspace.sync(req)?;
+            if is_plain_script(&path) && req.id.is_none() {
+                self.libraries.angular.file_changed(&path);
+            }
         }
         // Clients ask about colors in every language; the TypeScript server does not know these requests.
         if req.method == lsproto::TEXT_DOCUMENT_COLOR_PRESENTATION_INFO.method {
@@ -603,13 +763,23 @@ impl Extension for WebExtension {
                     | AUTO_INSERT
             );
             if is_structural
-                && Language::from_path(&path).is_some()
-                && let Some(document) = workspace.document(&path)
+                && let Some(document) = if self.components.lock().unwrap().contains(&path) {
+                    workspace
+                        .index
+                        .text(&path)
+                        .and_then(|text| workspace.inline_document(&path, text))
+                } else {
+                    workspace.document(&path).filter(|document| document.language.is_some())
+                }
                 && let Some(answer) = structural(&document, req)?
             {
                 return Ok(Dispatch::Respond(Box::new(move || Ok(answer))));
             }
-            return Ok(Self::component_message(&workspace, &path, req).unwrap_or(Dispatch::Pass));
+            let is_component =
+                !is_plain_script(&path) || self.components.lock().unwrap().contains(&path);
+            let own = is_component.then(|| Self::component_message(&workspace, &path, req));
+            let own = own.flatten().or_else(|| Self::class_references(&workspace, &path, req));
+            return Ok(own.unwrap_or(Dispatch::Pass));
         }
         if let Some(redirect) = self.script_message(&workspace, &uri, &path, req) {
             return Ok(redirect);
@@ -623,7 +793,10 @@ impl Extension for WebExtension {
             params: req.params.clone(),
             ..Default::default()
         };
-        Ok(Dispatch::Respond(Box::new(move || workspace.answer(&path, &req))))
+        Ok(Dispatch::Respond(Box::new(move || match workspace.document(&path) {
+            Some(document) => workspace.answer(&document, &req),
+            None => Ok(Value::Null),
+        })))
     }
 
     fn code_actions(
@@ -693,6 +866,18 @@ impl Extension for WebExtension {
             if let Some(document) = workspace.document_with_text(&path, file.original_text().into())
             {
                 diagnostics.extend(check::diagnostics(&document));
+                diagnostics.extend(workspace.missing_pipes(&document));
+            }
+        }
+        if let Some(path) = path_of(uri).filter(|path| is_plain_script(path))
+            && let Some(workspace) = self.workspace()
+        {
+            let text = ls.get_program_and_file(uri).1.original_text();
+            if text.contains("@Component")
+                && let Some(document) = workspace.inline_document(&path, text.into())
+            {
+                diagnostics.extend(check::diagnostics(&document));
+                diagnostics.extend(workspace.missing_pipes(&document));
             }
         }
         // Astro has JSX whatever the project's `jsx` option is.
@@ -721,6 +906,23 @@ impl Extension for WebExtension {
             if let Some(found) = workspace.selector_definition(&document, params.position) {
                 return Ok(Some(found));
             }
+            let offset = document.offset(params.position);
+            if Language::from_path(&path) == Some(Language::Astro)
+                && word_at(&document.text, offset) == "Astro"
+            {
+                let locations = astro_global(ls);
+                if !locations.is_empty() {
+                    let locations = Some(locations);
+                    return Ok(Some(lsproto::DefinitionResponse {
+                        locations,
+                        ..Default::default()
+                    }));
+                }
+            }
+            if let Some(file) = workspace.component_file(&document, offset) {
+                let locations = Some(vec![file]);
+                return Ok(Some(lsproto::DefinitionResponse { locations, ..Default::default() }));
+            }
         }
         let link = self.link_document(ls, &params.text_document.uri, params.position);
         if let Some(page) = link.and_then(|(workspace, document)| {
@@ -728,7 +930,10 @@ impl Extension for WebExtension {
         }) {
             return Ok(Some(page));
         }
-        let Some((workspace, document)) = self.document(ls, &params.text_document.uri) else {
+        let uri = &params.text_document.uri;
+        let Some((workspace, document)) =
+            self.inline_document(ls, uri, params.position).or_else(|| self.document(ls, uri))
+        else {
             return Ok(None);
         };
         let response = workspace.definition(&document, params.position);
@@ -747,7 +952,10 @@ impl Extension for WebExtension {
                 hover: Some(features::markdown_hover(text, document.range(span))),
             }));
         }
-        let Some((workspace, document)) = self.document(ls, &params.text_document.uri) else {
+        let uri = &params.text_document.uri;
+        let Some((workspace, document)) =
+            self.inline_document(ls, uri, params.position).or_else(|| self.document(ls, uri))
+        else {
             return Ok(None);
         };
         let hover = workspace.hover(&document, params.position);
@@ -772,7 +980,11 @@ impl Extension for WebExtension {
             list: Some(lsproto::CompletionList::default()),
             ..Default::default()
         };
-        if is_own && path_of(uri).is_some_and(|path| Language::from_path(&path).is_none()) {
+        let inline = self.inline_document(ls, uri, params.position);
+        if inline.is_none()
+            && is_own
+            && path_of(uri).is_some_and(|path| Language::from_path(&path).is_none())
+        {
             return Ok(Some(nothing()));
         }
         let link = self.link_document(ls, uri, params.position);
@@ -781,7 +993,7 @@ impl Extension for WebExtension {
         {
             return Ok(Some(pages));
         }
-        let Some((workspace, document)) = self.document(ls, uri) else {
+        let Some((workspace, document)) = inline.or_else(|| self.document(ls, uri)) else {
             return Ok(None);
         };
         if document.kind == FileKind::Script {
@@ -794,6 +1006,12 @@ impl Extension for WebExtension {
         Ok(match items.list.is_empty() {
             false => Some(items.response()),
             true if is_own => Some(nothing()),
+            true if workspace.is_angular(&document) => {
+                let context = params.context.as_ref();
+                let mut response = ls.provide_completion(ctx, uri, params.position, context)?;
+                markup_completion::complete_expression(&document, params.position, &mut response);
+                Some(response)
+            }
             true => None,
         })
     }

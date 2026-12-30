@@ -4,16 +4,20 @@
 //! the script narrows stays narrowed. The template is copied except for what JSX does not have, and every element is
 //! closed, whatever state the source is in.
 
-use tsrs_ast::Kind as SyntaxKind;
-use tsrs_core::ScriptKind;
+use tsrs_ast::{Kind as SyntaxKind, Node};
+use tsrs_core::{P, ScriptKind};
 use tsrs_scanner::get_token_pos_of_node;
 use tsrs_spanmap::Feature;
 
 use crate::code::{Code, Edit, Piece, Span};
 use crate::expression::{Stop, closers, quoted, scan_to};
-use crate::{Output, export_name, with_syntax_tree};
+use crate::{Output, export, export_name, with_syntax_tree};
 
-const HELPERS: &str = "/* @jsxImportSource astro */\ndeclare const Fragment: any;\n";
+const HELPERS: &str = "/* @jsxImportSource astro */\ndeclare const Fragment: any;\n\
+type __VLS_Flat<T> = T extends readonly (infer U)[] ? __VLS_Flat<U> : T;\n\
+type __VLS_PropsOf<T> = 0 extends 1 & T ? any : T extends { props: infer P } ? P : never;\n\
+type __VLS_Merged<T, K extends PropertyKey = T extends unknown ? keyof T : never> = T extends unknown ? T & { [P in Exclude<K, keyof T>]?: undefined } : never;\n\
+type __VLS_StaticProps<F extends (...args: any) => any, P = __VLS_PropsOf<__VLS_Flat<Awaited<ReturnType<F>>>>> = [P] extends [never] ? Record<string, any> : __VLS_Merged<P>;\n";
 
 const VOID_ELEMENTS: [&str; 14] = [
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
@@ -62,6 +66,10 @@ pub fn generate(file_name: &str, source: &str) -> Output {
             if is_type && statement.name().is_some_and(|name| name.text() == "Props") {
                 props = "Props";
             }
+            // The paths say what each page gets.
+            if props != "Props" && names_static_paths(statement) {
+                props = "__VLS_StaticProps<typeof getStaticPaths>";
+            }
             crate::scope::own_returns(statement, &mut |node| {
                 // The script can return a response; a module cannot.
                 let at = get_token_pos_of_node(node, file, false);
@@ -73,21 +81,41 @@ pub fn generate(file_name: &str, source: &str) -> Output {
                 });
             });
         }
+        // Astro's own server knows the modules and assets that a project has before it generates their types, too.
         // Without Astro's types `AstroGlobal` is `any`, and the properties are all that is known.
         let pieces = vec![
-            Piece::Text("export default function ".to_string()),
+            export(),
+            Piece::Text("\ndeclare function ".to_string()),
             export_name(),
             Piece::Text(format!(
-                "(props: {props}): any {{}}\n\
+                "(props: {props}): any;\n\
                  type __VLS_Astro = import(\"astro\").AstroGlobal<{props}, typeof __VLS_export>;\n\
                  declare const Astro: string extends keyof __VLS_Astro ? {{ readonly props: {props}; readonly [name: string]: any }} : \
-                 Readonly<__VLS_Astro>;\n"
+                 Readonly<__VLS_Astro>;\n\
+                 type __VLS_Client = typeof import(\"astro/client\");\n"
             )),
         ];
         edits.push(Edit { start: types, end: types, pieces });
         edits
     });
     Output { code: code.edited(edits), extension: ".tsx", is_checked: true, scripts }
+}
+
+/// Whether the statement declares `getStaticPaths`.
+fn names_static_paths(statement: P<Node>) -> bool {
+    let is_name = |node: P<Node>| {
+        node.name().is_some_and(|name| {
+            name.kind() == SyntaxKind::Identifier && name.text() == "getStaticPaths"
+        })
+    };
+    match statement.kind() {
+        SyntaxKind::FunctionDeclaration => is_name(statement),
+        SyntaxKind::VariableStatement => {
+            let list = statement.as_variable_statement().declaration_list;
+            list.as_variable_declaration_list().declarations.nodes().iter().any(|&own| is_name(own))
+        }
+        _ => false,
+    }
 }
 
 /// The component script between the `---` lines, and where the template starts.

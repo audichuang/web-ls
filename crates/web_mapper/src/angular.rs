@@ -74,7 +74,7 @@ pub fn generate(file_name: &str, source: &str) -> Output {
     let base = &*tspath::get_base_file_name(file_name);
     let module = base.strip_suffix(".html").unwrap_or(base);
     let class = capitalize(&camelize(&module.replace('.', "-")));
-    translate(file_name, source, 0, module, &[&class, &format!("{class}Component")])
+    translate(file_name, source, 0, module, &[&class, &format!("{class}Component"), "default"])
 }
 
 /// Translates the templates written in `@Component({ template: `...` })`, for exported classes.
@@ -97,6 +97,8 @@ pub fn inline(file: P<SourceFile>) -> Vec<Output> {
         let Some(name) = class.name() else {
             continue;
         };
+        let is_default =
+            class.modifier_nodes().iter().any(|node| node.kind() == SyntaxKind::DefaultKeyword);
         for template in class.modifier_nodes().iter().filter_map(|&node| template_of(node)) {
             let end = template.end().source_offset().unwrap_or_default() as usize - 1;
             let start = get_token_pos_of_node(template, file, false) as usize + 1;
@@ -110,7 +112,8 @@ pub fn inline(file: P<SourceFile>) -> Vec<Output> {
                     &source[..end],
                     start,
                     module,
-                    &[name.text()],
+                    // `export default class` has no other name for other modules.
+                    &[if is_default { "default" } else { name.text() }],
                 ));
             }
         }
@@ -1064,6 +1067,21 @@ impl Writer<'_> {
         self.statement(value);
     }
 
+    /// `size="large"` on a component is the input `size`, if it has one.
+    fn static_input(&mut self, element: &Element, name: Span, value: Span) {
+        let source = self.source;
+        let (tag, text) = (element.tag.text(source), name.text(source));
+        let is_attribute = matches!(text, "class" | "id" | "style" | "slot" | "ngProjectAs");
+        let is_plain = !value.text(source).contains(['{', '&', '\n', '\r']);
+        if tag.contains('-') && !is_attribute && is_plain && is_identifier(text) {
+            let interface = lookup("Component", tag);
+            self.member(&interface, name, 0);
+            self.code.push(&format!("__VLS_accept<__VLS_Input<{interface}, {}>>(", quoted(text)));
+            self.code.string(value.text(source), value);
+            self.code.push(");\n");
+        }
+    }
+
     fn attribute(&mut self, element: &Element, name: Span, value: Span) {
         let source = self.source;
         let text = name.text(source);
@@ -1099,6 +1117,7 @@ impl Writer<'_> {
                 self.input(element, name, value);
             }
         } else {
+            self.static_input(element, name, value);
             // `title="{{ name }}"`
             let mut pos = value.start as usize;
             while let Some(found) = source[pos..value.end as usize].find("{{") {

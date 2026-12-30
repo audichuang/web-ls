@@ -3,7 +3,9 @@ use std::sync::Arc;
 use tsrs_ls::lsconv::file_name_to_document_uri;
 use tsrs_lsproto::{self as lsproto, DocumentUri};
 use web_index::FileKind;
+use web_syntax::angular::{self, Inline};
 use web_syntax::css::{self, Dialect, Stylesheet};
+use web_syntax::markup::Language;
 use web_syntax::{LineIndex, PositionEncoding, Span, html};
 
 use crate::Workspace;
@@ -13,6 +15,10 @@ pub struct Document {
     pub path: Arc<str>,
     pub kind: FileKind,
     pub text: Arc<str>,
+    /// The language of the markup.
+    pub language: Option<Language>,
+    /// If the markup is in the decorator of an Angular component: its parts and the whole script.
+    pub inline: Option<(Inline, Arc<str>)>,
     lines: LineIndex,
     encoding: PositionEncoding,
 }
@@ -36,16 +42,38 @@ impl Workspace {
         Document {
             path: path.into(),
             kind: FileKind::Script,
+            language: None,
+            inline: None,
             lines: LineIndex::new(&text),
             text,
             encoding: self.encoding,
         }
     }
 
+    /// The templates and styles in the Angular components of a script, as a document of markup with the same offsets.
+    pub(crate) fn inline_document(&self, path: &str, text: Arc<str>) -> Option<Document> {
+        let inline = angular::inline(&text);
+        if inline.is_empty() {
+            return None;
+        }
+        let markup: Arc<str> = inline.markup(&text).into();
+        Some(Document {
+            path: path.into(),
+            kind: FileKind::Markup,
+            language: Some(Language::Html),
+            lines: LineIndex::new(&markup),
+            text: markup,
+            inline: Some((inline, text)),
+            encoding: self.encoding,
+        })
+    }
+
     pub(crate) fn document_with_text(&self, path: &str, text: Arc<str>) -> Option<Document> {
         Some(Document {
             path: path.into(),
             kind: FileKind::from_path(path)?,
+            language: Language::from_path(path),
+            inline: None,
             lines: LineIndex::new(&text),
             text,
             encoding: self.encoding,
@@ -95,9 +123,24 @@ impl Document {
                         dialect: style.dialect,
                     }
                 })
+                .chain(self.inline_styles())
                 .collect(),
             FileKind::Script => Vec::new(),
         }
+    }
+
+    fn inline_styles(&self) -> impl Iterator<Item = Style<'_>> {
+        self.inline.iter().flat_map(|(inline, text)| {
+            inline.styles.iter().map(|span| {
+                let source = span.text(text);
+                Style {
+                    sheet: css::parse(source, Dialect::Scss),
+                    source,
+                    start: span.start,
+                    dialect: Dialect::Scss,
+                }
+            })
+        })
     }
 
     pub fn style_at(&self, offset: u32) -> Option<Style<'_>> {

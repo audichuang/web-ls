@@ -67,6 +67,18 @@ fn classes_of_components() {
 }
 
 #[test]
+#[expect(clippy::literal_string_with_formatting_args, reason = "The texts are expressions.")]
+fn unfinished_class_expressions() {
+    for value in ["{:else}", "{;}", "{if (a) {}}", "{const a = 1}", "{}", "{"] {
+        let source = format!("<p class={value}></p>\n<style>.o/*|*/wn {{}}</style>\n");
+        for file in ["A.astro", "A.svelte"] {
+            let found = references(&[(file, &source)]);
+            assert!(found.len() <= 1, "{file} {value}: {found:?}");
+        }
+    }
+}
+
+#[test]
 fn tags_are_renamed_together() {
     for (file, start, end) in [
         ("a.html", "", ""),

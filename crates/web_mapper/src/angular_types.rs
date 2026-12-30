@@ -80,6 +80,8 @@ pub fn declarations(file: P<SourceFile>) -> Option<Output> {
         let Some(name) = class.name() else {
             continue;
         };
+        let is_default =
+            class.modifier_nodes().iter().any(|node| node.kind() == SyntaxKind::DefaultKeyword);
         for (decorator, call) in class.modifier_nodes().iter().filter_map(|&node| decorator(node)) {
             let options = call.arguments().first().copied();
             let mut interfaces = Vec::new();
@@ -128,7 +130,7 @@ pub fn declarations(file: P<SourceFile>) -> Option<Output> {
                     ": true;\n{key}: {{ type: typeof import({}).{}; inputs: {{",
                     // See `angular::translate`.
                     quoted(&format!("./{module}.js")),
-                    name.text()
+                    if is_default { "default" } else { name.text() }
                 );
                 push_members(&mut code, &members.inputs);
                 code.push(" }; outputs: {");

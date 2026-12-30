@@ -149,6 +149,11 @@ fn run(
     if rules.rules.is_empty() || file.is_declaration_file() {
         return Vec::new();
     }
+    // In code that cannot be parsed the rules ask for the types of what the checker skips. The checker would keep the
+    // errors that this finds, and the next request would report them.
+    if !file.diagnostics().is_empty() {
+        return Vec::new();
+    }
     let program = ls.get_program();
     let mut checker = program.get_type_checker_for_file(ctx, file);
     let options = Options { fix, fix_suggestions: fix, ..Options::default() };

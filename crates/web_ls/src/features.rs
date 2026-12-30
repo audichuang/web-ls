@@ -16,7 +16,7 @@ use crate::Workspace;
 use crate::component::is_in_script;
 use crate::data;
 use crate::document::{Document, Style};
-use crate::{is_angular_template, items, structure, vocabulary};
+use crate::{items, structure, vocabulary};
 
 /// Definitions shown when hovering a name that has many.
 const MAX_HOVER_DEFINITIONS: usize = 3;
@@ -82,6 +82,14 @@ impl Workspace {
         position: lsproto::Position,
     ) -> lsproto::DefinitionResponse {
         let offset = document.offset(position);
+        let angular = || {
+            self.pipe_definition(document, offset)
+                .or_else(|| self.library_definition(document, offset))
+        };
+        if let Some(pipe) = angular() {
+            let locations = Some(vec![pipe]);
+            return lsproto::DefinitionResponse { locations, ..Default::default() };
+        }
         let named = self.paths(document).into_iter().find(|(span, _)| span.touches(offset));
         let locations = if let Some((_, path)) = named {
             vec![lsproto::Location {
@@ -280,10 +288,10 @@ impl Workspace {
     }
 
     fn markup_help(&self, document: &Document, offset: u32) -> Option<(Span, Option<String>)> {
-        let language = Language::from_path(&document.path)?;
+        let language = document.language?;
         let text = &*document.text;
         let tree = markup::parse(text, language);
-        let is_angular = language == Language::Html && is_angular_template(self, &document.path);
+        let is_angular = language == Language::Html && self.is_angular(document);
         if language == Language::Svelte
             && let Some(parts) = structure::svelte_block(text, offset)
             && let Some(part) = parts.iter().find(|part| part.touches(offset))
@@ -291,6 +299,9 @@ impl Workspace {
             && !is_in_script(document, language, offset)
         {
             return Some((*part, vocabulary::explain_svelte_block(part.text(text))));
+        }
+        if is_angular && let Some(block) = angular_block(text, offset) {
+            return Some((block, vocabulary::explain(block.text(text))));
         }
         Some(match tree.place(text, offset)? {
             Place::Tag(name) | Place::ClosingTag(name) => {
@@ -309,7 +320,12 @@ impl Workspace {
                     .find(|word| word.name == own)
                     .map(vocabulary::Word::documentation);
                 let is_native = data::html().tag(tag).is_some();
-                let plain = own.trim_start_matches(':');
+                let event = own.strip_prefix('(').map(|own| own.trim_end_matches(')'));
+                let event = event.map(|own| format!("on{}", own.split('.').next().unwrap_or(own)));
+                let plain = match &event {
+                    Some(event) => event,
+                    None => own.trim_start_matches([':', '[']).trim_end_matches(']'),
+                };
                 let help = block
                     .or_else(|| {
                         is_native.then(|| items::explain(&format!("attribute:{tag}:{plain}")))?
@@ -460,9 +476,8 @@ impl Workspace {
         })
     }
 
-    #[expect(clippy::unused_self, reason = "Every feature is a method of the workspace.")]
     pub(crate) fn symbols(&self, document: &Document) -> lsproto::DocumentSymbolResponse {
-        let mut symbols = structure::element_symbols(document);
+        let mut symbols = structure::element_symbols(document, self.is_angular(document));
         symbols.extend(document.styles().iter().flat_map(|style| outline(document, style)));
         lsproto::DocumentSymbolResponse { document_symbols: Some(symbols), ..Default::default() }
     }
@@ -471,7 +486,7 @@ impl Workspace {
     /// of the styles, or the name of an element.
     pub(crate) fn is_own_name(&self, document: &Document, position: lsproto::Position) -> bool {
         let offset = document.offset(position);
-        let Some(language) = Language::from_path(&document.path) else {
+        let Some(language) = document.language else {
             return false;
         };
         !is_in_script(document, language, offset)
@@ -541,6 +556,17 @@ fn style_key(style: &Style, offset: u32) -> (Span, String) {
         _ => String::from(":"),
     };
     (word, key)
+}
+
+/// The name of the control flow block at the offset, with its mark: `@if`.
+fn angular_block(text: &str, offset: u32) -> Option<Span> {
+    let is_letter = |c: char| c.is_ascii_lowercase();
+    let before = &text[..offset as usize];
+    let start = before.trim_end_matches(is_letter).strip_suffix('@')?.len();
+    let rest = &text[offset as usize..];
+    let end = offset as usize + rest.find(|c| !is_letter(c)).unwrap_or(rest.len());
+    let block = Span::new(start, end);
+    vocabulary::ANGULAR_BLOCKS.iter().any(|word| word.name == block.text(text)).then_some(block)
 }
 
 /// Rules, at-rules and definitions; ordinary declarations would drown them.
