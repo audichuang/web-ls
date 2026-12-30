@@ -406,7 +406,18 @@ fn compiled(file: P<SourceFile>, base: &str, code: &mut Code) -> Option<()> {
         let context = context(class, || {
             inputs.iter().filter(|(_, member)| !is_accepting(class, member)).cloned().collect()
         });
-        let members = Members { unclear, inputs, outputs: names(outputs), accepted: String::new() };
+        // Angular does not check the value of one that the class only lists, such as one of a class it extends.
+        let is_listed = |member: &str| {
+            let accepted = format!("ngAcceptInputType_{member}");
+            let mut names = class.members().iter().filter_map(|member| member.name());
+            !names
+                .any(|name| name_text(name).is_some_and(|name| name == member || name == accepted))
+        };
+        let mut accepted = String::new();
+        for (_, member) in inputs.iter().filter(|(_, member)| is_listed(member)) {
+            let _ = write!(accepted, "{}: any; ", quoted(member));
+        }
+        let members = Members { unclear, inputs, outputs: names(outputs), accepted };
         // The template does not say what the parameters of a generic class are.
         let parameters = match class.type_parameters().len() {
             0 => String::new(),

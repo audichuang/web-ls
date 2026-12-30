@@ -1309,6 +1309,26 @@ fn options_by_version() {
 }
 
 #[test]
+fn inputs_that_a_class_only_lists() {
+    // Angular checks neither the value of one nor what it does to a parameter.
+    let package = "import * as i0 from '@angular/core'
+export declare class Base<T> { menu: T[]; size: number }
+export declare class Trigger<T> extends Base<T> { own: T; static ngAcceptInputType_size: number
+  static ɵdir: i0.ɵɵDirectiveDeclaration<Trigger<any>, '[uiTrigger]', never, { 'menu': { 'alias': 'uiTrigger'; 'required': false }; 'size': { 'alias': 'size'; 'required': false }; 'own': { 'alias': 'own'; 'required': false } }, {}, never, never, true, never>; }
+";
+    let config =
+        CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
+    let project = Project::new(&[
+        ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
+        ("node_modules/ui/index.d.ts", package),
+        ("tsconfig.json", &config),
+        (TEMPLATE, "/*|*/<p [uiTrigger]=\"count\" [size]=\"user\" [own]=\"count\"></p>\n"),
+        (COMPONENT.0, &format!("import 'ui'\n{CLASS}")),
+    ]);
+    assert_eq!(errors(project), ["2345 user"]);
+}
+
+#[test]
 fn names_of_packages() {
     for (template, expected) in [
         ("<ui-/*|*/panel />", "node_modules/ui/index.d.ts:2:Panel"),
