@@ -728,6 +728,40 @@ fn names_for_themselves() {
 }
 
 #[test]
+fn reserved_words_as_variables() {
+    let template = "<p *ngFor=\"let import of users; let new = index; let public\" (click)=\"select(import); select(new); select(delete)\">{{ import.nope }}{{ [import.id | date, new.nope] }}{{ public.id }}</p>
+        @for (package of users; track package.id) { {{ package.nope }}<b *ngIf=\"package.name as class\">{{ class.nope }}</b> }
+        @let default = count; {{ default.nope }}<ng-template let-function>{{ function.any }}</ng-template>
+        <p *appUnknown=\"count as import\">{{ import.any }}</p>{{ delete.nope }}{{ import }}";
+    let mut found = errors(project(&[(TEMPLATE, &format!("/*|*/{template}\n")), COMPONENT]));
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            "2339 import",
+            "2339 nope",
+            "2339 nope",
+            "2339 nope",
+            "2339 nope",
+            "2339 nope",
+            "2339 nope",
+            "2345 new",
+            "2739 delete",
+        ]
+    );
+    for template in [
+        "@let /*|*/class = count; {{ class.toFixed() }}<p [title]=\"class\"></p>",
+        "@let class = count; {{ /*|*/class.toFixed() }}<p [title]=\"class\"></p>",
+    ] {
+        let project = project(&[(TEMPLATE, template), COMPONENT]);
+        let response: lsproto::DefinitionResponse =
+            project.typed(Method::TEXT_DOCUMENT_DEFINITION, "");
+        assert_eq!(project.show(response.locations), [format!("{TEMPLATE}:1:class")]);
+        project.close();
+    }
+}
+
+#[test]
 fn nested_pipes() {
     let strict =
         CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);

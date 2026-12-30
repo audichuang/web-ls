@@ -611,6 +611,8 @@ struct Writer<'a> {
     context_names: Vec<Span>,
     /// The expressions with them, once for each.
     context_uses: Vec<(Span, Span)>,
+    /// Variables around the position with names that TypeScript does not allow. They get a prefix.
+    reserved: Vec<Span>,
     /// Declarations for after the class.
     shared: Vec<String>,
 }
@@ -625,8 +627,33 @@ impl<'a> Writer<'a> {
             declared: Vec::new(),
             context_names: Vec::new(),
             context_uses: Vec::new(),
+            reserved: Vec::new(),
             shared: Vec::new(),
         }
+    }
+
+    /// Writes `const name`.
+    fn declare(&mut self, name: Span) {
+        self.code.push("const ");
+        let text = name.text(self.source);
+        if KEYWORDS.contains(&text) || STRICT_KEYWORDS.contains(&text) {
+            self.code.mapped(&format!("__VLS_{text}"), name, Kind::ALIAS, Feature::All);
+            self.reserved.push(name);
+        } else {
+            self.code.copy(self.source, name, Feature::All);
+        }
+        self.declared.push(text);
+    }
+
+    /// Where names in an expression need a prefix, and which: variables, or members of the component.
+    fn prefixes(&self, text: &str) -> Vec<(usize, &'static str)> {
+        let is_variable =
+            |word: &str| self.reserved.iter().any(|name| name.text(self.source) == word);
+        let names = keyword_names(text, |word| KEYWORDS.contains(&word) || is_variable(word));
+        let names = names
+            .into_iter()
+            .map(|(at, word)| (at, if is_variable(word) { "__VLS_" } else { "this." }));
+        names.collect()
     }
 
     /// Notes that the type of a variable comes from that of a value.
@@ -643,11 +670,19 @@ impl<'a> Writer<'a> {
     fn copy(&mut self, span: Span) {
         let start = self.code.len();
         let mut from = span.start as usize;
-        for name in keyword_names(span.text(self.source)) {
+        for (name, prefix) in self.prefixes(span.text(self.source)) {
             let at = span.start as usize + name;
             self.code.copy(self.source, Span::new(from, at), Feature::All);
-            self.code.push("this.");
             from = at;
+            if prefix == "this." {
+                // A problem with the whole name starts here.
+                self.code.mapped(prefix, Span::new(at, at), Kind::ATOM, Feature::None);
+            } else {
+                from += self.source[at..].find(|c| !is_word(c)).unwrap_or(self.source.len() - at);
+                let name = Span::new(at, from);
+                let text = format!("{prefix}{}", name.text(self.source));
+                self.code.mapped(&text, name, Kind::ALIAS, Feature::All);
+            }
         }
         self.code.copy(self.source, Span::new(from, span.end as usize), Feature::All);
         self.expressions.push((start, self.code.len()));
@@ -763,13 +798,6 @@ impl<'a> Writer<'a> {
         span.map_or_else(Vec::new, |span| split_top_level(self.source, span, b';'))
     }
 
-    /// Writes `const name`.
-    fn declare(&mut self, name: Span) {
-        self.code.push("const ");
-        self.code.copy(self.source, name, Feature::All);
-        self.declared.push(name.text(self.source));
-    }
-
     /// Writes the contents of a view: an element's `#name` can be used anywhere in it.
     fn view(&mut self, nodes: &[Node]) {
         self.references(nodes, &mut Vec::new());
@@ -828,10 +856,11 @@ impl<'a> Writer<'a> {
                 Node::Interpolation(span) => self.statement(*span),
                 Node::Element(element) => self.element(element),
                 Node::Block { name, parameters, children } => {
-                    let count = self.context_names.len();
+                    let scope = (self.context_names.len(), self.reserved.len());
                     self.block(name, *parameters, children, &mut chain);
                     if *name != "let" {
-                        self.context_names.truncate(count);
+                        self.context_names.truncate(scope.0);
+                        self.reserved.truncate(scope.1);
                     }
                 }
             }
@@ -1026,7 +1055,11 @@ impl<'a> Writer<'a> {
             // Written again: a name in it is narrowed here, and the function does so for a call.
             self.code.push(" = __VLS_truthy(");
             let start = self.code.len();
-            self.code.push(&format!("{}\n", escaped(text)));
+            let mut escaped = text.to_string();
+            for (name, prefix) in self.prefixes(text).into_iter().rev() {
+                escaped.insert_str(name, prefix);
+            }
+            self.code.push(&format!("{escaped}\n"));
             self.expressions.push((start, self.code.len()));
             self.code.push(");\n");
         }
@@ -1056,9 +1089,8 @@ impl<'a> Writer<'a> {
             // The list is not about the item, which can have a name in it.
             self.code.push("const __VLS_list = __VLS_each");
             self.statement(list);
-            self.code.push("for (const ");
-            self.code.copy(self.source, item, Feature::All);
-            self.declared.push(item.text(self.source));
+            self.code.push("for (");
+            self.declare(item);
             self.code.push(" of __VLS_list) ");
             self.derive(item, list);
         } else if let Some(head) = head {
@@ -1118,14 +1150,17 @@ impl<'a> Writer<'a> {
                 if let Some(item) = item
                     && list.is_some()
                 {
-                    self.code.push("for (const ");
-                    self.code.copy(source, item.name, Feature::All);
-                    self.declared.push(item.name.text(source));
+                    self.code.push("for (");
+                    self.declare(item.name);
                     self.code.push(" of __VLS_each(__VLS_list)) ");
                 }
                 self.code.push("{\n");
                 // Another `let` is the item, too.
-                let first = item.map(|item| (item.name, item.name.text(source).to_string()));
+                let first = item.map(|item| {
+                    let text = item.name.text(source);
+                    let prefix = self.prefixes(text).first().map_or("", |&(_, prefix)| prefix);
+                    (item.name, format!("{prefix}{text}"))
+                });
                 for variable in &variables {
                     let value = match (variable.member.as_str(), &first) {
                         ("$implicit", Some((name, _))) if name.start == variable.name.start => {
@@ -1283,8 +1318,7 @@ impl<'a> Writer<'a> {
         let source = self.source;
         let tag = element.tag.text(source);
         let depth = self.guards.len();
-        let declared = self.declared.len();
-        let count = self.context_names.len();
+        let scope = (self.declared.len(), self.context_names.len(), self.reserved.len());
         let structural =
             element.attributes.iter().find(|(name, _)| name.text(source).starts_with('*'));
         let blocks = if let Some(&(name, value)) = structural {
@@ -1346,8 +1380,9 @@ impl<'a> Writer<'a> {
         }
         self.code.push(&"}\n".repeat(blocks));
         self.guards.truncate(depth);
-        self.declared.truncate(declared);
-        self.context_names.truncate(count);
+        self.declared.truncate(scope.0);
+        self.context_names.truncate(scope.1);
+        self.reserved.truncate(scope.2);
     }
 
     /// Refers to the member of a component or directive that an attribute in brackets names.
@@ -1454,8 +1489,12 @@ const KEYWORDS: [&str; 27] = [
     "switch", "throw", "try", "while", "with", "yield", "await",
 ];
 
-/// Where members of the component with such names start, as in `delete.emit()`.
-fn keyword_names(text: &str) -> Vec<usize> {
+/// Words that cannot be the name of a variable in a class, either.
+const STRICT_KEYWORDS: [&str; 8] =
+    ["implements", "interface", "let", "package", "private", "protected", "public", "static"];
+
+/// The names in an expression that `is_searched` is true for, and where they start, as in `delete.emit()`.
+fn keyword_names(text: &str, is_searched: impl Fn(&str) -> bool) -> Vec<(usize, &str)> {
     let mut result = Vec::new();
     let mut pos = 0;
     while let Some(first) = text[pos..].chars().next() {
@@ -1473,28 +1512,12 @@ fn keyword_names(text: &str) -> Vec<usize> {
         let before = text[..pos].trim_end();
         let is_key =
             before.ends_with(['{', ',']) && text[pos + length..].trim_start().starts_with(':');
-        if !is_key && !before.ends_with('.') && KEYWORDS.contains(&&text[pos..pos + length]) {
-            result.push(pos);
+        if !is_key && !before.ends_with('.') && is_searched(&text[pos..pos + length]) {
+            result.push((pos, &text[pos..pos + length]));
         }
         pos += length;
     }
     result
-}
-
-fn escaped(text: &str) -> std::borrow::Cow<'_, str> {
-    let names = keyword_names(text);
-    if names.is_empty() {
-        return text.into();
-    }
-    let mut result = String::with_capacity(text.len() + names.len() * 5);
-    let mut from = 0;
-    for name in names {
-        result.push_str(&text[from..name]);
-        result.push_str("this.");
-        from = name;
-    }
-    result.push_str(&text[from..]);
-    result.into()
 }
 
 fn is_word(c: char) -> bool {
@@ -1537,7 +1560,9 @@ fn has_pipe(text: &str) -> bool {
 fn is_hidden(condition: &str, declared: &[&str]) -> bool {
     !declared.is_empty()
         && condition.contains("__VLS_")
-        && declared.iter().any(|name| mentions(condition, name))
+        && condition
+            .split(|c| !is_word(c))
+            .any(|word| declared.contains(&word.trim_start_matches("__VLS_")))
 }
 
 /// An expression, with the pipes in it from left to right. A pipe before another one is in the value of that.
