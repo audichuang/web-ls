@@ -9,6 +9,7 @@ use tsrs_core::tspath;
 use tsrs_ls::autoimport::Export;
 use tsrs_ls::lsconv::file_name_to_document_uri;
 use tsrs_lsproto::{self as lsproto, Json};
+use web_index::is_plain_script;
 use web_syntax::Span;
 use web_syntax::markup::{self, Language};
 
@@ -67,6 +68,8 @@ struct Module {
 #[derive(Default, Debug)]
 struct Facts {
     declarations: Vec<Arc<Declaration>>,
+    /// The files that components name in `templateUrl`.
+    templates: Vec<(String, Arc<Declaration>)>,
     modules: Vec<Module>,
 }
 
@@ -82,12 +85,17 @@ struct Installed {
 pub struct Cache {
     /// The TypeScript files of the project; those without declarations have none.
     scripts: Mutex<FxHashMap<Box<str>, Option<Arc<Facts>>>>,
+    /// The components of template files. None until they are asked for, and after a script changed.
+    templates: Mutex<Option<FxHashMap<String, Arc<Declaration>>>>,
     installed: Mutex<FxHashMap<Box<str>, Arc<Installed>>>,
 }
 
 impl Cache {
     pub fn file_changed(&self, path: &str) {
-        self.scripts.lock().unwrap().remove(path);
+        if is_plain_script(path) {
+            self.scripts.lock().unwrap().remove(path);
+            *self.templates.lock().unwrap() = None;
+        }
     }
 }
 
@@ -298,11 +306,26 @@ fn pipe(
     }
 }
 
+/// Whether the text at an offset is in a comment, which starts after a space, a bracket or a comma: `https://` and
+/// `image/*` are none.
+fn is_commented(text: &str, at: usize) -> bool {
+    let before = &text[..at];
+    let is_start = |before: &str| {
+        !before.ends_with(|c: char| !c.is_whitespace() && !matches!(c, '{' | '(' | ',' | ';'))
+    };
+    let line = before.rsplit('\n').next().unwrap_or_default();
+    line.match_indices("//").any(|(at, _)| is_start(&line[..at]))
+        || before
+            .rsplit_once("/*")
+            .is_some_and(|(before, comment)| !comment.contains("*/") && is_start(before))
+}
+
 /// Where the value of a property of an object literal starts.
 fn property(object: &str, name: &str) -> Option<usize> {
     object.match_indices(name).find_map(|(at, _)| {
-        let is_start =
-            object[..at].ends_with(|c: char| c.is_whitespace() || matches!(c, '{' | ','));
+        let is_start = object[..at]
+            .ends_with(|c: char| c.is_whitespace() || matches!(c, '{' | ','))
+            && !is_commented(object, at);
         let after = &object[at + name.len()..];
         let value = after.trim_start().strip_prefix(':')?.trim_start();
         is_start.then_some(object.len() - value.len())
@@ -356,7 +379,8 @@ fn members(text: &str, decorator: &str, functions: &[&str]) -> Vec<String> {
 
 /// The decorators of a script that Angular's classes have, with their object and the text after it.
 fn decorated<'a>(text: &'a str, decorator: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> {
-    text.match_indices(decorator).filter_map(move |(at, _)| {
+    let found = text.match_indices(decorator).filter(|(at, _)| !is_commented(text, *at));
+    found.filter_map(move |(at, _)| {
         let rest = &text[at + decorator.len()..];
         let object = balanced(rest)?;
         Some((object, &rest[object.len()..]))
@@ -375,7 +399,7 @@ fn declared_in_script(text: &str, path: &str) -> Facts {
             let body = &after[..after.find("\n@").unwrap_or(after.len())];
             let selector = property(object, "selector").and_then(|at| string(&object[at..]));
             let standalone = property(object, "standalone").map(|at| &object[at..]);
-            facts.declarations.push(Arc::new(Declaration {
+            let declaration = Arc::new(Declaration {
                 class: class_after(after).to_string(),
                 selectors: selector.map_or_else(Vec::new, selectors),
                 inputs: members(body, "@Input(", &["input", "model"]),
@@ -387,8 +411,21 @@ fn declared_in_script(text: &str, path: &str) -> Facts {
                 imports: list_names(object, "imports"),
                 origin: Origin::File(path.into()),
                 file: path.into(),
-            }));
+            });
+            let template = property(object, "templateUrl").and_then(|at| string(&object[at..]));
+            if let Some(url) = template
+                && decorator == "@Component("
+            {
+                let template = tspath::resolve_path(&tspath::get_directory_path(path), &[url]);
+                facts.templates.push((template, Arc::clone(&declaration)));
+            }
+            facts.declarations.push(declaration);
         }
+    }
+    if !facts.templates.is_empty() {
+        // Who answers for a file depends on this, so it has to be what the program has: a class in a function names none.
+        let named = web_mapper::templates(path, text);
+        facts.templates.retain(|(template, _)| named.contains(template));
     }
     for (object, after) in decorated(text, "@Pipe(") {
         let standalone = property(object, "standalone").map(|at| &object[at..]);
@@ -436,6 +473,7 @@ fn type_files(manifest: &Value, files: &mut Vec<String>) {
 pub struct Scope {
     pub available: Vec<Arc<Declaration>>,
     pub importable: Vec<Arc<Declaration>>,
+    /// The script of the component, and its class.
     component: String,
     /// The class of the component.
     class: String,
@@ -460,6 +498,36 @@ impl Workspace {
             .filter(|path| !path.ends_with(".spec.ts"))
             .filter_map(|path| known.entry(path).or_insert_with_key(|path| read(path)).clone())
             .collect()
+    }
+
+    /// Whether a manifest above the file lists Angular.
+    pub(crate) fn uses_angular(&self, path: &str) -> bool {
+        path.rmatch_indices('/').any(|(at, _)| {
+            let manifest = self.index.text(&format!("{}/package.json", &path[..at]));
+            manifest.is_some_and(|text| text.contains("\"@angular/core\""))
+        })
+    }
+
+    /// The component that names the file in `templateUrl`. Of several it is the one with the name of the template, as
+    /// in the program (`web_mapper::angular_types`).
+    pub(crate) fn component_of(&self, template: &str) -> Option<Arc<Declaration>> {
+        if !self.uses_angular(template) {
+            return None;
+        }
+        // The component can be in any script, and this decides who answers for the file.
+        self.index.wait_until_scanned();
+        let mut known = self.libraries.angular.templates.lock().unwrap();
+        let components = known.get_or_insert_with(|| {
+            let mut components: FxHashMap<String, Arc<Declaration>> = FxHashMap::default();
+            for (template, declaration) in self.scripts().iter().flat_map(|facts| &facts.templates) {
+                let is_own = |declaration: &Declaration| matches!(&declaration.origin, Origin::File(path) if path.strip_suffix(".ts") == template.strip_suffix(".html"));
+                if components.get(template).is_none_or(|known| !is_own(known) && is_own(declaration)) {
+                    components.insert(template.clone(), Arc::clone(declaration));
+                }
+            }
+            components
+        });
+        components.get(template).cloned()
     }
 
     /// Reads the types of the packages that a directory's manifests list, unless they are known.
@@ -579,8 +647,14 @@ impl Workspace {
                 && declaration.pipe.is_none()
                 && class.is_none_or(|class| class == declaration.class)
         };
-        let own = scripts.iter().flat_map(|facts| &facts.declarations).find(is_own);
+        // A template file belongs to the component that names it, wherever that is.
+        let named = if document.inline.is_none() { self.component_of(template) } else { None };
+        let own = named
+            .or_else(|| scripts.iter().flat_map(|facts| &facts.declarations).find(is_own).cloned());
         let Some(own) = own else {
+            return Scope::default();
+        };
+        let Origin::File(component) = &own.origin else {
             return Scope::default();
         };
         let is_standalone = |declaration: &Declaration| {
@@ -620,13 +694,17 @@ impl Workspace {
             || own.is_standalone == Some(true)
             || installed.is_standalone_by_default == Some(true) && own.is_standalone.is_none();
         let is_complete = is_certain && names.iter().all(is_known);
-        let mut scope =
-            Scope { component, class: own.class.clone(), is_complete, ..Default::default() };
-        let can_import = owner.is_none() && is_standalone(own);
+        let mut scope = Scope {
+            component: component.to_string(),
+            class: own.class.clone(),
+            is_complete,
+            ..Default::default()
+        };
+        let can_import = owner.is_none() && is_standalone(&own);
         for declaration in all().flat_map(|facts| &facts.declarations) {
             if names.contains(declaration.class.as_str()) {
                 scope.available.push(Arc::clone(declaration));
-            } else if can_import && is_standalone(declaration) && !Arc::ptr_eq(declaration, own) {
+            } else if can_import && is_standalone(declaration) && !Arc::ptr_eq(declaration, &own) {
                 scope.importable.push(Arc::clone(declaration));
             }
         }
@@ -687,6 +765,9 @@ impl Workspace {
         // `imports` of the decorator.
         let decorator = "@Component(";
         let own = text.match_indices(decorator).find_map(|(at, _)| {
+            if is_commented(&text, at) {
+                return None;
+            }
             let object = at + decorator.len();
             let content = balanced(&text[object..])?;
             (class_after(&text[object + content.len()..]) == scope.class)
@@ -718,7 +799,17 @@ impl Workspace {
                 (object + brace + 1, format!("{space}imports: [{class}],"))
             };
             let mut insertions = vec![registration];
-            if !bound.iter().any(|(name, _)| *name == class) {
+            let is_here =
+                matches!(&declaration.origin, Origin::File(path) if **path == *scope.component);
+            // A decorator cannot use a class that comes after it.
+            if is_here
+                && !text[..object]
+                    .match_indices("class ")
+                    .any(|(at, word)| identifier(&text[at + word.len()..]) == class)
+            {
+                continue;
+            }
+            if !is_here && !bound.iter().any(|(name, _)| *name == class) {
                 insertions.push(importer.add(class, specifier, true));
             }
             let edits: Vec<lsproto::TextEdit> = insertions
