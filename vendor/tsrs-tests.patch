@@ -1,3 +1,43 @@
+diff --git a/crates/tsrs_api/tests/integration/printing_test.rs b/crates/tsrs_api/tests/integration/printing_test.rs
+index 31ab4c4..117bdd5 100644
+--- a/crates/tsrs_api/tests/integration/printing_test.rs
++++ b/crates/tsrs_api/tests/integration/printing_test.rs
+@@ -30,6 +30,7 @@ mod print_node {
+     fn encode_statement_for_test(text: &str) -> String {
+         let source_file = tsrs_parser::parse_source_file(
+             SourceFileParseOptions {
++                mapper_options: 0,
+                 file_name: "/test.ts".to_string(),
+                 path: Path::new("/test.ts".to_string()),
+                 external_module_indicator_options:
+@@ -148,6 +149,7 @@ mod print_node {
+     fn decode_print_node_sets_originals_of_matching_kinds() {
+         let parsed = tsrs_parser::parse_source_file(
+             SourceFileParseOptions {
++                mapper_options: 0,
+                 file_name: "/original.ts".to_string(),
+                 path: Path::new("/original.ts".to_string()),
+                 external_module_indicator_options:
+@@ -293,6 +295,7 @@ fn print_node_original_nodes_like_go() {
+     let s = crate::common::session(&dir.dir(), false);
+     let parsed = tsrs_parser::parse_source_file(
+         tsrs_ast::SourceFileParseOptions {
++            mapper_options: 0,
+             file_name: "/test.ts".to_string(),
+             path: tsrs_core::tspath::Path::new("/test.ts".to_string()),
+             external_module_indicator_options:
+diff --git a/crates/tsrs_api_codec/tests/integration/common/mod.rs b/crates/tsrs_api_codec/tests/integration/common/mod.rs
+index 71758c0..c612589 100644
+--- a/crates/tsrs_api_codec/tests/integration/common/mod.rs
++++ b/crates/tsrs_api_codec/tests/integration/common/mod.rs
+@@ -45,6 +45,7 @@ pub fn parse_like_server(name: &str, text: &str) -> (Region, P<SourceFile>) {
+     let file = {
+         let _scope = region.enter();
+         let opts = SourceFileParseOptions {
++            mapper_options: 0,
+             file_name: file_name.clone(),
+             path: tspath::Path(file_name.as_str().into()),
+             external_module_indicator_options: ExternalModuleIndicatorOptions::default(),
 diff --git a/crates/tsrs_compiler/tests/integration/contentmapper_test.rs b/crates/tsrs_compiler/tests/integration/contentmapper_test.rs
 index 969ecf4..ed45484 100644
 --- a/crates/tsrs_compiler/tests/integration/contentmapper_test.rs
@@ -26,6 +66,62 @@ index 969ecf4..ed45484 100644
              package: package.to_string(),
              extensions: extensions.iter().map(ToString::to_string).collect(),
              include,
+diff --git a/crates/tsrs_contentmapper/tests/integration/host_test.rs b/crates/tsrs_contentmapper/tests/integration/host_test.rs
+index 6cad317..08d463c 100644
+--- a/crates/tsrs_contentmapper/tests/integration/host_test.rs
++++ b/crates/tsrs_contentmapper/tests/integration/host_test.rs
+@@ -57,7 +57,7 @@ fn new_mapper(
+ }
+ 
+ fn request<'a>(file_name: &'a str, content: &'a str) -> Request<'a> {
+-    Request { file_name, content }
++    Request { mapper_options: 0, file_name, content }
+ }
+ 
+ fn compiler_options(options: CompilerOptions) -> P<CompilerOptions> {
+diff --git a/crates/tsrs_contentmapper/tests/integration/process_test.rs b/crates/tsrs_contentmapper/tests/integration/process_test.rs
+index 2b6264f..cc8adcf 100644
+--- a/crates/tsrs_contentmapper/tests/integration/process_test.rs
++++ b/crates/tsrs_contentmapper/tests/integration/process_test.rs
+@@ -146,7 +146,7 @@ fn test_process_spawner_runs_header_mapper() {
+     let mapper = header_mapper(&["node", "mapper.mjs"]);
+ 
+     let content = "export const x: number = 1;\n";
+-    let result = host.transform(mapper, Request { file_name: "/project/a.hdr", content }).unwrap();
++    let result = host.transform(mapper, Request { mapper_options: 0, file_name: "/project/a.hdr", content }).unwrap();
+     assert_eq!(result.text, format!("{HEADER}{content}"));
+     assert_eq!(result.virtual_extension, ".ts");
+     let header_len = u32::try_from(HEADER.len()).expect("test header fits in a source position");
+@@ -165,7 +165,7 @@ fn test_process_spawner_runs_header_mapper() {
+     assert_eq!(result.diagnostics, [] as [tsrs_core::P<tsrs_ast::Diagnostic>; 0]);
+ 
+     let content = "const y = 2;\n//!mapper-error\n";
+-    let result = host.transform(mapper, Request { file_name: "/project/b.hdr", content }).unwrap();
++    let result = host.transform(mapper, Request { mapper_options: 0, file_name: "/project/b.hdr", content }).unwrap();
+     assert_eq!(result.text, format!("{HEADER}{content}"));
+     assert_eq!(result.diagnostics.len(), 1);
+     let diagnostic = result.diagnostics[0];
+@@ -205,7 +205,7 @@ fn test_host_close_does_not_wait_for_mapper_descendants() {
+     let mapper =
+         header_mapper(&["sh", "-c", "sleep 30 & echo background:$! >&2; exec node mapper.mjs"]);
+     let content = "export {};\n";
+-    let result = host.transform(mapper, Request { file_name: "/project/a.hdr", content }).unwrap();
++    let result = host.transform(mapper, Request { mapper_options: 0, file_name: "/project/a.hdr", content }).unwrap();
+     assert_eq!(result.text, format!("{HEADER}{content}"));
+     let background_pid = logs
+         .lock()
+diff --git a/crates/tsrs_incremental/tests/integration/snapshot_test.rs b/crates/tsrs_incremental/tests/integration/snapshot_test.rs
+index 7d1a284..0c9935d 100644
+--- a/crates/tsrs_incremental/tests/integration/snapshot_test.rs
++++ b/crates/tsrs_incremental/tests/integration/snapshot_test.rs
+@@ -13,6 +13,7 @@ fn signature_diagnostic_prints_go_position_and_length() {
+     let file_name = "/a.ts";
+     let file = tsrs_parser::parse_source_file(
+         SourceFileParseOptions {
++            mapper_options: 0,
+             file_name: file_name.to_string(),
+             path: Path::new(file_name.to_string()),
+             external_module_indicator_options:
 diff --git a/crates/tsrs_lsp/tests/integration/lsptestutil.rs b/crates/tsrs_lsp/tests/integration/lsptestutil.rs
 index bd5eecf..1063d44 100644
 --- a/crates/tsrs_lsp/tests/integration/lsptestutil.rs
@@ -50,6 +146,98 @@ index 7d6a961..92b44f4 100644
      }
  }
  
+diff --git a/crates/tsrs_parser/examples/ast_oracle/main.rs b/crates/tsrs_parser/examples/ast_oracle/main.rs
+index bd96cc6..3661637 100644
+--- a/crates/tsrs_parser/examples/ast_oracle/main.rs
++++ b/crates/tsrs_parser/examples/ast_oracle/main.rs
+@@ -243,6 +243,7 @@ fn read(path: &str) -> Option<String> {
+ 
+ fn parse_options(path: &str, flags: &str) -> SourceFileParseOptions {
+     SourceFileParseOptions {
++        mapper_options: 0,
+         file_name: path.to_string(),
+         path: Path::new(path.to_string()),
+         external_module_indicator_options: parse_flags(flags),
+diff --git a/crates/tsrs_parser/tests/integration/jsdoc_indentation.rs b/crates/tsrs_parser/tests/integration/jsdoc_indentation.rs
+index f40e725..250199d 100644
+--- a/crates/tsrs_parser/tests/integration/jsdoc_indentation.rs
++++ b/crates/tsrs_parser/tests/integration/jsdoc_indentation.rs
+@@ -29,6 +29,7 @@ fn unicode_jsdoc_indentation() {
+         for (file_name, script_kind) in [("/a.ts", ScriptKind::TS), ("/a.js", ScriptKind::JS)] {
+             let file = tsrs_parser::parse_source_file(
+                 SourceFileParseOptions {
++                    mapper_options: 0,
+                     file_name: file_name.to_owned(),
+                     path: Path::new(file_name.to_owned()),
+                     external_module_indicator_options: ExternalModuleIndicatorOptions::default(),
+diff --git a/crates/tsrs_printer/examples/printer_oracle.rs b/crates/tsrs_printer/examples/printer_oracle.rs
+index 3bc1f8d..e1ccc4f 100644
+--- a/crates/tsrs_printer/examples/printer_oracle.rs
++++ b/crates/tsrs_printer/examples/printer_oracle.rs
+@@ -51,6 +51,7 @@ fn print_file(mode: &str, path: &str, flags: &str) -> Result<String, &'static st
+         return Err("UNREADABLE");
+     };
+     let opts = SourceFileParseOptions {
++        mapper_options: 0,
+         file_name: path.to_string(),
+         path: Path::new(path.to_string()),
+         external_module_indicator_options: parse_flags(flags),
+diff --git a/crates/tsrs_printer/examples/sourcemap_oracle.rs b/crates/tsrs_printer/examples/sourcemap_oracle.rs
+index 6ad8e7f..a9b8383 100644
+--- a/crates/tsrs_printer/examples/sourcemap_oracle.rs
++++ b/crates/tsrs_printer/examples/sourcemap_oracle.rs
+@@ -14,6 +14,7 @@ fn main() {
+     let (path, out_dir) = (&args[1], &args[2]);
+     let text = tsrs_vfs::internal::decode_bytes(std::fs::read(path).unwrap());
+     let opts = SourceFileParseOptions {
++        mapper_options: 0,
+         file_name: path.clone(),
+         path: Path::new(path.clone()),
+         external_module_indicator_options: ExternalModuleIndicatorOptions {
+diff --git a/crates/tsrs_printer/tests/integration/printer_test.rs b/crates/tsrs_printer/tests/integration/printer_test.rs
+index 892b41b..2de8d1f 100644
+--- a/crates/tsrs_printer/tests/integration/printer_test.rs
++++ b/crates/tsrs_printer/tests/integration/printer_test.rs
+@@ -17,6 +17,7 @@ fn parse_type_script(text: &str, jsx: bool) -> P<SourceFile> {
+     let file_name = if jsx { "/main.tsx" } else { "/main.ts" };
+     tsrs_parser::parse_source_file(
+         SourceFileParseOptions {
++            mapper_options: 0,
+             file_name: file_name.to_string(),
+             path: Path::new(file_name.to_string()),
+             external_module_indicator_options:
+@@ -56,6 +57,7 @@ fn synthetic_source_file(f: &NodeFactory, statements: Vec<P<Node>>) -> P<SourceF
+     let eof = f.new_token(Kind::EndOfFile);
+     f.new_source_file(
+         SourceFileParseOptions {
++            mapper_options: 0,
+             file_name: "/file.ts".to_string(),
+             path: Path::new("/file.ts".to_string()),
+             external_module_indicator_options:
+diff --git a/crates/tsrs_transformers/tests/integration/typeeraser_test.rs b/crates/tsrs_transformers/tests/integration/typeeraser_test.rs
+index 9561dff..5115865 100644
+--- a/crates/tsrs_transformers/tests/integration/typeeraser_test.rs
++++ b/crates/tsrs_transformers/tests/integration/typeeraser_test.rs
+@@ -16,6 +16,7 @@ use tsrs_transformers::tstransforms;
+ fn parse(file_name: &str, text: &str, script_kind: ScriptKind) -> P<SourceFile> {
+     tsrs_parser::parse_source_file(
+         SourceFileParseOptions {
++            mapper_options: 0,
+             file_name: file_name.to_string(),
+             path: Path::new(file_name.to_string()),
+             external_module_indicator_options:
+diff --git a/crates/tsrs_transformers/tests/integration/utilities_test.rs b/crates/tsrs_transformers/tests/integration/utilities_test.rs
+index bcfe0eb..a2bfcc7 100644
+--- a/crates/tsrs_transformers/tests/integration/utilities_test.rs
++++ b/crates/tsrs_transformers/tests/integration/utilities_test.rs
+@@ -11,6 +11,7 @@ fn a_synthesized_original_node_is_single_line() {
+     let file_name = "/a.ts";
+     let file = tsrs_parser::parse_source_file(
+         SourceFileParseOptions {
++            mapper_options: 0,
+             file_name: file_name.to_string(),
+             path: Path::new(file_name.to_string()),
+             external_module_indicator_options:
 diff --git a/tasks/fourslash_server/src/unix.rs b/tasks/fourslash_server/src/unix.rs
 index d1014ed..5854087 100644
 --- a/tasks/fourslash_server/src/unix.rs

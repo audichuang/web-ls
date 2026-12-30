@@ -210,7 +210,7 @@ pub fn new_parse_cache(options: RefCountCacheOptions) -> ParseCache {
 /// A parse cache whose files get the code that `embedded` finds in them (`BuiltinContentMappers`).
 pub(crate) fn new_parse_cache_with(
     options: RefCountCacheOptions,
-    embedded: Option<fn(P<SourceFile>) -> Vec<tsrs_contentmapper::MappedResult>>,
+    embedded: Option<fn(P<SourceFile>, u32) -> Vec<tsrs_contentmapper::MappedResult>>,
 ) -> ParseCache {
     let regions: Arc<Mutex<FxHashMap<usize, Region>>> = Arc::default();
     let parse_regions = Arc::clone(&regions);
@@ -229,7 +229,8 @@ pub(crate) fn new_parse_cache_with(
                 tsrs_binder::bind_source_file(file);
                 if let Some(embedded) = embedded {
                     let options = &key.source_file_parse_options;
-                    tsrs_contentmapper::attach_embedded(file, options, embedded(file));
+                    let parts = embedded(file, options.mapper_options);
+                    tsrs_contentmapper::attach_embedded(file, options, parts);
                     for &part in file.supplemental_source_files() {
                         part.hash.set(fh.hash());
                         tsrs_binder::bind_source_file(part);
