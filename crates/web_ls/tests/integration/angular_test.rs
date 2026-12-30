@@ -1488,6 +1488,20 @@ fn structural_directives_without_strict_templates() {
 }
 
 #[test]
+fn values_without_strict_null_checks() {
+    // The names of conditions have a type without `strict`, too.
+    let config = CONFIG.replacen("\"strict\":true", "\"strict\":false", 1).replacen(
+        '{',
+        "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ",
+        1,
+    );
+    let template = "<p *ngIf=\"user$ | async as a\">{{ a.nope }}</p>@if (user$ | async; as b) { {{ b.nope }} }
+        <p *ngIf=\"{ c: 1 } as c\">{{ c.nope }}</p>@if (users; as d) { {{ d.nope }}{{ d[0].nope }} }";
+    let found = errors(declared(&format!("/*|*/{template}\n"), CLASS, CARD, &config));
+    assert_eq!(found, ["2339 nope"; 5]);
+}
+
+#[test]
 fn calls_without_strict_templates() {
     // The parameters of a method of an `any` are not known, but a variable is still not to be changed.
     let template = "<p *appLet=\"count as a\" (click)=\"a = 1\">{{ a.toFixed('2') }}{{ select(count) }}</p>

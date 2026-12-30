@@ -26,7 +26,6 @@ const HELPERS: &str = "\
 type __VLS_Any<T> = 0 extends 1 & T ? true : false;
 declare function $any(value: any): any;
 declare function $safeNavigationMigration<T>(value: T): T;
-declare function __VLS_truthy<T>(value: T): T extends null | undefined | false | 0 | \"\" ? never : T;
 type __VLS_Event<K extends string> = K extends keyof HTMLElementEventMap ? HTMLElementEventMap[K] : any;
 declare function __VLS_dom<K extends string>(tag: K): K extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[K] : any;
 declare function __VLS_each<T>(list: T): __VLS_Any<T> extends true ? any[] : NonNullable<T> extends Iterable<infer U> ? U[] : any[];
@@ -347,7 +346,7 @@ fn translate(
         writer.code.text,
         "type __VLS_Module = typeof import({});\n\
          declare const __VLS_Class: {class};\n\
-         abstract class Template extends __VLS_Class {{\n__VLS_template() {{\nlet __VLS_condition;\n",
+         abstract class Template extends __VLS_Class {{\n__VLS_template() {{\n",
         // NodeNext ESM requires the runtime extension even in a type query.
         quoted(&format!("./{module}.js"))
     );
@@ -996,28 +995,28 @@ impl<'a> Writer<'a> {
                         Some(Span::new(part.end as usize - alias.len(), part.end as usize))
                     })
                     .collect();
-                let is_stored = condition
-                    .is_some_and(|condition| self.is_stored(condition, aliases.iter().copied()));
+                let mut text = None;
                 if let Some(condition) = condition.filter(|_| name != "else") {
-                    self.condition(condition, is_stored);
-                    let text = self.repeated(condition);
+                    // As Angular does with a name: no value is reported as one that is always true.
+                    let is_named = !aliases.is_empty();
+                    self.code.push(if is_named { "if (true && " } else { "if " });
+                    self.expression(condition);
+                    self.code.push(if is_named { ") " } else { " " });
+                    text = self.repeated(condition);
                     if let Some(text) = &text {
                         self.guards
                             .push((format!("if (!({text}\n)) return;\n"), self.declared.len()));
                     }
-                    chain.push(text.unwrap_or_else(|| "false".to_string()));
+                    chain.push(text.clone().unwrap_or_else(|| "false".to_string()));
                 } else if name != "else" {
                     self.code.push("if (true) ");
                     chain.push("false".to_string());
                 }
                 self.code.push("{\n");
-                if let Some(condition) = condition {
-                    for alias in aliases {
-                        self.alias(alias, condition, is_stored);
-                    }
-                }
+                let blocks =
+                    condition.map_or(1, |condition| 1 + self.aliases(&aliases, condition, text));
                 self.view(children);
-                self.code.push("}\n");
+                self.code.push(&"}\n".repeat(blocks));
                 self.guards.truncate(depth);
                 if name == "else" {
                     chain.clear();
@@ -1104,45 +1103,24 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// Whether the value of a condition with these names has to go through a variable: one with pipes, or with a name that
-    /// is also the one for the value.
-    fn is_stored(&self, condition: Span, mut names: impl Iterator<Item = Span>) -> bool {
-        let text = condition.text(self.source);
-        has_pipe(text) || names.any(|name| mentions(text, name.text(self.source)))
-    }
-
-    /// Writes `if (condition)`.
-    fn condition(&mut self, condition: Span, is_stored: bool) {
-        self.code.push("if (");
-        if is_stored {
-            self.code.push("__VLS_condition = ");
-        }
-        self.expression(condition);
-        self.code.push(") ");
-    }
-
-    /// Declares the name of a condition's value, in the block that depends on it.
-    fn alias(&mut self, name: Span, value: Span, is_stored: bool) {
-        if !is_identifier(name.text(self.source)) {
-            return;
-        }
-        self.derive(name, value);
-        self.declare(name);
-        let text = value.text(self.source);
-        if is_stored {
-            self.code.push(" = __VLS_condition;\n");
-        } else {
-            // Written again: a name in it is narrowed here, and the function does so for a call.
-            self.code.push(" = __VLS_truthy(");
+    /// Declares the names of a condition's value, in the block that depends on it, and returns how many blocks that opens.
+    /// The value is written again, before the names: one of them can also be in it.
+    fn aliases(&mut self, names: &[Span], value: Span, text: Option<String>) -> usize {
+        let names = names.iter().filter(|name| is_identifier(name.text(self.source)));
+        let is_known = text.is_some() && names.clone().next().is_some();
+        if let Some(text) = text.filter(|_| is_known) {
+            self.code.push("const __VLS_value = (");
             let start = self.code.len();
-            let mut escaped = text.to_string();
-            for (name, prefix) in self.prefixes(text).into_iter().rev() {
-                escaped.insert_str(name, prefix);
-            }
-            self.code.push(&format!("{escaped}\n"));
+            self.code.push(&format!("{text}\n"));
             self.expressions.push((start, self.code.len()));
-            self.code.push(");\n");
+            self.code.push(");\nif (__VLS_value) {\n");
         }
+        for &name in names {
+            self.derive(name, value);
+            self.declare(name);
+            self.code.push(if is_known { " = __VLS_value;\n" } else { " = {} as any;\n" });
+        }
+        usize::from(is_known)
     }
 
     /// `name = value` of a loop's variables, or `name`.
@@ -1201,14 +1179,17 @@ impl<'a> Writer<'a> {
                     }
                     return 1;
                 };
-                let is_stored = self.is_stored(condition, variables.iter().map(|v| v.name));
-                self.condition(condition, is_stored);
-                self.code.push("{\n");
-                if let Some(text) = self.repeated(condition) {
+                // Angular doesn't report a value here that is always true.
+                self.code.push("if (true && ");
+                self.expression(condition);
+                self.code.push(") {\n");
+                let text = self.repeated(condition);
+                if let Some(text) = &text {
                     self.guards.push((format!("if (!({text}\n)) return;\n"), self.declared.len()));
                 }
+                let names: Vec<Span> = variables.iter().map(|variable| variable.name).collect();
+                let blocks = 1 + self.aliases(&names, condition, text);
                 for variable in &variables {
-                    self.alias(variable.name, condition, is_stored);
                     if variable.member == "$implicit" || variable.key.is_some() {
                         self.context_names.push(variable.name);
                     }
@@ -1216,7 +1197,7 @@ impl<'a> Writer<'a> {
                 for &(_, value) in &inputs[1..] {
                     self.statement(value);
                 }
-                1
+                blocks
             }
             "ngFor" => {
                 self.code.push("{\n");
