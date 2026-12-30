@@ -15,7 +15,7 @@ use tsrs_spanmap::{Feature, Kind};
 
 use crate::angular_types::{self, lookup};
 use crate::code::{Code, Edit, Piece, Span};
-use crate::expression::{Stop, camelize, capitalize, closers, is_identifier, quoted, scan_to};
+use crate::expression::{camelize, capitalize, closers, is_identifier, quoted};
 use crate::scope::free_names;
 use crate::{Output, with_syntax_tree};
 
@@ -205,7 +205,10 @@ fn translate(
             let start = end - (name.len() as u32).min(end);
             let index = expressions.partition_point(|expression| expression.1 < end);
             let is_written = expressions.get(index).is_some_and(|e| e.0 <= start);
-            if !is_written || matches!(name, "undefined" | "$any" | "$event") {
+            if !is_written
+                || matches!(name, "undefined" | "$any" | "$event")
+                || name.starts_with("__VLS_pipe_")
+            {
                 return;
             }
             // What precedes the name also maps the cursor at its start. The space keeps that off `this`, which cannot
@@ -498,8 +501,9 @@ struct Writer<'a> {
     code: Code,
     /// Generated ranges to look for names of the component in.
     expressions: Vec<(u32, u32)>,
-    /// The conditions around the position, as statements that leave a function if they do not hold.
-    guards: Vec<String>,
+    /// The conditions around the position, as statements that leave a function if they do not hold, and where in the
+    /// code they are.
+    guards: Vec<(String, u32)>,
 }
 
 impl Writer<'_> {
@@ -529,6 +533,11 @@ impl Writer<'_> {
     }
 
     fn content(&mut self, span: Span) {
+        self.content_with(span, true);
+    }
+
+    /// In handlers and `track` Angular has no pipes: a `|` stays what it is, which is an error, too.
+    fn content_with(&mut self, span: Span, has_pipes: bool) {
         let text = span.text(self.source);
         match closers(text) {
             None => self.code.push("undefined"),
@@ -538,8 +547,8 @@ impl Writer<'_> {
                 self.code.copy(self.source, span, Feature::All);
             }
             Some(closers) => {
-                if closers.is_empty() && has_pipe(text) {
-                    self.piped(span);
+                if closers.is_empty() && has_pipes {
+                    self.piped(&pipes_of(self.source, span));
                 } else {
                     self.copy(span);
                 }
@@ -549,82 +558,61 @@ impl Writer<'_> {
         }
     }
 
-    /// `value | name: argument` calls the pipe's function.
-    fn piped(&mut self, span: Span) {
-        let parts = split_top_level(self.source, span, b'|');
-        let Some((&value, pipes)) = parts.split_first() else {
-            return;
-        };
-        let calls: Vec<Vec<Span>> =
-            pipes.iter().map(|&pipe| split_top_level(self.source, pipe, b':')).collect();
-        for call in calls.iter().rev() {
-            let name = call[0].trimmed(self.source);
-            let text = name.text(self.source);
-            if PIPES.iter().any(|(pipe, _)| *pipe == text) {
-                self.code.push("__VLS_pipe_");
-                self.code.copy(self.source, name, Feature::Hover);
+    /// Copies an expression. `value | name: argument` in it calls the pipe's function.
+    fn piped(&mut self, expression: &Expression) {
+        let mut from = expression.span.start;
+        for pipe in &expression.pipes {
+            if from < pipe.span.start {
+                self.copy(Span { start: from, end: pipe.span.start });
+            }
+            from = pipe.span.end;
+            let name = pipe.name.text(self.source);
+            // A problem with what the pipe returns is one with the whole of it.
+            let whole = pipe.span.trimmed(self.source);
+            let start = Span { start: whole.start, end: whole.start };
+            let end = Span { start: whole.end, end: whole.end };
+            // Keeps the cursor at the start of the value off the call.
+            self.code.push(" ");
+            if PIPES.iter().any(|(pipe, _)| *pipe == name) {
+                self.code.mapped("__VLS_pipe_", start, Kind::ATOM, Feature::None);
+                self.code.copy(self.source, pipe.name, Feature::Hover);
             } else {
+                self.code.mapped("(", start, Kind::ATOM, Feature::None);
                 self.code.push(&format!(
-                    "({{}} as __VLS_Transform<{}>)",
-                    lookup("Pipe", if is_identifier(text) { text } else { "" })
+                    "{{}} as __VLS_Transform<{}>",
+                    lookup("Pipe", if is_identifier(name) { name } else { "" })
                 ));
+                self.code.mapped(")", pipe.name, Kind::ATOM, Feature::None);
             }
             self.code.push("(");
-        }
-        self.groups(value);
-        for call in &calls {
-            for &argument in &call[1..] {
+            self.piped(&pipe.value);
+            for argument in &pipe.arguments {
                 self.code.push(", ");
-                self.groups(argument);
+                self.piped(argument);
             }
-            self.code.push(")");
+            self.code.mapped(")", end, Kind::ATOM, Feature::None);
         }
+        if from < expression.span.end || expression.pipes.is_empty() {
+            self.copy(Span { start: from, end: expression.span.end });
+        }
+    }
+
+    /// The code of a whole expression, to repeat it without a place in the source.
+    fn repeated(&mut self, span: Span) -> Option<String> {
+        let text = span.text(self.source);
+        if text.trim().is_empty() || !closers(text)?.is_empty() {
+            return None;
+        }
+        let code = std::mem::take(&mut self.code);
+        let count = self.expressions.len();
+        self.piped(&pipes_of(self.source, span));
+        self.expressions.truncate(count);
+        Some(std::mem::replace(&mut self.code, code).text)
     }
 
     /// The parts of a block's parameters or a directive's value.
     fn statements_of(&self, span: Option<Span>) -> Vec<Span> {
         span.map_or_else(Vec::new, |span| split_top_level(self.source, span, b';'))
-    }
-
-    /// Copies an expression, with the pipes in its parentheses.
-    fn groups(&mut self, span: Span) {
-        let text = span.text(self.source);
-        if !has_pipe(text) {
-            self.copy(span);
-            return;
-        }
-        let bytes = self.source.as_bytes();
-        let mut start = span.start as usize;
-        let mut pos = start;
-        while pos < span.end as usize {
-            match bytes[pos] {
-                quote @ (b'"' | b'\'' | b'`') => {
-                    let limit = span.end as usize;
-                    pos = memchr::memchr(quote, &bytes[pos + 1..limit])
-                        .map_or(limit, |n| pos + n + 2);
-                }
-                open @ (b'(' | b'[' | b'{') => {
-                    let stop = matching(self.source, pos, open).min(span.end as usize);
-                    let inner = Span::new(pos + 1, stop.max(pos + 1));
-                    if open == b'(' && has_pipe(inner.text(self.source)) {
-                        self.copy(Span::new(start, pos + 1));
-                        // The arguments of a call can each have pipes.
-                        for (i, part) in
-                            split_top_level(self.source, inner, b',').into_iter().enumerate()
-                        {
-                            if i > 0 {
-                                self.code.push(",");
-                            }
-                            self.piped(part);
-                        }
-                        start = stop;
-                    }
-                    pos = stop.max(pos + 1);
-                }
-                _ => pos += 1,
-            }
-        }
-        self.copy(Span::new(start.min(span.end as usize), span.end as usize));
     }
 
     /// Writes the contents of a view: an element's `#name` can be used anywhere in it.
@@ -714,19 +702,18 @@ impl Writer<'_> {
                     self.code.push("else ");
                 }
                 let depth = self.guards.len();
-                self.guards.extend(chain.iter().map(|text| format!("if ({text}\n) return;\n")));
+                let at = self.code.len();
+                self.guards
+                    .extend(chain.iter().map(|text| (format!("if ({text}\n) return;\n"), at)));
                 let parts = parameters.map(|span| split_top_level(self.source, span, b';'));
                 let condition = parts.as_ref().and_then(|parts| parts.first().copied());
                 if let Some(condition) = condition.filter(|_| name != "else") {
                     self.condition(condition);
-                    let text = &*escaped(condition.text(self.source));
-                    let is_whole = closers(text).is_some_and(|c| c.is_empty())
-                        && !text.trim().is_empty()
-                        && !has_pipe(text);
-                    if is_whole {
-                        self.guards.push(format!("if (!({text}\n)) return;\n"));
+                    let text = self.repeated(condition);
+                    if let Some(text) = &text {
+                        self.guards.push((format!("if (!({text}\n)) return;\n"), self.code.len()));
                     }
-                    chain.push(if is_whole { text.to_string() } else { "false".to_string() });
+                    chain.push(text.unwrap_or_else(|| "false".to_string()));
                 } else if name != "else" {
                     self.code.push("if (true) ");
                     chain.push("false".to_string());
@@ -764,7 +751,10 @@ impl Writer<'_> {
                     let part = part.trimmed(self.source);
                     let text = part.text(self.source);
                     if text.starts_with("track") {
-                        self.statement(Span::new(part.start as usize + 5, part.end as usize));
+                        let key = Span::new(part.start as usize + 5, part.end as usize);
+                        self.code.push("(");
+                        self.content_with(key, false);
+                        self.code.push(");\n");
                     } else if text.starts_with("let ") {
                         // `let i = $index, isLast = $last`
                         let list = Span::new(part.start as usize + 4, part.end as usize);
@@ -888,7 +878,18 @@ impl Writer<'_> {
     /// Opens the block of `*ngIf="..."`, `*ngFor="..."` and the like.
     fn structural(&mut self, name: Span, value: Option<Span>) {
         let source = self.source;
-        let parts = self.statements_of(value);
+        // Here a comma separates like a semicolon, and ends a pipe.
+        let parts: Vec<Span> = self
+            .statements_of(value)
+            .into_iter()
+            .flat_map(|part| {
+                if has_pipe(part.text(source)) {
+                    split_top_level(source, part, b',')
+                } else {
+                    vec![part]
+                }
+            })
+            .collect();
         let first = parts.first().copied();
         match name.text(source) {
             "*ngIf" => {
@@ -908,12 +909,8 @@ impl Writer<'_> {
                 };
                 self.condition(condition);
                 self.code.push("{\n");
-                let text = &*escaped(condition.text(source));
-                if closers(text).is_some_and(|c| c.is_empty())
-                    && !text.trim().is_empty()
-                    && !has_pipe(text)
-                {
-                    self.guards.push(format!("if (!({text}\n)) return;\n"));
+                if let Some(text) = self.repeated(condition) {
+                    self.guards.push((format!("if (!({text}\n)) return;\n"), self.code.len()));
                 }
                 if let Some(alias) = alias {
                     self.alias(alias, condition);
@@ -1081,12 +1078,15 @@ impl Writer<'_> {
                 format!("__VLS_Event<{}>", quoted(event))
             };
             self.code.push(&format!("(($event: {kind}) => {{\n"));
-            for guard in self.guards.clone() {
+            for (guard, at) in self.guards.clone() {
+                if is_hidden(&guard, &self.code.text[at as usize..]) {
+                    continue;
+                }
                 let start = self.code.len();
                 self.code.push(&guard);
                 self.expressions.push((start, self.code.len()));
             }
-            self.content(value);
+            self.content_with(value, false);
             self.code.push("});\n");
         } else if text.starts_with('[') || text.starts_with("bind-") {
             // An animation can be named without a state.
@@ -1120,7 +1120,6 @@ const KEYWORDS: [&str; 27] = [
 
 /// Where members of the component with such names start, as in `delete.emit()`.
 fn keyword_names(text: &str) -> Vec<usize> {
-    let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
     let mut result = Vec::new();
     let mut pos = 0;
     while let Some(first) = text[pos..].chars().next() {
@@ -1162,6 +1161,10 @@ fn escaped(text: &str) -> std::borrow::Cow<'_, str> {
     result.into()
 }
 
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '$')
+}
+
 /// Whether there can be a pipe in the text: a `|` that is not a part of `||`.
 fn has_pipe(text: &str) -> bool {
     let bytes = text.as_bytes();
@@ -1169,42 +1172,195 @@ fn has_pipe(text: &str) -> bool {
         .any(|i| bytes.get(i + 1) != Some(&b'|') && (i == 0 || bytes[i - 1] != b'|'))
 }
 
-/// The bracket that closes the one at `open`, or the end.
-fn matching(source: &str, open: usize, bracket: u8) -> usize {
-    if bracket == b'(' {
-        return closing_parenthesis(source, open + 1);
-    }
-    scan_to(source, open + 1, Stop::Brace).min(
-        source[open + 1..]
-            .find(if bracket == b'[' { ']' } else { '}' })
-            .map_or(source.len(), |n| open + 1 + n),
-    )
+/// Whether the code since a condition with pipes declares one of its names. Repeated, it would be about that.
+fn is_hidden(condition: &str, since: &str) -> bool {
+    condition.contains("__VLS_")
+        && since.split("const ").skip(1).any(|declared| {
+            let name = declared.split(|c| !is_word(c)).next();
+            condition.split(|c| !is_word(c)).any(|word| Some(word) == name)
+        })
 }
 
-/// The parts of `span` between separators outside of brackets and strings. A `|` of `||` and the `:` of a condition
-/// separate nothing.
+/// An expression, with the pipes in it from left to right. A pipe before another one is in the value of that.
+struct Expression {
+    span: Span,
+    pipes: Vec<Pipe>,
+}
+
+/// `value | name: argument`
+struct Pipe {
+    span: Span,
+    value: Expression,
+    name: Span,
+    arguments: Vec<Expression>,
+}
+
+/// Whether there is a pipe in an expression of a template.
+pub fn has_pipes(expression: &str) -> bool {
+    !pipes_of(expression, Span::new(0, expression.len())).pipes.is_empty()
+}
+
+/// Finds the pipes of an expression.
+fn pipes_of(source: &str, span: Span) -> Expression {
+    let mut pipes = Vec::new();
+    if has_pipe(span.text(source)) {
+        let mut scanner = Pipes {
+            bytes: &source.as_bytes()[..span.end as usize],
+            source,
+            pos: span.start as usize,
+            depth: 0,
+        };
+        scanner.list(&mut pipes);
+    }
+    Expression { span, pipes }
+}
+
+/// Reads expressions like Angular's parser, but only as far as it matters for where pipes start and end.
+struct Pipes<'a> {
+    /// The source up to the end of the expression.
+    bytes: &'a [u8],
+    source: &'a str,
+    pos: usize,
+    depth: usize,
+}
+
+impl Pipes<'_> {
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    /// What is in brackets, up to the closing one.
+    fn list(&mut self, pipes: &mut Vec<Pipe>) {
+        loop {
+            self.piped(pipes);
+            if matches!(self.peek(), None | Some(b')' | b']' | b'}')) {
+                return;
+            }
+            // A separator, or the colon after a key.
+            self.pos += 1;
+        }
+    }
+
+    /// An expression and the pipes after it.
+    fn piped(&mut self, pipes: &mut Vec<Pipe>) {
+        if self.depth == MAX_DEPTH {
+            self.pos = self.bytes.len();
+            return;
+        }
+        self.depth += 1;
+        // `...a | b` spreads what the pipe returns.
+        let rest = &self.bytes[self.pos..];
+        let space = rest.len() - rest.trim_ascii_start().len();
+        if rest[space..].starts_with(b"...") {
+            self.pos += space + 3;
+        }
+        let start = self.pos;
+        let mut value = self.operand();
+        while self.peek() == Some(b'|') {
+            let bar = self.pos;
+            self.pos = self.bytes[bar + 1..]
+                .iter()
+                .position(|byte| matches!(byte, b'|' | b':' | b',' | b';' | b')' | b']' | b'}'))
+                .map_or(self.bytes.len(), |length| bar + 1 + length);
+            let name = Span::new(bar + 1, self.pos).trimmed(self.source);
+            // `a | b ?? c` is a mistake that stays one. A word is the next part of a structural directive.
+            let after = name.text(self.source).trim_start_matches(is_word).trim_start();
+            if after.starts_with(|c| !is_word(c) && c != '/') {
+                self.pos = bar + 1;
+                let rest = self.operand();
+                value.span.end = rest.span.end;
+                value.pipes.extend(rest.pipes);
+                continue;
+            }
+            let mut arguments = Vec::new();
+            while self.peek() == Some(b':') {
+                self.pos += 1;
+                arguments.push(self.operand());
+            }
+            let span = Span::new(start, self.pos);
+            value = Expression { span, pipes: vec![Pipe { span, value, name, arguments }] };
+        }
+        pipes.append(&mut value.pipes);
+        self.depth -= 1;
+    }
+
+    /// An expression up to a pipe, a separator or a closing bracket.
+    fn operand(&mut self) -> Expression {
+        let start = self.pos;
+        let mut pipes = Vec::new();
+        while let Some(byte) = self.peek() {
+            let next = self.bytes.get(self.pos + 1);
+            match byte {
+                b'"' | b'\'' | b'`' => self.string(byte, &mut pipes),
+                b'/' if next == Some(&b'/') => {
+                    self.pos = memchr::memchr(b'\n', &self.bytes[self.pos..])
+                        .map_or(self.bytes.len(), |length| self.pos + length);
+                }
+                b'(' | b'[' | b'{' => {
+                    self.pos += 1;
+                    self.list(&mut pipes);
+                    self.pos += 1;
+                }
+                b'|' if next == Some(&b'|') => self.pos += 2,
+                b'?' if matches!(next, Some(b'?' | b'.')) => self.pos += 2,
+                // Each side of a condition has its own pipes: `a ? b : c | d` is `a ? b : (c | d)`.
+                b'?' => {
+                    self.pos += 1;
+                    self.piped(&mut pipes);
+                    if self.peek() == Some(b':') {
+                        self.pos += 1;
+                        self.piped(&mut pipes);
+                    }
+                    break;
+                }
+                b'|' | b':' | b',' | b';' | b')' | b']' | b'}' => break,
+                _ => self.pos += 1,
+            }
+        }
+        self.pos = self.pos.min(self.bytes.len());
+        Expression { span: Span::new(start, self.pos), pipes }
+    }
+
+    /// A string, with the pipes in the substitutions of a template.
+    fn string(&mut self, quote: u8, pipes: &mut Vec<Pipe>) {
+        self.pos += 1;
+        while let Some(byte) = self.peek() {
+            self.pos += 1;
+            match byte {
+                b'\\' => self.pos += 1,
+                b'$' if quote == b'`' && self.peek() == Some(b'{') => {
+                    self.pos += 1;
+                    self.list(pipes);
+                    self.pos += 1;
+                }
+                _ if byte == quote => return,
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The parts of `span` between separators outside of brackets and strings.
 fn split_top_level(source: &str, span: Span, separator: u8) -> Vec<Span> {
     let bytes = source.as_bytes();
     let (start, end) = (span.start as usize, span.end as usize);
     let mut parts = Vec::new();
     let mut part = start;
     let mut depth = 0_i32;
-    let mut conditions = 0;
     let mut pos = start;
     while pos < end {
         let byte = bytes[pos];
         match byte {
             b'"' | b'\'' | b'`' => {
-                if let Some(length) = memchr::memchr(byte, &bytes[pos + 1..end]) {
-                    pos += length + 1;
+                let mut scanner = Pipes { bytes: &bytes[..end], source, pos, depth: 0 };
+                scanner.string(byte, &mut Vec::new());
+                let last = scanner.pos.min(end) - 1;
+                if last > pos && bytes[last] == byte {
+                    pos = last;
                 }
             }
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => depth -= 1,
-            b'|' if bytes.get(pos + 1) == Some(&b'|') => pos += 1,
-            b'?' if bytes.get(pos + 1) == Some(&b'?') => pos += 1,
-            b'?' if depth == 0 && bytes.get(pos + 1) != Some(&b'.') => conditions += 1,
-            b':' if depth == 0 && conditions > 0 => conditions -= 1,
             _ if byte == separator && depth == 0 => {
                 parts.push(Span::new(part, pos));
                 part = pos + 1;

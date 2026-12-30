@@ -2,6 +2,7 @@
 
 use tsrs_ls::LanguageService;
 use tsrs_lsproto::{self as lsproto, DocumentUri};
+use web_mapper::has_pipes;
 
 use crate::document::Document;
 use crate::rename::{in_inline_template, offsets};
@@ -11,6 +12,9 @@ const INDEX_SIGNATURE: i32 = 4111;
 
 /// A value that does not have the type of the input it is for.
 const NOT_ASSIGNABLE: [i32; 7] = [2322, 2345, 2353, 2559, 2739, 2740, 2741];
+
+/// A call with too few arguments, or that no overload takes.
+const NOT_CALLED: [i32; 3] = [2554, 2555, 2769];
 
 fn code(diagnostic: &lsproto::Diagnostic) -> i32 {
     diagnostic.code.as_ref().and_then(|code| code.integer).unwrap_or_default()
@@ -25,10 +29,9 @@ pub fn filter(
     let extension = uri.0.rsplit_once('.').map(|(_, extension)| extension);
     let is_file = extension == Some("html");
     if !is_file && extension != Some("ts")
-        || !diagnostics
-            .iter()
-            .map(code)
-            .any(|code| code == INDEX_SIGNATURE || NOT_ASSIGNABLE.contains(&code))
+        || !diagnostics.iter().map(code).any(|code| {
+            code == INDEX_SIGNATURE || NOT_ASSIGNABLE.contains(&code) || NOT_CALLED.contains(&code)
+        })
     {
         return;
     }
@@ -44,14 +47,18 @@ pub fn filter(
     diagnostics.retain(|diagnostic| {
         let code = code(diagnostic);
         let is_input = NOT_ASSIGNABLE.contains(&code);
-        if code != INDEX_SIGNATURE && !is_input
+        let is_call = NOT_CALLED.contains(&code);
+        if code != INDEX_SIGNATURE && !is_input && !is_call
             || !is_file && !in_inline_template(&document, diagnostic.range)
         {
             return true;
         }
-        is_input
-            && (!in_binding(&document, diagnostic.range)
-                || *is_strict.get_or_insert_with(|| has_strict_templates(ls)))
+        // What a pipe takes and returns is only checked with `strictTemplates`, too.
+        let (start, end) = offsets(&document, diagnostic.range);
+        let is_optional = is_input && in_binding(&document, diagnostic.range)
+            || (is_input || is_call) && has_pipes(&document.text[start..end]);
+        code != INDEX_SIGNATURE
+            && (!is_optional || *is_strict.get_or_insert_with(|| has_strict_templates(ls)))
     });
 }
 

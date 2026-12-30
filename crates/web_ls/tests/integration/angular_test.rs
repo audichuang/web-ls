@@ -328,6 +328,8 @@ export class Card {
 export class Mark { @Input() appMark = '' }
 @Pipe({ name: 'shout' })
 export class ShoutPipe { transform(value: string, times?: number): string { return value } }
+@Pipe({ name: 'twice' })
+export class TwicePipe { transform(value: string, by: number): string { return value } }
 @Component({ selector: 'app-list', template: '' })
 export class List<T> { @Input() items: T[] = [] }
 ";
@@ -384,6 +386,172 @@ fn inputs_outputs_and_pipes() {
     // Without `strictTemplates` the types of inputs do not matter, those of other expressions do.
     let source = "/*|*/<app-card [title]=\"count\" [size]=\"nope\" />\n";
     assert_eq!(errors(declared(source, CLASS, CARD, CONFIG)), ["2339 nope"]);
+}
+
+#[test]
+fn nested_pipes() {
+    let strict =
+        CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
+    for (template, expected) in [
+        // Right: every place an expression can be in.
+        (
+            "{{ { a: 'a' | shout, b: ['a' | shout: count] } }}{{ count ? ('a' | shout) : '' }}
+             {{ find() ?? [created | date][0] }}{{ map['a' | shout].length }}{{ `a|b ${'a' | shout} |` }}
+             {{ 'a|b'.length }}{{ [user?.name || 'a' | shout, 'it\\'s |' | shout] }}",
+            vec![],
+        ),
+        // Wrong: the value, an argument and what comes out.
+        (
+            "{{ { a: count | shout } }}{{ ['a' | shout: 'b'] }}{{ [{ a: ('a' | shout).nope }] }}",
+            vec!["2339 nope", "2345 'b'", "2345 count"],
+        ),
+        (
+            "{{ find() ? (count | shout) : [created | date | shout] }}{{ `${count | shout}` }}",
+            vec!["2345 count", "2345 count", "2345 created | date"],
+        ),
+        (
+            "{{ map[count | shout] }}{{ [count || 'a' | shout] }}{{ [created | date: [count | shout].join()] }}",
+            vec!["2345 count", "2345 count", "2345 count || 'a'"],
+        ),
+        // A pipe belongs to one side of a condition.
+        (
+            "{{ count ? count : 'a' | shout }}{{ count ? 'a' : count | shout }}{{ 'a' | shout: count ? 1 : 'b' }}",
+            vec!["2345 count", "2345 count ? 1 : 'b'"],
+        ),
+        // What follows a pipe is still read as an expression of a template.
+        (
+            "{{ { a: 'a' | shout, default: count, b: delete.nope } }}{{ ['a' | shout, delete.nope] }}",
+            vec!["2339 nope", "2339 nope"],
+        ),
+        (
+            "<app-card [title]=\"[count | shout][0]\" /><p title=\"{{ [count | shout] }}\"></p>",
+            vec!["2345 count", "2345 count"],
+        ),
+        ("<app-card [title]=\"count ? ('a' | shout) : count\" />", vec!["2345 count ? ('a' | shout) : count"]),
+        (
+            "@let a = { b: count | shout }; {{ a.b.nope }}@if ([count | shout]; as c) { {{ c.nope }} }
+             @for (d of [count | shout]; track d.nope) { {{ d.nope }} }@switch ([count | shout].length) { @case ([count | shout].nope) { } }",
+            vec![
+                "2339 nope", "2339 nope", "2339 nope", "2339 nope", "2339 nope", "2345 count", "2345 count",
+                "2345 count", "2345 count", "2345 count",
+            ],
+        ),
+        (
+            "<p *ngIf=\"{ a: user$ | async } as b\">{{ b.a.name }}{{ b.a?.name }}{{ b.nope }}</p>
+             <p *ngFor=\"let c of [count | shout]; trackBy: [count | shout].nope\">{{ c.nope }}</p>
+             <p *ngFor=\"let c of users | shout, let i = index\">{{ i.nope }}</p>",
+            vec![
+                "18047 b.a",
+                "2339 nope",
+                "2339 nope",
+                "2339 nope",
+                "2339 nope",
+                "2345 count",
+                "2345 count",
+                "2345 users",
+            ],
+        ),
+        // Angular has no pipes in handlers and in `track`.
+        (
+            "<p (click)=\"count = [count | shout].length\"></p>@for (c of users; track [c.id | shout]) { }",
+            vec!["2339 shout", "2339 shout"],
+        ),
+        ("{{ [...users | shout, ...['a' | shout]] }}", vec!["2345 users"]),
+        (
+            "<p *ngIf=\"user?.name === 'O\\'B, C' && nope as a\">{{ a }}</p>
+             @if (user?.name?.split('|')?.[0]; as user) { {{ user.length }} }",
+            vec!["2339 nope"],
+        ),
+        // Not a pipe for Angular, either.
+        ("{{ [created | date ?? 'a'] }}{{ [(created | date) ?? 'a'] }}", vec!["2339 date", "2362 created", "2869 created | date"]),
+        // The name of a condition is not what the condition is about.
+        (
+            "@if (!user && (user$ | async); as user) { <p (click)=\"select(user)\">{{ user.id }}</p> }
+             <p *ngIf=\"!user && (user$ | async) as user\" (click)=\"count = user.id\"></p>
+             @if (!user && (user$ | async)) { @for (user of users; track user) { <p (click)=\"count = user.id\"></p> } }
+             @if (user || (user$ | async)) { } @else if (user$ | async; as user) { <p (click)=\"count = user.id\"></p> }
+             <p *ngIf=\"user$ | async else a\"></p>{{ created | date // a time }}
+             {{ [created | date // a time
+             ] }}
+             <p *ngIf=\"user as user, else a\">{{ user?.id }}</p><ng-template #a></ng-template>
+             <p *ngIf=\"`${user?.name ?? `a, ${count}`}` | shout as b\">{{ b.length }}</p>",
+            vec![],
+        ),
+        // A handler runs only where the conditions around it hold, those with pipes or a `|` in a string, too.
+        (
+            "@if (user && map['a|b']) { <p (click)=\"select(user)\"></p> }
+             @if (user && (user$ | async)) { <p (click)=\"select(user)\"></p> }
+             @if (!user || ('a' | shout)) { } @else { <p (click)=\"select(user)\"></p> }
+             <p *ngIf=\"user && [user$ | async]\" (click)=\"select(user)\"></p>",
+            vec![],
+        ),
+    ] {
+        let source = format!("/*|*/{template}\n");
+        let mut found = errors(declared(&source, CLASS, CARD, &strict));
+        found.sort();
+        assert_eq!(found, expected, "{template}");
+    }
+}
+
+#[test]
+fn pipes_without_strict_templates() {
+    // Pipes return `any` then. The rest is checked as before.
+    let template = "{{ [created | date | shout, 'a' | twice] }}{{ find().id }}{{ map['a|b'].nope }}
+        <p (click)=\"select('a|b')\"></p>";
+    for (is_strict, expected) in [
+        (false, vec!["2345 'a|b'", "2531 find()", "2339 nope"]),
+        (
+            true,
+            vec![
+                "2345 'a|b'",
+                "2345 created | date",
+                "2531 find()",
+                "2339 nope",
+                "2554 'a' | twice",
+            ],
+        ),
+    ] {
+        let option =
+            format!("{{\"angularCompilerOptions\": {{ \"strictTemplates\": {is_strict} }}, ");
+        let config = CONFIG.replacen('{', &option, 1);
+        let mut found = errors(declared(&format!("/*|*/{template}\n"), CLASS, CARD, &config));
+        let mut expected = expected;
+        found.sort();
+        expected.sort_unstable();
+        assert_eq!(found, expected, "{is_strict}");
+    }
+}
+
+#[test]
+fn names_in_nested_pipes() {
+    let template = "{{ [created | date: ('a' | shout: count)] }}\n";
+    let project = declared(&template.replace("da", "d/*|*/a"), CLASS, CARD, CONFIG);
+    let hover: lsproto::Hover = project.typed(Method::TEXT_DOCUMENT_HOVER, "");
+    assert!(format!("{hover:?}").contains("format?: string"), "{hover:?}");
+    project.close();
+    for (name, expected) in [
+        ("created", "user-list.component.ts:9:created"),
+        ("count", "user-list.component.ts:10:count"),
+    ] {
+        let marked = template.replace(name, &format!("/*|*/{name}"));
+        let project = declared(&marked, CLASS, CARD, CONFIG);
+        let response: lsproto::DefinitionResponse =
+            project.typed(Method::TEXT_DOCUMENT_DEFINITION, "");
+        assert_eq!(project.show(response.locations), [expected], "{marked}");
+        let prepared: lsproto::PrepareRenamePlaceholder =
+            project.typed(Method::TEXT_DOCUMENT_PREPARE_RENAME, "");
+        assert_eq!(prepared.placeholder, name, "{marked}");
+        let edit: lsproto::WorkspaceEdit =
+            project.typed(Method::TEXT_DOCUMENT_RENAME, r#","newName":"total""#);
+        assert_eq!(
+            project.apply(edit),
+            [
+                (TEMPLATE.to_string(), template.replace(name, "total")),
+                (COMPONENT.0.to_string(), CLASS.replace(&format!("{name} ="), "total =")),
+            ]
+        );
+        project.close();
+    }
 }
 
 #[test]
