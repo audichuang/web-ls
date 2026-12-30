@@ -102,6 +102,17 @@ fn export() -> Piece {
     }
 }
 
+/// Exports the component and the type of its instances.
+fn export_with_type() -> Piece {
+    Piece::Source {
+        text: "type __VLS_export = InstanceType<__VLS_Component>;\nexport default __VLS_export;"
+            .to_string(),
+        span: Span { start: 0, end: 0 },
+        kind: Kind::ATOM,
+        features: Feature::Definition | Feature::TypeDefinition,
+    }
+}
+
 /// Parses generated text for as long as `action` runs, whose result must not refer to the tree.
 fn with_syntax_tree<T>(
     file_name: &str,

@@ -25,6 +25,8 @@ Classes in static and dynamic attributes (`:class`, `class={}`, `class:list`, `[
 
 Astro components retain the type of `Astro.props` from a local `Props` declaration even before the framework types are installed; without one, the type comes from `getStaticPaths`. The modules and assets that Astro knows (`astro:content`, images, `import.meta.env`) have types before `astro sync` ran, and `Astro` leads to its declaration.
 
+Projects of Vue 2 (2.6 and 2.7) work without a setting: filters, `slot-scope`, class components, `Vue.extend` and options in JavaScript, and JSX in plain scripts ([tests](../crates/web_ls/tests/integration/vue2_test.rs)). Not checked there: the properties and events of components, and global filters.
+
 The properties of a Svelte component in JavaScript are those it takes from `$props()`. In pages and layouts of SvelteKit `data`, `form`, `params` and `children` have the types of the route. Components that a Vue application registers for all, such as `<RouterView>`, lead to their package.
 
 ## Angular templates
