@@ -1098,7 +1098,9 @@ impl Writer<'_> {
             let event = event.split(':').next_back().unwrap_or_default();
             let kind = if element.tag.text(source).contains('-') {
                 let component = lookup("Component", element.tag.text(source));
-                self.member(&component, name, 1);
+                let (before, after) = if text.starts_with('(') { (1, 1) } else { ("on-".len(), 0) };
+                let name = Span::new(name.start as usize + before, name.end as usize - after);
+                self.member(&component, name, 0);
                 format!("__VLS_Output<{component}, {}>", quoted(event))
             } else {
                 format!("__VLS_Event<{}>", quoted(event))

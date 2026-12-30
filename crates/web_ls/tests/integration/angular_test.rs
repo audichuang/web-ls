@@ -392,6 +392,8 @@ fn names_of_other_components() {
     for (marked, expected) in [
         (template.replace("[title", "[ti/*|*/tle"), "card.ts:4:title"),
         (template.replace("(picked", "(pi/*|*/cked"), "card.ts:9:picked"),
+        // The other way to write it. What follows `on-` can be any character, also while it is typed.
+        (template.replace("(picked)", "on-é=\"count\" on-pi/*|*/cked"), "card.ts:9:picked"),
         (template.replace("app-card", "app-/*|*/card"), "card.ts:3:Card"),
     ] {
         let project = declared(&marked, CLASS, CARD, CONFIG);
