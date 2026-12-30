@@ -884,8 +884,21 @@ impl<'a> Writer<'a> {
                     .extend(chain.iter().map(|text| (format!("if ({text}\n) return;\n"), at)));
                 let parts = parameters.map(|span| split_top_level(self.source, span, b';'));
                 let condition = parts.as_ref().and_then(|parts| parts.first().copied());
+                // `@if (value; as name)`
+                let aliases: Vec<Span> = parts
+                    .iter()
+                    .flatten()
+                    .skip(1)
+                    .filter_map(|part| {
+                        let part = part.trimmed(self.source);
+                        let alias = part.text(self.source).strip_prefix("as ")?.trim_start();
+                        Some(Span::new(part.end as usize - alias.len(), part.end as usize))
+                    })
+                    .collect();
+                let is_stored = condition
+                    .is_some_and(|condition| self.is_stored(condition, aliases.iter().copied()));
                 if let Some(condition) = condition.filter(|_| name != "else") {
-                    self.condition(condition, has_pipe(condition.text(self.source)));
+                    self.condition(condition, is_stored);
                     let text = self.repeated(condition);
                     if let Some(text) = &text {
                         self.guards
@@ -897,15 +910,9 @@ impl<'a> Writer<'a> {
                     chain.push("false".to_string());
                 }
                 self.code.push("{\n");
-                // `@if (value; as name)`
-                for part in parts.iter().flatten().skip(1) {
-                    let part = part.trimmed(self.source);
-                    if let (Some(alias), Some(condition)) =
-                        (part.text(self.source).strip_prefix("as "), condition)
-                    {
-                        let start = part.end as usize - alias.trim_start().len();
-                        let is_stored = has_pipe(condition.text(self.source));
-                        self.alias(Span::new(start, part.end as usize), condition, is_stored);
+                if let Some(condition) = condition {
+                    for alias in aliases {
+                        self.alias(alias, condition, is_stored);
                     }
                 }
                 self.view(children);
@@ -918,8 +925,7 @@ impl<'a> Writer<'a> {
             "for" => {
                 let parts = self.statements_of(parameters);
                 let head = parts.first().copied();
-                self.each(head, " of ");
-                self.code.push("{\n");
+                self.each(head);
                 for name in ["$index", "$count"] {
                     self.code.push(&format!("const {name} = 0 as number;\n"));
                     self.declared.push(name);
@@ -928,24 +934,31 @@ impl<'a> Writer<'a> {
                     self.code.push(&format!("const {name} = false as boolean;\n"));
                     self.declared.push(name);
                 }
-                for part in parts.iter().skip(1) {
-                    let part = part.trimmed(self.source);
-                    let text = part.text(self.source);
-                    if text.starts_with("track") {
-                        let key = Span::new(part.start as usize + 5, part.end as usize);
-                        self.code.push("(");
-                        self.content_with(key, false);
-                        self.code.push(");\n");
-                    } else if text.starts_with("let ") {
-                        // `let i = $index, isLast = $last`
-                        let list = Span::new(part.start as usize + 4, part.end as usize);
-                        for declaration in split_top_level(self.source, list, b',') {
-                            self.declaration(declaration);
-                        }
-                    }
+                let parts = || parts.iter().skip(1).map(|part| part.trimmed(self.source));
+                // `track` can use a name for `$index`, also one that is after it.
+                let is_index = |span: &Span| span.text(self.source).trim_end().ends_with("$index");
+                let (indexes, others): (Vec<Span>, Vec<Span>) = parts()
+                    .filter(|part| part.text(self.source).starts_with("let "))
+                    .map(|part| Span { start: part.start + 4, end: part.end })
+                    .flat_map(|list| split_top_level(self.source, list, b','))
+                    .partition(is_index);
+                let keys: Vec<Span> = parts()
+                    .filter(|part| part.text(self.source).starts_with("track"))
+                    .map(|part| Span { start: part.start + 5, end: part.end })
+                    .collect();
+                for declaration in indexes {
+                    self.declaration(declaration);
+                }
+                for key in keys {
+                    self.code.push("(");
+                    self.content_with(key, false);
+                    self.code.push(");\n");
+                }
+                for declaration in others {
+                    self.declaration(declaration);
                 }
                 self.view(children);
-                self.code.push("}\n");
+                self.code.push("}\n}\n");
             }
             "switch" => {
                 self.code.push("switch ");
@@ -1037,26 +1050,29 @@ impl<'a> Writer<'a> {
         self.constant(name, loop_variable(value));
     }
 
-    /// The head of a loop over `item of list`.
-    fn each(&mut self, head: Option<Span>, separator: &str) {
+    /// Opens the two blocks of a loop over `item of list`.
+    fn each(&mut self, head: Option<Span>) {
+        self.code.push("{\n");
         let parts = head.and_then(|head| {
-            let found = head.text(self.source).find(separator)?;
+            let found = head.text(self.source).find(" of ")?;
             let start = head.start as usize;
             let item = Span::new(start, start + found).trimmed(self.source);
             is_identifier(item.text(self.source))
-                .then(|| (item, Span::new(start + found + separator.len(), head.end as usize)))
+                .then(|| (item, Span::new(start + found + 4, head.end as usize)))
         });
         if let Some((item, list)) = parts {
+            // The list is not about the item, which can have a name in it.
+            self.code.push("const __VLS_list = __VLS_each");
+            self.statement(list);
             self.code.push("for (const ");
             self.code.copy(self.source, item, Feature::All);
             self.declared.push(item.text(self.source));
-            self.code.push(" of __VLS_each");
-            self.expression(list);
-            self.code.push(") ");
+            self.code.push(" of __VLS_list) ");
             self.derive(item, list);
         } else if let Some(head) = head {
             self.statement(head);
         }
+        self.code.push("{\n");
     }
 
     /// Opens the blocks of `*ngIf="..."`, `*ngFor="..."` and the like, and returns how many.
