@@ -1,7 +1,7 @@
 //! Paths of files in stylesheets and markup.
 
 use tsrs_core::tspath;
-use tsrs_lsproto::CompletionItemKind;
+use tsrs_lsproto::{self as lsproto, CompletionItemKind, DocumentUri};
 use web_syntax::Span;
 
 use crate::Workspace;
@@ -146,4 +146,141 @@ pub fn style_path_at(source: &str, statement_start: usize, offset: usize) -> Opt
     let end =
         source[offset..].find(['"', '\'', ')', '\n', ';']).map_or(source.len(), |n| offset + n);
     is_path.then(|| Span::new(start, end))
+}
+
+/// Where a path is after the renames; None if it stays.
+fn moved(renames: &[(String, String)], path: &str) -> Option<String> {
+    renames.iter().find_map(|(old, new)| {
+        let rest = path.strip_prefix(old.as_str())?;
+        (rest.is_empty() || rest.starts_with('/')).then(|| format!("{new}{rest}"))
+    })
+}
+
+impl Workspace {
+    /// Adds the edits that keep the paths in stylesheets and markup leading to the same files after the renames.
+    pub(crate) fn update_paths(
+        &self,
+        renames: &[(DocumentUri, DocumentUri)],
+        changes: &mut Vec<lsproto::TextDocumentEditOrCreateFileOrRenameFileOrDeleteFile>,
+    ) {
+        let renames: Vec<(String, String)> = renames
+            .iter()
+            .filter(|(old, new)| old.check().is_ok() && new.check().is_ok())
+            .map(|(old, new)| (old.file_name(), new.file_name()))
+            .collect();
+        for path in self.index.documents() {
+            let new_path = moved(&renames, &path);
+            let Some(text) = self.index.text(&path) else {
+                continue;
+            };
+            // The names a path to a renamed file has a part of.
+            let mentions = renames.iter().any(|(old, _)| {
+                let name = old.rsplit('/').next().unwrap_or_default();
+                let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+                text.contains(stem.strip_prefix('_').unwrap_or(stem))
+            });
+            if new_path.is_none() && !mentions {
+                continue;
+            }
+            let Some(document) = self.document_with_text(&path, text) else {
+                continue;
+            };
+            let edits: Vec<_> = self
+                .paths(&document)
+                .into_iter()
+                .filter_map(|(span, file)| {
+                    let new_file = moved(&renames, &file);
+                    if new_file.is_none() && new_path.is_none() {
+                        return None;
+                    }
+                    let written = span.text(&document.text);
+                    let new_file = new_file.as_deref().unwrap_or(&file);
+                    let from = new_path.as_deref().unwrap_or(&path);
+                    let new_text = self.rewritten(&document, written, &file, new_file, from)?;
+                    (new_text != written).then(|| {
+                        let edit = lsproto::TextEdit { range: document.range(span), new_text };
+                        lsproto::TextEditOrAnnotatedTextEditOrSnippetTextEdit {
+                            text_edit: Some(edit),
+                            ..Default::default()
+                        }
+                    })
+                })
+                .collect();
+            if edits.is_empty() {
+                continue;
+            }
+            // The client can apply only one change of a document.
+            let own = changes
+                .iter_mut()
+                .filter_map(|change| change.text_document_edit.as_mut())
+                .find(|change| change.text_document.uri == document.uri());
+            match own {
+                Some(own) => own.edits.extend(edits),
+                None => {
+                    changes.push(lsproto::TextDocumentEditOrCreateFileOrRenameFileOrDeleteFile {
+                        text_document_edit: Some(lsproto::TextDocumentEdit {
+                            text_document: lsproto::OptionalVersionedTextDocumentIdentifier {
+                                uri: document.uri(),
+                                ..Default::default()
+                            },
+                            edits,
+                        }),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+    }
+
+    /// The path to `new_file` in the way the one to `file` is written.
+    fn rewritten(
+        &self,
+        document: &Document,
+        written: &str,
+        file: &str,
+        new_file: &str,
+        from: &str,
+    ) -> Option<String> {
+        let suffix = written.find(['?', '#']).map_or("", |at| &written[at..]);
+        let path = &written[..written.len() - suffix.len()];
+        let is_rooted = path.starts_with(['/', '@', '~']);
+        let mut result = if is_rooted {
+            // The directory it starts in stays, unless the file has left it.
+            let (base, skipped) = self.bases(document, path).into_iter().find(|(base, _)| {
+                file.strip_prefix(base.as_str()).is_some_and(|rest| rest.starts_with('/'))
+            })?;
+            let rest = new_file.strip_prefix(base.as_str())?.strip_prefix('/')?;
+            format!("{}{rest}", &path[..skipped])
+        } else {
+            let directory = tspath::get_directory_path(from);
+            let relative = crate::imports::relative_path(&directory, new_file);
+            match relative.strip_prefix("./") {
+                Some(rest) if !path.starts_with('.') => rest.to_string(),
+                _ => relative,
+            }
+        };
+        // Sass lets out the extension, a leading underscore and `index`.
+        let extension = file.rsplit_once('.').map_or("", |(_, extension)| extension);
+        if !path.ends_with(&format!(".{extension}")) {
+            let new_extension = new_file.rsplit_once('.')?.1;
+            result.truncate(result.len() - new_extension.len() - 1);
+            let is_index = |path: &str| {
+                let name = path.rsplit('/').next().unwrap_or_default();
+                matches!(name, "index" | "_index")
+            };
+            let stem = file.rsplit_once('.')?.0;
+            if is_index(stem) && !is_index(path) && is_index(&result) {
+                result.truncate(result.rfind('/')?);
+            }
+        }
+        let name = result.rfind('/').map_or(0, |slash| slash + 1);
+        let old_name = path.rsplit('/').next().unwrap_or_default();
+        if file.rsplit('/').next()?.starts_with('_')
+            && !old_name.starts_with('_')
+            && result[name..].starts_with('_')
+        {
+            result.remove(name);
+        }
+        Some(result + suffix)
+    }
 }

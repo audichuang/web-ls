@@ -48,6 +48,8 @@ pub struct Tree {
     /// In source order.
     pub elements: Vec<Element>,
     pub comments: Vec<Span>,
+    /// The names in closing tags that close nothing.
+    pub stray: Vec<Span>,
     /// Scripts, styles, expressions and comments, where `<` starts no element.
     opaque: Vec<Span>,
 }
@@ -88,6 +90,9 @@ pub fn parse(source: &str, language: Language) -> Tree {
     let bytes = source.as_bytes();
     let mut tree = Tree::default();
     let mut open: Vec<u32> = Vec::new();
+    // Names of components have a case.
+    let is_same =
+        |a: &str, b: &str| a == b || language == Language::Html && a.eq_ignore_ascii_case(b);
     let mut pos = 0;
     if language == Language::Astro && source.starts_with("---") {
         let end = find(source, 3, "\n---").map_or(source.len(), |end| end + 4);
@@ -132,11 +137,14 @@ pub fn parse(source: &str, language: Language) -> Tree {
         if is_closing {
             pos = name_start + length;
             let name = tag.text(source);
-            if let Some(depth) =
-                open.iter().rposition(|&i| tree.elements[i as usize].tag.text(source) == name)
+            if let Some(depth) = open
+                .iter()
+                .rposition(|&i| is_same(tree.elements[i as usize].tag.text(source), name))
             {
                 tree.elements[open[depth] as usize].close = Some(tag);
                 open.truncate(depth);
+            } else {
+                tree.stray.push(tag);
             }
             continue;
         }

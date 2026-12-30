@@ -21,7 +21,7 @@ fn html_completion() {
         ("<button type='/*|*/'>", Some("submit"), "checkbox"),
         ("<!-- <a /*|*/ -->", None, "href"),
         ("<p>te/*|*/xt</p>", None, "section"),
-        ("<script>a </*|*/ b</script>", None, "section"),
+        ("<script>a </*|*/ b</script>", Some("parseInt"), "section"),
     ] {
         let project = Project::new(&[("a.html", source)]);
         let response: lsproto::CompletionResponse =

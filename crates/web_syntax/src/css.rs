@@ -1,5 +1,9 @@
 //! CSS, SCSS and Less: a flat tree of rules and declarations, and the names in them.
 
+mod check;
+
+pub use check::{Checked, Word, WordKind, check};
+
 use crate::{Fact, NameKind, Role, Span};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -399,14 +403,7 @@ pub fn unfinished_important(
 }
 
 pub fn parse(source: &str, dialect: Dialect) -> Stylesheet {
-    let lexer = lex(source, dialect);
-    let mut parser = Parser {
-        source,
-        dialect,
-        tokens: lexer.tokens,
-        sheet: Stylesheet { errors: lexer.errors, ..Stylesheet::default() },
-        open: Vec::new(),
-    };
+    let mut parser = Parser::new(source, dialect);
     parser.run();
     parser.sheet
 }
@@ -426,9 +423,23 @@ struct Parser<'a> {
     tokens: Vec<Token>,
     sheet: Stylesheet,
     open: Vec<OpenBlock>,
+    /// Only for `check`.
+    words: Option<Vec<Word>>,
 }
 
 impl Parser<'_> {
+    fn new(source: &str, dialect: Dialect) -> Parser<'_> {
+        let lexer = lex(source, dialect);
+        Parser {
+            source,
+            dialect,
+            tokens: lexer.tokens,
+            sheet: Stylesheet { errors: lexer.errors, ..Stylesheet::default() },
+            open: Vec::new(),
+            words: None,
+        }
+    }
+
     fn run(&mut self) {
         let mut i = 0;
         while i < self.tokens.len() {
@@ -444,6 +455,9 @@ impl Parser<'_> {
             }
             let end = self.statement_end(i);
             let opens = self.tokens.get(end).is_some_and(|t| t.is(b'{'));
+            if self.words.is_some() {
+                self.check_statement(i, end, opens);
+            }
             self.statement(i, end, opens);
             // `;` and `{` belong to the statement, `}` to the enclosing block.
             let ends_block = self.tokens.get(end).is_none_or(|t| t.is(b'}'));

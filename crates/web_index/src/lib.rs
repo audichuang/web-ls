@@ -554,6 +554,48 @@ impl Index {
         paths
     }
 
+    /// The indexed stylesheets and markup.
+    pub fn documents(&self) -> Vec<Arc<str>> {
+        self.refresh();
+        let state = self.state.read().unwrap();
+        let mut paths: Vec<Arc<str>> = state
+            .files
+            .values()
+            .filter(|file| file.kind != FileKind::Script)
+            .map(|file| Arc::clone(&file.path))
+            .collect();
+        drop(state);
+        paths.sort_unstable();
+        paths
+    }
+
+    /// The definitions in stylesheets whose name contains `part`, which is in lower case, the best matches first.
+    pub fn definitions_like(&self, part: &str, limit: usize) -> Vec<(Arc<str>, Fact)> {
+        self.refresh();
+        let state = self.state.read().unwrap();
+        let mut found: Vec<(Arc<str>, Fact)> = state
+            .files
+            .values()
+            .filter(|file| file.kind != FileKind::Script)
+            .flat_map(|file| file.facts.iter().map(move |fact| (file, fact)))
+            .filter(|(_, fact)| {
+                fact.role == Role::Definition && fact.name.to_lowercase().contains(part)
+            })
+            .map(|(file, fact)| (Arc::clone(&file.path), fact.clone()))
+            .collect();
+        drop(state);
+        found.sort_by(|(a_path, a), (b_path, b)| {
+            (a.name.len(), &a.name, a_path, a.span.start).cmp(&(
+                b.name.len(),
+                &b.name,
+                b_path,
+                b.span.start,
+            ))
+        });
+        found.truncate(limit);
+        found
+    }
+
     /// The indexed files with an extension, such as `.vue`.
     pub fn files_with_extension(&self, extension: &str) -> Vec<Arc<str>> {
         self.refresh();

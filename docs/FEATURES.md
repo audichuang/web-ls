@@ -7,6 +7,10 @@ languages. Keep this page current when a change adds a feature or closes or find
 
 Status: partial. CSS property and value completion also works in static HTML `style` attributes.
 
+Stylesheets, the `<style>` elements of HTML and component files, and `style` attributes are checked for missing punctuation, names and conditions, and for unknown properties, units, colors, keywords, pseudo-classes and at-rules, with fixes for misspelled names and missing semicolons. HTML is checked for elements that are not closed and closing tags without an element. Text with template syntax such as `{{ }}` is not checked. Not checked: values of more than one word.
+
+Paths in `url()`, `@import`, `@use`, `href` and `src` lead to their files, and follow them when a stylesheet, an image, a component or a directory is renamed ([tests](../crates/web_ls/tests/integration/paths_test.rs)). Classes, ids, mixins and variables of stylesheets are symbols of the workspace, and names in `querySelector()`, `classList` and `getElementById()` lead to their rules and elements.
+
 `crates/web_cli` runs the language server with an extension (`tsrs_lsp::extension`); `tsrs --lsp` is unchanged. CSS, SCSS, Less and HTML class/id names: diagnostics, completion, hover, definition, references, rename, highlights, outline and folding, connected with JSX `className` values and CSS Modules imports. Tailwind CSS classes: completion and the CSS on hover, in markup, `className` and `@apply`, with the variables of the project's `@theme`; the names in a JavaScript configuration file are not read. Stylesheets also complete properties, values, functions, units, selectors (elements, classes and ids of the workspace), `@media`, `@container` and `@supports` conditions, `sass:` modules and paths in `url()`, `@import` and `@use`. HTML: completion of elements, attributes, their values, ids, file paths, character references and a document skeleton. Hover and completion explain CSS and HTML names with the data of `@vscode/web-custom-data` ([script](../tools/web-data.mjs)). Folding, selection ranges, links to files, tag pairs (highlighted and edited together) and inserted closing tags and quotes work in HTML and component files ([tests](../crates/web_ls/tests/integration/typing_test.rs)). Colors in stylesheets and `<style>` blocks (hexadecimal, named, `rgb()`, `hsl()`) are shown and can be picked. TypeScript and JavaScript: extract to constant, function or method, inline variable, move to a new file with its imports (from a component, only what does not depend on its instance), remove a parameter with its arguments, delete unused declarations, conversions between equivalent forms, about 25 quick fixes, and the type-aware lint rules as diagnostics with their fixes (configured by `.oxlintrc.json`). Covered by [web_ls integration tests](../crates/web_ls/tests/integration); there is no upstream reference for these features. On a TypeScript project without stylesheets it uses 0.6% more instructions and 0.5% more memory than `tsrs --lsp` (a session of 25 files, medians of 20 runs). Whole-document formatting of standalone HTML, CSS, SCSS and Less respects the client's indentation settings and the file's line endings. The indented Sass syntax is not supported.
 
 ## Vue, Svelte and Astro components
@@ -24,6 +28,24 @@ Astro components retain the type of `Astro.props` from a local `Props` declarati
 Status: partial.
 
 `web-ls` translates templates ([mapper](../crates/web_mapper/src/angular.rs)): those in `@Component({ template })`, which are checked along with their file, and `name.html` files that the component in `name.ts` names in `templateUrl`. Expressions are checked against the class, with the pipes of `@angular/common`, `*ngIf`, `*ngFor`, the `@if`, `@for`, `@switch`, `@defer` and `@let` blocks, template variables and DOM events; inputs and outputs of the project's components and directives (inputs with `strictTemplates`, like Angular) and the project's pipes are checked, too; completion, definition, references and rename work between template and class, definition and rename also for inputs and outputs. Completion offers the components and directives in the scope of the component, also through modules and from packages, with their inputs and outputs, the common directives of Angular and the control flow blocks; standalone components and directives that are not imported yet are added to the component's file and its `imports` ([tests](../crates/web_ls/tests/integration/library_test.rs)). Checked by [tests](../crates/web_ls/tests/integration/angular_test.rs) and on an open source application (Angular 21), whose templates have no false errors and where `ngc` reports the same five mistakes put in on purpose. Not supported: strings with escapes or substitutions, classes that are not exported, a template file with another name than its class file, checking the inputs and outputs of components from libraries, of generic classes and of base classes, and importing what a module declares.
+
+## Scripts in HTML
+
+Status: partial.
+
+The inline scripts of HTML files have the features of JavaScript files: hover, completion, definition, references, rename and problems ([scripts](../crates/web_ls/src/scripts.rs)). All scripts of a page are one file. Not supported: imports added by completion or a fix, scripts in the templates of Angular, and names from `<script src>`.
+
+## TypeScript and JavaScript
+
+Status: yes, in addition to what tsrs has.
+
+Type hierarchy of classes and interfaces ([test](../crates/web_ls/tests/integration/hierarchy_test.rs)); `source.addMissingImports`; extract to type alias or interface, add the inferred return type, generate accessors, convert to optional chaining, and conversions between named, namespace and default imports and exports ([tests](../crates/web_ls/tests/integration/refactor_test.rs)). Not supported: `workspace/diagnostic`.
+
+## Configuration files
+
+Status: partial.
+
+`package.json` and `tsconfig.json` (also `jsconfig.json` and `tsconfig.*.json`) complete and explain fields and options, and lead from dependencies, `extends`, `references` and paths to files ([tests](../crates/web_ls/tests/integration/config_test.rs)). Versions are those installed: nothing is read from the network. The VS Code extension leaves these files to VS Code, which has their schemas.
 
 ## TypeScript's libraries
 

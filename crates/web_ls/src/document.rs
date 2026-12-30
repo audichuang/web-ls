@@ -31,6 +31,17 @@ impl Workspace {
         self.document_with_text(path, text)
     }
 
+    /// A document of no kind this crate indexes.
+    pub(crate) fn other_document(&self, path: &str, text: Arc<str>) -> Document {
+        Document {
+            path: path.into(),
+            kind: FileKind::Script,
+            lines: LineIndex::new(&text),
+            text,
+            encoding: self.encoding,
+        }
+    }
+
     pub(crate) fn document_with_text(&self, path: &str, text: Arc<str>) -> Option<Document> {
         Some(Document {
             path: path.into(),

@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
+use rustc_hash::FxHashMap;
 use tsrs_core::collections::OrderedMap;
 use tsrs_ls::lsconv::file_name_to_document_uri;
 use tsrs_lsproto::{self as lsproto, Error, ErrorCode};
@@ -19,11 +20,14 @@ use crate::{is_angular_template, items, structure, vocabulary};
 /// Definitions shown when hovering a name that has many.
 const MAX_HOVER_DEFINITIONS: usize = 3;
 
+/// The most names of stylesheets in a search of the workspace.
+const MAX_SYMBOLS: usize = 256;
+
 fn failed(message: impl Into<String>) -> Error {
     Error::wrap_code(ErrorCode::REQUEST_FAILED, Error::new(message))
 }
 
-fn markdown_hover(value: String, range: lsproto::Range) -> lsproto::Hover {
+pub fn markdown_hover(value: String, range: lsproto::Range) -> lsproto::Hover {
     lsproto::Hover {
         contents: lsproto::MarkupContentOrStringOrMarkedStringWithLanguageOrMarkedStrings {
             markup_content: Some(lsproto::MarkupContent {
@@ -38,30 +42,6 @@ fn markdown_hover(value: String, range: lsproto::Range) -> lsproto::Hover {
 }
 
 impl Workspace {
-    #[expect(clippy::unused_self, reason = "Every feature is a method of the workspace.")]
-    pub(crate) fn diagnostics(
-        &self,
-        document: &Document,
-    ) -> lsproto::RelatedFullDocumentDiagnosticReport {
-        let items = document
-            .styles()
-            .iter()
-            .flat_map(|style| {
-                style.sheet.errors.iter().map(|error| lsproto::Diagnostic {
-                    range: document.range(error.span.shifted(style.start)),
-                    severity: Some(lsproto::DiagnosticSeverity::ERROR),
-                    source: Some(language_id(style.dialect).to_string()),
-                    message: lsproto::StringOrMarkupContent {
-                        string: Some(error.message.to_string()),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                })
-            })
-            .collect();
-        lsproto::RelatedFullDocumentDiagnosticReport { items, ..Default::default() }
-    }
-
     /// The places a name at `position` is written, in files with a name of that scope.
     fn occurrences_at(
         &self,
@@ -101,15 +81,8 @@ impl Workspace {
         position: lsproto::Position,
     ) -> lsproto::DefinitionResponse {
         let offset = document.offset(position);
-        let imported = document.style_at(offset).and_then(|style| {
-            let import = style
-                .sheet
-                .imports
-                .iter()
-                .find(|import| import.span.shifted(style.start).touches(offset))?;
-            self.index.resolve(&document.path, &import.specifier)
-        });
-        let locations = if let Some(path) = imported {
+        let named = self.paths(document).into_iter().find(|(span, _)| span.touches(offset));
+        let locations = if let Some((_, path)) = named {
             vec![lsproto::Location {
                 uri: file_name_to_document_uri(&path),
                 range: lsproto::Range::default(),
@@ -120,6 +93,103 @@ impl Workspace {
             })
         };
         lsproto::DefinitionResponse { locations: Some(locations), ..Default::default() }
+    }
+
+    /// The rules and elements for a name in `querySelector(".card")` and the like.
+    pub(crate) fn selector_definition(
+        &self,
+        document: &Document,
+        position: lsproto::Position,
+    ) -> Option<lsproto::DefinitionResponse> {
+        let text = &*document.text;
+        let offset = document.offset(position) as usize;
+        let is_word = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_');
+        let start = text[..offset].trim_end_matches(is_word).len();
+        let end = offset + text[offset..].find(|c| !is_word(c)).unwrap_or(text.len() - offset);
+        let line = &text[text[..start].rfind('\n').map_or(0, |at| at + 1)..start];
+        let quote = line.rfind(['"', '\'', '`'])?;
+        // The function whose argument the string is: `classList.add("a", "b")`.
+        let call = line[..quote].rfind('(')?;
+        let function = line[..call].trim_end();
+        let takes = |names: &[&str]| names.iter().any(|name| function.ends_with(name));
+        let selector = ["querySelector", "querySelectorAll", "closest", "matches"];
+        let classes = [
+            "getElementsByClassName",
+            "classList.add",
+            "classList.remove",
+            "classList.toggle",
+            "classList.contains",
+            "classList.replace",
+        ];
+        let kind = if takes(&selector) {
+            match line[quote + 1..].chars().next_back()? {
+                '.' => NameKind::Class,
+                '#' => NameKind::Id,
+                _ => return None,
+            }
+        } else if takes(&classes) {
+            NameKind::Class
+        } else if takes(&["getElementById"]) {
+            NameKind::Id
+        } else {
+            return None;
+        };
+        let name = web_index::Name {
+            kind,
+            text: text[start..end].into(),
+            scope: web_index::Scope::Workspace,
+        };
+        let found = self.index.occurrences(&name);
+        let mut locations = self.locations(&found, |fact| fact.role == Role::Definition);
+        if kind == NameKind::Id {
+            // The element with the `id`.
+            locations.extend(self.locations(&found, |fact| fact.role == Role::Use));
+        }
+        (!locations.is_empty()).then(|| lsproto::DefinitionResponse {
+            locations: Some(locations),
+            ..Default::default()
+        })
+    }
+
+    /// The names of stylesheets that contain the query: `card`, `.card`, `#main`, `--gap`.
+    pub(crate) fn style_symbols(&self, query: &str) -> Vec<lsproto::SymbolInformation> {
+        let sigil = query.chars().next().filter(|c| matches!(c, '.' | '#' | '%'));
+        let part = query.trim_start_matches(['.', '#', '%']).to_lowercase();
+        if part.is_empty() {
+            return Vec::new();
+        }
+        let mut documents: FxHashMap<Arc<str>, Option<Document>> = FxHashMap::default();
+        let mut symbols = Vec::new();
+        for (path, fact) in self.index.definitions_like(&part, MAX_SYMBOLS) {
+            let (own, kind) = match fact.kind {
+                NameKind::Class => (Some('.'), lsproto::SymbolKind::CLASS),
+                NameKind::Id => (Some('#'), lsproto::SymbolKind::CLASS),
+                NameKind::Placeholder => (Some('%'), lsproto::SymbolKind::CLASS),
+                NameKind::Mixin | NameKind::Function => (None, lsproto::SymbolKind::FUNCTION),
+                NameKind::Keyframes => (None, lsproto::SymbolKind::EVENT),
+                NameKind::Variable | NameKind::CustomProperty => {
+                    (None, lsproto::SymbolKind::VARIABLE)
+                }
+            };
+            if sigil.is_some() && sigil != own {
+                continue;
+            }
+            let document =
+                documents.entry(Arc::clone(&path)).or_insert_with(|| self.document(&path));
+            if let Some(document) = document
+                && document.text.len() >= fact.span.end as usize
+            {
+                let name = own.map_or_else(String::new, String::from) + &fact.name;
+                symbols.push(lsproto::SymbolInformation {
+                    name,
+                    kind,
+                    location: document.location(fact.span),
+                    container_name: path.rsplit('/').next().map(String::from),
+                    ..Default::default()
+                });
+            }
+        }
+        symbols
     }
 
     pub(crate) fn references(

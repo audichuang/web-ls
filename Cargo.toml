@@ -36,6 +36,7 @@ tsrs_parser = { path = "vendor/tsrs/crates/tsrs_parser" }
 tsrs_project = { path = "vendor/tsrs/crates/tsrs_project" }
 tsrs_scanner = { path = "vendor/tsrs/crates/tsrs_scanner" }
 tsrs_spanmap = { path = "vendor/tsrs/crates/tsrs_spanmap" }
+tsrs_tsoptions = { path = "vendor/tsrs/crates/tsrs_tsoptions" }
 tsrs_vfs = { path = "vendor/tsrs/crates/tsrs_vfs" }
 malva = "0.16.2"
 markup_fmt = "0.28.0"

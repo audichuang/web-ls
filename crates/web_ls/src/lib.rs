@@ -5,13 +5,16 @@
 //! that come from stylesheets.
 
 mod angular;
+mod check;
 mod color;
 mod completion;
 mod component;
+mod config;
 mod data;
 mod document;
 mod features;
 mod formatting;
+mod hierarchy;
 mod imports;
 mod items;
 mod lint;
@@ -20,18 +23,22 @@ mod paths;
 mod project;
 mod rename;
 mod routes;
+mod scripts;
 mod structure;
 mod style_completion;
 mod tailwind;
 mod template;
 mod vocabulary;
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
+use rustc_hash::FxHashSet;
 use tsrs_core::context::Context;
 use tsrs_ls::LanguageService;
 use tsrs_lsp::extension::{Dispatch, Extension};
-use tsrs_lsproto::{self as lsproto, DocumentUri, Error, Json, Method, RequestMessage, Value};
+use tsrs_lsproto::{
+    self as lsproto, CodeActionKind, DocumentUri, Error, Json, Method, RequestMessage, Value,
+};
 use tsrs_project::BuiltinContentMappers;
 use tsrs_vfs::FS;
 use web_index::{FileKind, Index, is_plain_script, is_relevant};
@@ -47,6 +54,8 @@ pub struct WebExtension {
     index: OnceLock<Arc<Index>>,
     libraries: Arc<Libraries>,
     snippets: OnceLock<bool>,
+    /// The open HTML files whose scripts the TypeScript server has.
+    scripts: Mutex<FxHashSet<String>>,
 }
 
 /// What the features work with.
@@ -79,6 +88,59 @@ impl WebExtension {
             encoding: self.encoding.get().copied().unwrap_or(PositionEncoding::Utf16),
             snippets: self.snippets.get().copied().unwrap_or_default(),
         })
+    }
+
+    /// What the TypeScript server does with a message about an HTML file: it knows the scripts in it.
+    fn script_message(
+        &self,
+        workspace: &Workspace,
+        uri: &DocumentUri,
+        path: &str,
+        req: &RequestMessage,
+    ) -> Option<Dispatch> {
+        if FileKind::from_path(path) != Some(FileKind::Markup) {
+            return None;
+        }
+        let mut open = self.scripts.lock().unwrap();
+        if req.method == Method::TEXT_DOCUMENT_DID_CLOSE {
+            let message = open.remove(path).then(|| scripts::close(uri))?;
+            return Some(Dispatch::Redirect(Box::new(message), None));
+        }
+        let document = workspace.document(path)?;
+        let is_open = open.contains(path);
+        if matches!(req.method, Method::TEXT_DOCUMENT_DID_OPEN | Method::TEXT_DOCUMENT_DID_CHANGE) {
+            if !is_open && scripts::contents(&document.text).is_empty() {
+                return None;
+            }
+            let version = match req.params.as_ref()? {
+                Value::Object(params) => match params.get("textDocument")? {
+                    Value::Object(document) => i32::from_json(document.get("version")?).ok()?,
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            open.insert(path.to_string());
+            let message = scripts::synchronize(&document, workspace.encoding, version, is_open);
+            return Some(Dispatch::Redirect(Box::new(message), None));
+        }
+        if !is_open || !scripts::is_answered(&document, req) {
+            return None;
+        }
+        let (message, method) = (scripts::request(uri, req), req.method);
+        let restore = move |result| scripts::restore(&document, method, result);
+        Some(Dispatch::Redirect(Box::new(message), Some(Box::new(restore))))
+    }
+
+    fn json_document(
+        &self,
+        ls: &LanguageService,
+        uri: &DocumentUri,
+    ) -> Option<(Workspace, Document)> {
+        let path = path_of(uri).filter(|path| config::is_config(path))?;
+        let workspace = self.workspace()?;
+        let text = ls.get_program_and_file(uri).1.original_text();
+        let document = workspace.other_document(&path, text.into());
+        Some((workspace, document))
     }
 
     /// The document of a request whose position is in a link to a page.
@@ -202,7 +264,17 @@ impl Workspace {
                 let params = req.unmarshal_params::<lsproto::DocumentFormattingParams>()?;
                 formatting::format(&document, params.options).to_json()
             }
-            Method::TEXT_DOCUMENT_DIAGNOSTIC => self.diagnostics(&document).to_json(),
+            Method::TEXT_DOCUMENT_DIAGNOSTIC => {
+                let items = check::diagnostics(&document);
+                lsproto::RelatedFullDocumentDiagnosticReport { items, ..Default::default() }
+                    .to_json()
+            }
+            Method::TEXT_DOCUMENT_CODE_ACTION => {
+                let params = req.unmarshal_params::<lsproto::CodeActionParams>()?;
+                let actions = check::fixes(&document, params.range, params.context.only.as_deref());
+                lsproto::CodeActionResponse { command_or_code_action_array: Some(actions) }
+                    .to_json()
+            }
             Method::TEXT_DOCUMENT_HOVER => {
                 let params = req.unmarshal_params::<lsproto::HoverParams>()?;
                 lsproto::HoverOrNull { hover: self.hover(&document, params.position) }.to_json()
@@ -281,6 +353,12 @@ fn structural(document: &Document, req: &RequestMessage) -> Result<Option<Value>
     })
 }
 
+const ADD_MISSING_IMPORTS: CodeActionKind = CodeActionKind("source.addMissingImports.ts");
+
+/// The files besides scripts that stylesheets, markup and scripts name.
+const RENAMED_EXTENSIONS: &str = "vue,svelte,astro,css,pcss,postcss,scss,less,html,htm,png,jpg,jpeg,gif,svg,webp,avif,\
+                                  ico,bmp,mp4,webm,ogg,mp3,wav,m4a,vtt,woff,woff2,ttf,otf";
+
 impl Extension for WebExtension {
     fn initialize(&self, capabilities: &mut lsproto::ServerCapabilities) {
         let encoding = match capabilities.position_encoding {
@@ -293,12 +371,14 @@ impl Extension for WebExtension {
             .as_mut()
             .and_then(|provider| provider.code_action_options.as_mut())
         {
-            options.code_action_kinds.get_or_insert_default().extend(web_refactor::KINDS);
+            let kinds = options.code_action_kinds.get_or_insert_default();
+            kinds.extend(web_refactor::KINDS);
+            kinds.push(ADD_MISSING_IMPORTS);
         }
         if let Some(provider) = &mut capabilities.completion_provider {
             provider.trigger_characters.get_or_insert_default().extend(TRIGGERS.map(String::from));
         }
-        // Renaming a component updates its imports, like renaming a script.
+        // Renaming a component, a stylesheet, an image or a directory updates the paths to it, like renaming a script.
         if let Some(registration) = capabilities
             .workspace
             .as_mut()
@@ -306,14 +386,28 @@ impl Extension for WebExtension {
             .and_then(|operations| operations.will_rename.as_mut())
             && let Some(filter) = registration.filters.first().cloned()
         {
-            let glob = "**/*.{vue,svelte,astro}".to_string();
-            let pattern = lsproto::FileOperationPattern { glob, ..filter.pattern };
-            registration.filters.push(lsproto::FileOperationFilter { pattern, ..filter });
+            let files = lsproto::FileOperationPattern {
+                glob: format!("**/*.{{{RENAMED_EXTENSIONS}}}"),
+                ..filter.pattern
+            };
+            let directories = lsproto::FileOperationPattern {
+                glob: "**/*".to_string(),
+                matches: Some(lsproto::FileOperationPatternKind::FOLDER),
+                ..Default::default()
+            };
+            registration.filters.extend([files, directories].map(|pattern| {
+                lsproto::FileOperationFilter { pattern, scheme: filter.scheme.clone() }
+            }));
         }
         capabilities.execute_command_provider = Some(lsproto::ExecuteCommandOptions {
             commands: vec![angular::EDIT_COMMAND.to_string()],
             ..Default::default()
         });
+        capabilities.type_hierarchy_provider =
+            Some(lsproto::BooleanOrTypeHierarchyOptionsOrTypeHierarchyRegistrationOptions {
+                boolean: Some(true),
+                ..Default::default()
+            });
         capabilities.color_provider = Json::from_json(&Value::Bool(true)).ok();
         capabilities.document_link_provider = Some(lsproto::DocumentLinkOptions::default());
     }
@@ -434,6 +528,9 @@ impl Extension for WebExtension {
             }
             return Ok(Dispatch::Pass);
         }
+        if let Some(redirect) = self.script_message(&workspace, &uri, &path, req) {
+            return Ok(redirect);
+        }
         if req.id.is_none() {
             return Ok(Dispatch::Handled);
         }
@@ -454,6 +551,25 @@ impl Extension for WebExtension {
         actions: &mut Vec<lsproto::CommandOrCodeAction>,
     ) -> Result<(), Error> {
         web_refactor::code_actions(ctx, ls, params, actions)?;
+        // Only when asked for by name: `source.fixAll` adds them, too.
+        let asks = |only: &CodeActionKind| {
+            only.contains(ADD_MISSING_IMPORTS)
+                && !only.0.is_empty()
+                && *only != CodeActionKind::SOURCE
+        };
+        if params.context.only.iter().flatten().any(asks)
+            && let Some(action) =
+                ls.add_missing_imports(ctx, &params.text_document.uri, ADD_MISSING_IMPORTS)?
+        {
+            let code_action = Some(action);
+            actions.push(lsproto::CommandOrCodeAction { code_action, ..Default::default() });
+        }
+        if let Some(path) = path_of(&params.text_document.uri)
+            && FileKind::from_path(&path) == Some(FileKind::Markup)
+            && let Some(document) = self.workspace().and_then(|own| own.document(&path))
+        {
+            actions.extend(check::fixes(&document, params.range, params.context.only.as_deref()));
+        }
         match self.index.get() {
             Some(index) => lint::code_actions(ctx, ls, index, params, actions),
             None => Ok(()),
@@ -485,6 +601,17 @@ impl Extension for WebExtension {
             },
             diagnostics,
         );
+        // The styles of components, whose scripts and templates the language service checks.
+        if let Some(path) = path_of(uri)
+            && FileKind::from_path(&path) == Some(FileKind::Markup)
+            && let Some(workspace) = self.workspace()
+        {
+            let (_, file) = ls.get_program_and_file(uri);
+            if let Some(document) = workspace.document_with_text(&path, file.original_text().into())
+            {
+                diagnostics.extend(check::diagnostics(&document));
+            }
+        }
         // Astro has JSX whatever the project's `jsx` option is.
         if matches!(uri.0.rsplit_once('.'), Some((_, "astro"))) {
             diagnostics.retain(|diagnostic| {
@@ -500,6 +627,18 @@ impl Extension for WebExtension {
         ls: &LanguageService,
         params: &lsproto::DefinitionParams,
     ) -> Result<Option<lsproto::DefinitionResponse>, Error> {
+        if let Some((workspace, document)) = self.json_document(ls, &params.text_document.uri) {
+            return Ok(workspace.config_definition(&document, params.position));
+        }
+        if let Some(workspace) = self.workspace()
+            && let Some(path) = path_of(&params.text_document.uri)
+        {
+            let text = ls.get_program_and_file(&params.text_document.uri).1.original_text();
+            let document = workspace.other_document(&path, text.into());
+            if let Some(found) = workspace.selector_definition(&document, params.position) {
+                return Ok(Some(found));
+            }
+        }
         let link = self.link_document(ls, &params.text_document.uri, params.position);
         if let Some(page) = link.and_then(|(workspace, document)| {
             workspace.route_definition(&document, params.position)
@@ -519,6 +658,12 @@ impl Extension for WebExtension {
         ls: &LanguageService,
         params: &lsproto::HoverParams,
     ) -> Result<Option<lsproto::HoverResponse>, Error> {
+        if let Some((workspace, document)) = self.json_document(ls, &params.text_document.uri) {
+            let help = workspace.config_hover(&document, params.position);
+            return Ok(help.map(|(span, text)| lsproto::HoverOrNull {
+                hover: Some(features::markdown_hover(text, document.range(span))),
+            }));
+        }
         let Some((workspace, document)) = self.document(ls, &params.text_document.uri) else {
             return Ok(None);
         };
@@ -533,6 +678,9 @@ impl Extension for WebExtension {
         params: &lsproto::CompletionParams,
     ) -> Result<Option<lsproto::CompletionResponse>, Error> {
         let uri = &params.text_document.uri;
+        if let Some((workspace, document)) = self.json_document(ls, uri) {
+            return Ok(workspace.complete_config(&document, params.position));
+        }
         let trigger =
             params.context.as_ref().and_then(|context| context.trigger_character.as_deref());
         // In a script these characters ask for nothing.
@@ -565,6 +713,53 @@ impl Extension for WebExtension {
             true if is_own => Some(nothing()),
             true => None,
         })
+    }
+
+    fn files_renamed(
+        &self,
+        renames: &[(DocumentUri, DocumentUri)],
+        changes: &mut Vec<lsproto::TextDocumentEditOrCreateFileOrRenameFileOrDeleteFile>,
+    ) {
+        if let Some(workspace) = self.workspace() {
+            workspace.index.wait_until_scanned();
+            workspace.update_paths(renames, changes);
+        }
+    }
+
+    fn workspace_symbols(&self, query: &str, symbols: &mut Vec<lsproto::SymbolInformation>) {
+        if let Some(workspace) = self.workspace() {
+            symbols.extend(workspace.style_symbols(query));
+        }
+    }
+
+    fn prepare_type_hierarchy(
+        &self,
+        ctx: &Context,
+        ls: &LanguageService,
+        params: &lsproto::TypeHierarchyPrepareParams,
+    ) -> Result<lsproto::TypeHierarchyPrepareResponse, Error> {
+        let type_hierarchy_items = hierarchy::prepare(ctx, ls, params);
+        Ok(lsproto::TypeHierarchyPrepareResponse { type_hierarchy_items })
+    }
+
+    fn supertypes(
+        &self,
+        ctx: &Context,
+        ls: &LanguageService,
+        item: &lsproto::TypeHierarchyItem,
+    ) -> Result<lsproto::TypeHierarchySupertypesResponse, Error> {
+        let type_hierarchy_items = hierarchy::supertypes(ctx, ls, item);
+        Ok(lsproto::TypeHierarchySupertypesResponse { type_hierarchy_items })
+    }
+
+    fn subtypes(
+        &self,
+        ctx: &Context,
+        ls: &LanguageService,
+        item: &lsproto::TypeHierarchyItem,
+    ) -> Result<lsproto::TypeHierarchySubtypesResponse, Error> {
+        let type_hierarchy_items = hierarchy::subtypes(ctx, ls, item);
+        Ok(lsproto::TypeHierarchySubtypesResponse { type_hierarchy_items })
     }
 
     fn folding_ranges(&self, uri: &DocumentUri, ranges: &mut Vec<lsproto::FoldingRange>) {

@@ -244,8 +244,8 @@ pub fn element_symbols(document: &Document) -> Vec<lsproto::DocumentSymbol> {
 }
 
 impl Workspace {
-    /// The files that the document names, as links.
-    pub(crate) fn links(&self, document: &Document) -> Value {
+    /// The paths in the document, with the files they lead to.
+    pub(crate) fn paths(&self, document: &Document) -> Vec<(Span, String)> {
         let text = &*document.text;
         let mut found: Vec<(Span, String)> = Vec::new();
         if let Some(tree) = tree_of(document) {
@@ -278,7 +278,12 @@ impl Workspace {
                 }
             }
         }
-        let links = found.into_iter().map(|(span, file)| {
+        found
+    }
+
+    /// The files that the document names, as links.
+    pub(crate) fn links(&self, document: &Document) -> Value {
+        let links = self.paths(document).into_iter().map(|(span, file)| {
             let mut link = JsonMap::default();
             link.insert("range".to_string(), document.range(span).to_json());
             link.insert("target".to_string(), Value::String(file_name_to_document_uri(&file).0));

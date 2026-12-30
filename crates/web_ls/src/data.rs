@@ -33,6 +33,11 @@ impl Property {
         self.restrictions.split(' ').any(|restriction| restriction == kind)
     }
 
+    /// Whether it takes one kind of value and no other.
+    pub fn is_only(&self, kind: &str) -> bool {
+        self.restrictions == kind
+    }
+
     pub fn documentation(&self) -> Option<String> {
         document(self.item.description, self.syntax, self.item.page)
     }
@@ -47,6 +52,12 @@ pub struct Css {
 }
 
 impl Css {
+    /// Whether a property has the name, in any case.
+    pub fn is_property(&self, name: &str) -> bool {
+        let name = name.to_ascii_lowercase();
+        self.by_name.contains_key(name.as_str()) || UNLISTED.contains(&name.as_str())
+    }
+
     pub fn property(&self, name: &str) -> Option<&Property> {
         self.by_name.get(name).map(|&i| &self.properties[i as usize])
     }
@@ -313,6 +324,50 @@ pub fn units(property: Option<&Property>) -> Vec<&'static str> {
     }
     units
 }
+
+/// Properties the table lacks: old names of others, those of CSS Modules and SVG, and new ones.
+const UNLISTED: &[&str] = &[
+    "app-region",
+    "azimuth",
+    "block-ellipsis",
+    "block-step",
+    "box-flex",
+    "box-orient",
+    "clip",
+    "color-adjust",
+    "color-interpolation",
+    "color-rendering",
+    "composes",
+    "continue",
+    "font-stretch",
+    "grid-column-gap",
+    "grid-gap",
+    "grid-lanes",
+    "grid-row-gap",
+    "ime-mode",
+    "inset-area",
+    "interpolate-size",
+    "margin-trim",
+    "max-lines",
+    "overlay",
+    "page-break-after",
+    "page-break-before",
+    "page-break-inside",
+    "scroll-initial-target",
+    "scroll-snap-coordinate",
+    "scroll-snap-destination",
+    "scroll-snap-points-x",
+    "scroll-snap-points-y",
+    "scroll-snap-type-x",
+    "scroll-snap-type-y",
+    "speak",
+    "tap-highlight-color",
+    "text-decoration-skip",
+    "text-fill-color",
+    "text-size-adjust",
+    "text-spacing-trim",
+    "user-modify",
+];
 
 /// What `@media` and `@container` ask for, with the values of those that have a fixed set.
 pub const MEDIA_FEATURES: &[(&str, &str)] = &[
