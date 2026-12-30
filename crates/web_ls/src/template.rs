@@ -5,7 +5,7 @@ use std::ops::Range;
 use tsrs_ls::LanguageService;
 use tsrs_lsproto::{self as lsproto, DocumentUri};
 use web_mapper::binding::{Problem, is_for_input, is_of_event, is_of_pipe};
-use web_mapper::{Span, in_views, is_of_context, is_pipe, uses_of_context};
+use web_mapper::{Span, in_views, is_of_context, is_pipe, uses_of_context, values_of_directives};
 
 use crate::data;
 use crate::document::Document;
@@ -112,6 +112,7 @@ pub fn filter(
     let mut checks = None;
     let mut uses = None;
     let mut inner = None;
+    let mut values = None;
     diagnostics.retain(|diagnostic| {
         let code = code(diagnostic);
         let (start, end) = offsets(&document, diagnostic.range);
@@ -187,9 +188,20 @@ pub fn filter(
                 || !value.contains("$event")
                 || !is_of_event(value, range, problem);
         }
+        if problem != Problem::Value || types.inputs && types.nulls && types.pipes {
+            return true;
+        }
         let input =
-            value_in(&document, diagnostic.range, "]=").filter(|_| problem == Problem::Value);
-        let Some((value, _, range)) = input else {
+            value_in(&document, diagnostic.range, "]=").map(|(value, _, range)| (value, range));
+        // A part of `*directive="value; name: value"`.
+        let input = input.or_else(|| {
+            let values = values.get_or_insert_with(|| values_of_directives(file, &document.text));
+            let is_in = |span: &&Span| span.start as usize <= start && end <= span.end as usize;
+            let from = values.iter().find(is_in)?;
+            let offset = from.start as usize;
+            Some((from.text(&document.text), start - offset..end - offset))
+        });
+        let Some((value, range)) = input else {
             return true;
         };
         let checks = checks.get_or_insert_with(|| Checks::of(ls));

@@ -30,7 +30,6 @@ use web_syntax::script::angular_pattern_end;
 pub const UNCHECKED: (&str, &str) = ("let __VLS_value = ", ";// __VLS_value\n");
 
 const HELPERS: &str = "\
-type __VLS_Any<T> = 0 extends 1 & T ? true : false;
 declare function $any(value: any): any;
 declare function $safeNavigationMigration<T>(value: T): T;
 declare function __VLS_truthy<T>(value: T): Exclude<T, false | 0 | \"\" | null | undefined>;
@@ -207,6 +206,16 @@ pub fn uses_of_context(file: P<SourceFile>, source: &str) -> Vec<(Span, Span)> {
     uses.collect()
 }
 
+/// The values that structural directives other than `*ngIf` and `*ngFor` take. The file is a template or a module.
+pub fn values_of_directives(file: P<SourceFile>, source: &str) -> Vec<Span> {
+    let values = parsed(file, source).into_iter().flat_map(|(source, nodes)| {
+        let mut writer = Writer::new(source);
+        writer.view(&nodes);
+        writer.directive_values
+    });
+    values.collect()
+}
+
 /// What is in a view of its own, such as in `<ng-template>` and `@if`: Angular checks that only with
 /// `fullTemplateTypeCheck` or `strictTemplates`. The file is a template or a module.
 pub fn in_views(file: P<SourceFile>, source: &str) -> Vec<Span> {
@@ -374,6 +383,7 @@ fn translate(
     let nodes = Parser { source, pos: start, open: Vec::new() }.parse();
     let mut writer = Writer::new(source);
     writer.code.push(HELPERS);
+    writer.code.push(angular_types::CLASS_HELPERS);
     writer.code.push(&angular_types::helpers(has_own));
     for (name, pipe) in PIPES {
         let _ =
@@ -770,6 +780,13 @@ fn closing_parenthesis(source: &str, from: usize) -> usize {
     source.len()
 }
 
+/// What an input is given, to infer the type parameters of its class.
+enum Given {
+    Code(String),
+    /// The name of another component or directive.
+    Untyped,
+}
+
 struct Writer<'a> {
     source: &'a str,
     code: Code,
@@ -784,6 +801,9 @@ struct Writer<'a> {
     context_names: Vec<Span>,
     /// The expressions with them, once for each.
     context_uses: Vec<(Span, Span)>,
+    directive_values: Vec<Span>,
+    /// The names of components and directives, `#name`, whose class is not known here.
+    untyped: Vec<&'a str>,
     /// Variables around the position with names that TypeScript does not allow. They get a prefix.
     reserved: Vec<Span>,
     /// Declarations for after the class.
@@ -800,6 +820,8 @@ impl<'a> Writer<'a> {
             declared: Vec::new(),
             context_names: Vec::new(),
             context_uses: Vec::new(),
+            directive_values: Vec::new(),
+            untyped: Vec::new(),
             reserved: Vec::new(),
             shared: Vec::new(),
         }
@@ -984,8 +1006,20 @@ impl<'a> Writer<'a> {
 
     /// Writes the contents of a view: an element's `#name` can be used anywhere in it.
     fn view(&mut self, nodes: &[Node]) {
+        let count = self.untyped.len();
         self.references(nodes, &mut Vec::new());
         self.nodes(nodes);
+        self.untyped.truncate(count);
+    }
+
+    /// Writes the value of an element's `#name`, after its declaration.
+    fn reference(&mut self, name: &'a str, tag: &str, has_value: bool) {
+        if has_value || tag.contains('-') {
+            self.untyped.push(name);
+            self.code.push(" = {} as any;\n");
+        } else {
+            self.code.push(&format!(" = __VLS_dom({});\n", quoted(tag)));
+        }
     }
 
     /// Declares the names of elements in a view, but for those in `seen`: the first one with a name has it.
@@ -1018,12 +1052,7 @@ impl<'a> Writer<'a> {
                     continue;
                 }
                 self.declare(variable);
-                let is_element = value.is_none() && !tag.contains('-');
-                self.code.push(&if is_element {
-                    format!(" = __VLS_dom({});\n", quoted(tag))
-                } else {
-                    " = {} as any;\n".to_string()
-                });
+                self.reference(&text[1..], tag, value.is_some());
             }
             seen.extend(names);
             if !is_own_view {
@@ -1422,31 +1451,6 @@ impl<'a> Writer<'a> {
             [(_, value), rest @ ..] if value.text(source).trim().is_empty() => rest,
             _ => inputs,
         };
-        let mut values = String::new();
-        for (i, (input, value)) in inputs.iter().enumerate() {
-            if !variables.is_empty() {
-                self.code.push(&format!("const __VLS_value{i} = "));
-                let _ = write!(values, "{}: __VLS_value{i}, ", quoted(input));
-            }
-            self.statement(*value);
-        }
-        // Only a name can become narrower.
-        let conditions: Vec<_> = inputs
-            .iter()
-            .filter(|(_, value)| {
-                let text = value.text(source).trim_start();
-                !text.starts_with(['"', '\'', '`', '[', '{'])
-                    && pipes_of(source, *value).pipes.is_empty()
-            })
-            .filter_map(|(input, value)| Some((input, self.repeated(*value)?)))
-            .collect();
-        if variables.is_empty() && conditions.is_empty() {
-            return 1;
-        }
-        if inputs.first().is_none_or(|(input, _)| input != directive) {
-            // Like an attribute without a value.
-            let _ = write!(values, "{}: \"\", ", quoted(directive));
-        }
         // What the values have no part in is the same for all uses of the directive with these inputs.
         let classes: Vec<_> = names.iter().map(|name| interface("Directive", name)).collect();
         let mut host = vec!["ng-template".to_string()];
@@ -1459,26 +1463,46 @@ impl<'a> Writer<'a> {
             union(&classes),
             union(&host)
         ));
-        let mut context = format!("{name}_context");
+        let codes: Vec<_> = inputs.iter().map(|&(_, value)| self.repeated(value)).collect();
+        let mut given = Vec::new();
+        for (input, value) in inputs {
+            if let Some(value) = self.given_value(*value) {
+                given.push((input.clone(), value));
+            }
+        }
+        if inputs.first().is_none_or(|(input, _)| input != directive) {
+            // Like an attribute without a value.
+            given.push((directive.to_string(), Given::Code("\"\"".to_string())));
+        }
+        // The guards of a view name it again in the views inside.
+        let made = format!("__VLS_Structural{}", self.code.len());
+        self.make(&made, &types, &given);
+        for (input, value) in inputs {
+            self.directive_values.push(*value);
+            self.code.push(&format!("__VLS_accept<__VLS_Input<never, {made}, {}>>", quoted(input)));
+            self.statement(*value);
+        }
+        // Only a name can become narrower.
+        let conditions: Vec<_> = inputs
+            .iter()
+            .zip(codes)
+            .filter(|((_, value), _)| {
+                let text = value.text(source).trim_start();
+                !text.starts_with(['"', '\'', '`', '[', '{'])
+                    && pipes_of(source, *value).pipes.is_empty()
+            })
+            .filter_map(|((input, _), code)| Some((input, code?)))
+            .collect();
+        if variables.is_empty() && conditions.is_empty() {
+            return 1;
+        }
         if !variables.is_empty() {
             self.share(format!(
-                "const {name}_infer = __VLS_contextOf<{types}>()(__VLS_contextGuard<{types}>());\n"
+                "const {name}_infer = __VLS_contextOf(__VLS_contextGuard<{types}>());\n"
             ));
-            self.share(format!(
-                "const {name}_untold = {name}_infer(__VLS_inputs<{types}>());\nconst {name}_any = __VLS_contextWithout<{types}>()(__VLS_contextGuard<{types}>());\n"
+            self.code.push(&format!(
+                "const __VLS_context = {name}_infer(null! as __VLS_Instance<{made}>);\n"
             ));
-            let is_shared = !values.contains("__VLS_value");
-            if !is_shared {
-                context = "__VLS_context".to_string();
-            }
-            let declaration = format!(
-                "const {context} = __VLS_told({{ {values}}}, {name}_untold, {name}_any)({name}_infer({{ ...__VLS_inputs<{types}>(), {values}}}));\n"
-            );
-            if is_shared {
-                self.share(declaration);
-            } else {
-                self.code.push(&declaration);
-            }
         }
         // What is known in the template is not after it.
         self.code.push("if (__VLS_shown) {\n");
@@ -1489,7 +1513,7 @@ impl<'a> Writer<'a> {
             self.share(format!("declare const {stop}: __VLS_Stop<{types}, {input}>;\n"));
             self.share(format!("const {stop}_is = __VLS_guard<{types}, {input}>();\n"));
             let guard = format!(
-                "if (!({text}\n)) {stop}();\nif (!{stop}_is(null!, ({text}\n))) __VLS_never();\n"
+                "if (!({text}\n)) {stop}();\nif (!{stop}_is(null! as __VLS_Instance<{made}>, ({text}\n))) __VLS_never();\n"
             );
             let start = self.code.len();
             self.code.push(&guard);
@@ -1504,7 +1528,7 @@ impl<'a> Writer<'a> {
             }
             self.context_names.push(*name);
             self.declare(*name);
-            self.code.push(&format!(" = {context}"));
+            self.code.push(" = __VLS_context");
             match key {
                 Some(key) if is_identifier(member) => {
                     self.code.push(".");
@@ -1544,6 +1568,7 @@ impl<'a> Writer<'a> {
         let tag = element.tag.text(source);
         let depth = self.guards.len();
         let scope = (self.declared.len(), self.context_names.len(), self.reserved.len());
+        let untyped = self.untyped.len();
         let structural =
             element.attributes.iter().find(|(name, _)| name.text(source).starts_with('*'));
         let blocks = if let Some(&(name, value)) = structural {
@@ -1574,12 +1599,7 @@ impl<'a> Writer<'a> {
                 && is_identifier(&text[1..])
             {
                 self.declare(Span { start: name.start + 1, end: name.end });
-                let is_element = value.is_none() && !tag.contains('-');
-                self.code.push(&if is_element {
-                    format!(" = __VLS_dom({});\n", quoted(tag))
-                } else {
-                    " = {} as any;\n".to_string()
-                });
+                self.reference(&text[1..], tag, value.is_some());
             }
         }
         if tag.contains('-') {
@@ -1611,6 +1631,7 @@ impl<'a> Writer<'a> {
         }
         self.code.push(&"}\n".repeat(blocks));
         self.guards.truncate(depth);
+        self.untyped.truncate(untyped);
         self.declared.truncate(scope.0);
         self.context_names.truncate(scope.1);
         self.reserved.truncate(scope.2);
@@ -1625,6 +1646,77 @@ impl<'a> Writer<'a> {
             self.code.copy(self.source, name, LINK);
             self.code.push(";\n");
         }
+    }
+
+    /// The code of a value that an input is given, see `Given`.
+    fn given_value(&mut self, value: Span) -> Option<Given> {
+        if self.untyped.contains(&value.text(self.source).trim()) {
+            return Some(Given::Untyped);
+        }
+        self.repeated(value).map(|code| Given::Code(format!("({code}\n)")))
+    }
+
+    /// The values of the element's inputs, which tell the parameters of generic classes, by name.
+    fn given(&mut self, element: &Element) -> Vec<(String, Given)> {
+        let source = self.source;
+        let mut given = Vec::new();
+        for &(name, value) in &element.attributes {
+            let text = name.text(source);
+            if is_text(text) {
+                if matches!(text, "class" | "style") {
+                    continue;
+                }
+                let value = value.map_or("", |value| value.text(source));
+                let value = if value.contains("{{") {
+                    "\"\" as string".to_string()
+                } else if value.contains('&') {
+                    // An entity stands for another text.
+                    "null! as any".to_string()
+                } else {
+                    quoted(value)
+                };
+                given.push((text.to_string(), Given::Code(value)));
+                continue;
+            }
+            let Some((key, is_two_way)) = bound(text) else {
+                continue;
+            };
+            // Not `[style.name]` or `[@name]`.
+            let value = value.filter(|_| !key.contains(['.', '@']));
+            if let Some(value) = value.and_then(|value| self.given_value(value)) {
+                let value = match value {
+                    Given::Code(code) if is_two_way => Given::Code(format!("__VLS_read{code}")),
+                    value => value,
+                };
+                given.push((key.to_string(), value));
+            }
+        }
+        given
+    }
+
+    /// Declares `name` as the type of `classes`, with an instance made of the inputs in `given` for a generic one. Their
+    /// values are arguments of the call, which can keep the literal types in them.
+    fn make(&mut self, name: &str, classes: &str, given: &[(String, Given)]) {
+        self.code.push(&format!(
+            "type {name}_of = {classes};\nconst {name}_made = __VLS_make<{name}_of>()({{ ...__VLS_unset<{name}_of>(), "
+        ));
+        for (key, value) in given {
+            self.code.push(&format!("{}: ", quoted(key)));
+            let start = self.code.len();
+            match value {
+                Given::Code(code) => {
+                    self.code.push(code);
+                    self.expressions.push((start, self.code.len()));
+                }
+                // With `any` for the parameters, like the type that Angular has for it.
+                Given::Untyped => {
+                    self.code.push(&format!("null! as __VLS_InputOf<{name}_of, {}>", quoted(key)));
+                }
+            }
+            self.code.push(", ");
+        }
+        self.code
+            .push(&format!("}});\ntype {name} = __VLS_Typed<{name}_of, typeof {name}_made>;\n"));
     }
 
     /// Declares the classes of everything that can be on the element, once for all of its attributes. Returns the
@@ -1667,12 +1759,26 @@ impl<'a> Writer<'a> {
                 host.extend(value.split_whitespace().map(angular_selector::class));
             }
         }
-        self.code.push(&format!(
-            "type __VLS_Host = {};\ntype __VLS_Component = __VLS_Found<{}, __VLS_Host>;\ntype __VLS_Directives = __VLS_Found<{}, __VLS_Host>;\n",
-            union(&host),
-            union(&component),
-            union(&directives)
-        ));
+        self.code.push(&format!("type __VLS_Host = {};\n", union(&host)));
+        let found = |names: &[String]| format!("__VLS_Found<{}, __VLS_Host>", union(names));
+        // Of the attributes that lead to directives, those without brackets have strings, which tell little.
+        let is_telling = selected
+            .iter()
+            .any(|(name, _)| names().any(|text| bound(text).is_some_and(|(key, _)| key == *name)));
+        // The generated code of every template stays in memory, so it has no call that can tell nothing.
+        let given =
+            if is_telling || !component.is_empty() { self.given(element) } else { Vec::new() };
+        if component.is_empty() || given.is_empty() {
+            self.code.push(&format!("type __VLS_Component = {};\n", found(&component)));
+        } else {
+            self.make("__VLS_Component", &found(&component), &given);
+        }
+        let is_made = is_telling && !given.is_empty();
+        if is_made {
+            self.make("__VLS_Directives", &found(&directives), &given);
+        } else {
+            self.code.push(&format!("type __VLS_Directives = {};\n", found(&directives)));
+        }
         if !has_text {
             return None;
         }
@@ -1680,10 +1786,13 @@ impl<'a> Writer<'a> {
             return Some("__VLS_Directives");
         }
         directives.retain(|directive| !native.contains(directive));
-        self.code.push(&format!(
-            "type __VLS_OfText = __VLS_Found<{}, __VLS_Host>;\n",
-            union(&directives)
-        ));
+        let rest = found(&directives);
+        let rest = if is_made {
+            format!("__VLS_Typed<{rest}, typeof __VLS_Directives_made>")
+        } else {
+            rest
+        };
+        self.code.push(&format!("type __VLS_OfText = {rest};\n"));
         Some("__VLS_OfText")
     }
 
@@ -1835,6 +1944,17 @@ fn is_text(name: &str) -> bool {
 /// `href` of `xlink:href`, which is what selectors see.
 fn local_name(name: &str) -> &str {
     name.split_once(':').map_or(name, |(_, name)| name)
+}
+
+/// The name in `[name]`, `[(name)]`, `bind-name` and `bindon-name`, and whether the element can change the value.
+fn bound(attribute: &str) -> Option<(&str, bool)> {
+    let inside = |start, end| attribute.strip_prefix(start)?.strip_suffix(end);
+    let two_way = inside("[(", ")]").or_else(|| attribute.strip_prefix("bindon-"));
+    if let Some(name) = two_way {
+        return Some((name, true));
+    }
+    let name = inside("[", "]").or_else(|| attribute.strip_prefix("bind-"))?;
+    Some((name, false))
 }
 
 /// The attributes of an element that selectors see, with their values. One that is bound has none, even if it is written

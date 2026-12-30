@@ -33,7 +33,7 @@ use tsrs_spanmap::{Feature, Kind};
 
 pub use angular::{
     in_views, inline_templates, is_before_pipe_name, is_of_context, is_pipe, pipe_names,
-    uses_of_context,
+    uses_of_context, values_of_directives,
 };
 use code::Piece;
 pub use code::{Code, Span};

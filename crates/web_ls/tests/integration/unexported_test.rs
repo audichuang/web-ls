@@ -428,3 +428,25 @@ export class Bar { @Input() size = '' }
         assert_eq!(sorted(found), ["2345 1", "2345 2"], "{own}");
     }
 }
+
+#[test]
+fn type_parameters_come_from_the_inputs() {
+    let classes = "interface Item { id: number }
+@Component({ selector: 'app-box', template: '' })
+class Box<T extends Item> { @Input() items: T[] = []; @Output() picked = new EventEmitter<T>() }
+@Component({ selector: 'app-host', imports: [Box], template: `/*|*/<app-box [items]=\"list\" (picked)=\"take($event.name)\"></app-box>` })
+class Host {
+  list = [{ id: 1, name: 'a' }]
+  take(value: number) {}
+}
+";
+    let import =
+        "import { Component, EventEmitter, Input, Output } from '@angular/core'\n".to_string();
+    for source in [
+        import.clone() + &classes.replace("interface", "export interface"),
+        import + "declare function it(run: () => void): void\nit(() => {\n" + classes + "})\n",
+    ] {
+        let found = errors(project(&[("host.spec.ts", &source)]));
+        assert_eq!(found, ["2345 $event.name"], "{source}");
+    }
+}
