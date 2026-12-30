@@ -18,6 +18,9 @@ const INDEX_SIGNATURE: i32 = 4111;
 const NOT_ASSIGNABLE: [i32; 14] =
     [2322, 2345, 2353, 2375, 2379, 2559, 2560, 2561, 2739, 2740, 2741, 2769, 2820, 4104];
 
+/// The error of `satisfies`, which is only written for attributes without brackets.
+const ATTRIBUTE: i32 = 1360;
+
 /// It does not depend on the types of the arguments.
 const ARGUMENT_COUNT: i32 = 2554;
 
@@ -98,11 +101,21 @@ pub fn filter(
     let mut checks = None;
     diagnostics.retain(|diagnostic| {
         let code = code(diagnostic);
-        if !is_file && !in_inline_template(&document, diagnostic.range) {
+        let (start, end) = offsets(&document, diagnostic.range);
+        // At the word itself it is about a class's own code.
+        let is_in_template = is_file || in_inline_template(&document, diagnostic.range);
+        let is_attribute =
+            code == ATTRIBUTE && (is_in_template || document.text[start..end] != *"satisfies");
+        if !is_in_template && !is_attribute {
             return true;
         }
         if code == INDEX_SIGNATURE {
             return false;
+        }
+        if is_attribute {
+            let checks = checks.get_or_insert_with(|| Checks::of(ls));
+            let is_bound = document.text[start..end].contains("{{");
+            return checks.inputs && (checks.attributes || is_bound);
         }
         let problem = match code {
             ARGUMENT_COUNT => Problem::ArgumentCount,
@@ -180,6 +193,8 @@ fn angular_version(ls: &LanguageService, config: &str) -> Option<u32> {
 /// Angular 22 if it is not set either.
 struct Checks {
     inputs: bool,
+    /// Attributes without brackets that are inputs.
+    attributes: bool,
     /// `null` and `undefined` for an input that does not take them.
     nulls: bool,
     /// The type of `$event` for outputs.
@@ -214,6 +229,7 @@ impl Checks {
         let is_on = |name| option(name).unwrap_or(all);
         Self {
             inputs: is_on("strictInputTypes"),
+            attributes: is_on("strictAttributeTypes"),
             nulls: is_on("strictNullInputTypes"),
             outputs: is_on("strictOutputEventTypes"),
             events: is_on("strictDomEventTypes"),

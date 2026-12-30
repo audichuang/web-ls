@@ -424,6 +424,10 @@ export declare class Tip {
   shown: i0.EventEmitter<boolean>
   static ɵdir: i0.ɵɵDirectiveDeclaration<Tip, \"[uiTip], [ui-tip], [translate]\", never, { \"uiTip\": { \"alias\": \"uiTip\"; \"required\": false; }; \"translate\": { \"alias\": \"translate\"; \"required\": false; }; \"delay\": { \"alias\": \"uiTipDelay\"; \"required\": false; }; }, { \"shown\": \"uiTipShown\"; }, never, never, true, never>
 }
+export declare class Wide {
+  width: number
+  static ɵdir: i0.ɵɵDirectiveDeclaration<Wide, \"[width]\", never, { \"width\": \"width\"; }, {}, never, never, true, never>
+}
 declare class Hidden {
   title: string
   static ɵcmp: i0.ɵɵComponentDeclaration<Hidden, \"ui-hidden\", never, { \"title\": \"title\"; }, {}, never, never, true, never>
@@ -622,6 +626,196 @@ fn strictness_of_templates() {
             CONFIG.replacen('{', &format!("{{\"angularCompilerOptions\": {{ {options} }}, "), 1);
         assert_eq!(errors(packaged(template, &config)), expected, "{template} {options}");
     }
+}
+
+const BADGE: &str = "import { Component, Directive, Input, input, model } from '@angular/core'
+import type { Loose } from './user-list.component'
+const numeric = { transform: (value: string | number) => Number(value) }
+const ALIAS = 'elsewhere'
+interface Row { name: string }
+@Component({ selector: 'app-badge', template: '' })
+export class Badge {
+  @Input() size: 'sm' | 'md' = 'sm'
+  @Input() count = 0
+  @Input() disabled = false
+  @Input({ alias: 'tone', required: true }) color!: 'red' | 'blue'
+  @Input({ transform: Boolean }) open = false
+  @Input({ transform: (value: 'a' | 'b') => value.length }) custom = 0
+  @Input() title = ''
+  @Input() joined: 'a&b' = 'a&b'
+  @Input() get wide(): boolean { return true }
+  set wide(value: boolean | '') {}
+  @Input() get named(): boolean { return true }
+  set named(value: Loose) {}
+  @Input() get narrow(): Badge | null { return null }
+  set narrow(value: Badge) {}
+  @Input() get typed(): boolean { return true }
+  set typed(value: boolean) {}
+  static ngAcceptInputType_typed: boolean | 'yes'
+  @Input() get tags(): string[] { return [] }
+  set tags(value: string | string[]) {}
+  @Input() 'data-size': 'sm' | 'md' = 'sm'
+  @Input() get picked(): Badge | null { return null }
+  set picked(value: Badge | 'all' | null) {}
+  @Input({ 'transform': (value: string) => Number(value) }) amount = 0
+  @Input('data-id') dataId = 0
+  @Input(numeric) max = 0
+  @Input() get values(): string[] { return [] }
+  set values(value: Array<string | number>) {}
+  @Input() get fixed(): string[] { return [] }
+  set fixed(value: readonly string[]) {}
+  @Input() get since(): Badge { return this }
+  set since(value:
+    | Badge
+    | null) {}
+  @Input({ ...numeric, required: true }) least = 0
+  @Input({ required: true } as const) most = 0
+  @Input({ alias: ALIAS }) id = 0
+  @Input({ alias: 'plain' as const }) other = 0
+  lang = input(0, { alias: ALIAS })
+  @Input() get sort(): number { return 0 }
+  set sort(value: number | keyof Row) {}
+  @Input() get rows(): Row[] { return [] }
+  set rows(value: ReadonlyArray<Row>) {}
+  @Input() get big(): number { return 0 }
+  set big(value: number | bigint) {}
+  weight = input.required<'thin' | 'bold'>()
+  page = model(1)
+}
+@Directive({ selector: '[appLevel]' })
+export class Level { @Input() appLevel: 'a' | 'b' = 'a'; @Input() levelMax = 0 }
+@Directive({ selector: '[width]' })
+export class Width { @Input() width = 0; @Input() delay = 0 }
+";
+
+#[test]
+fn attributes_without_brackets() {
+    let strict =
+        CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
+    let component =
+        CLASS.replace("export interface", "export type Loose = string | boolean\nexport interface");
+    for (template, expected) in [
+        ("<app-badge size=\"md\" tone=\"red\" title=\"a\" weight=\"thin\" />", vec![]),
+        (
+            "<app-badge size=\"lg\" tone='green' color=\"green\" weight=heavy />",
+            vec!["1360 lg", "1360 green", "1360 heavy"],
+        ),
+        (
+            "<app-badge size=\"\" count=\"3\" page=\"1\" disabled />",
+            vec!["1360 size", "1360 3", "1360 1", "1360 disabled"],
+        ),
+        // What an input takes can differ from the type of its property.
+        ("<app-badge open wide typed=\"yes\" named=\"a\" custom=\"a\" tags=\"a\" />", vec![]),
+        (
+            "<app-badge wide=\"a\" typed=\"no\" narrow=\"b\" custom=\"c\" data-size=\"lg\" />",
+            vec!["1360 a", "1360 no", "1360 b", "1360 c", "1360 lg"],
+        ),
+        ("<app-badge [wide]=\"''\" [named]=\"'a'\" [narrow]=\"count\" />", vec!["2345 count"]),
+        (
+            "<app-badge picked=\"all\" amount=\"3\" size=md/><app-badge picked=\"none\" [picked]=\"'one'\" />",
+            vec!["1360 none", "2345 'one'"],
+        ),
+        (
+            "<app-badge max=\"1\" [values]=\"gaps\" [since]=\"null\" /><app-badge [values]=\"1\" [fixed]=\"'a'\" fixed=\"b\" [since]=\"2\" since=\"c\" />",
+            vec!["2345 gaps", "2345 1", "2345 'a'", "1360 b", "2345 2", "1360 c"],
+        ),
+        ("<app-badge disabled=\"{{ count && hidden }}\" />", vec!["1360 {{ count && hidden }}"]),
+        ("<app-badge least=\"3\" id=\"a\" lang=\"a\" sort=\"name\" [sort]=\"'name'\" />", vec![]),
+        (
+            "<app-badge most=\"3\" [most]=\"'a'\" plain=\"4\" rows=\"b\" [rows]=\"'c'\" big=\"5\" [big]=\"'d'\" />",
+            vec!["1360 3", "2345 'a'", "1360 4", "1360 b", "2345 'c'", "1360 5", "2345 'd'"],
+        ),
+        // Angular 20 takes `data-` off such a name, Angular 22 does not.
+        ("<app-badge data-id=\"{{ count }}\" />", vec![]),
+        // Always a string.
+        (
+            "<app-badge title=\"{{ count }}\" count=\"{{ count }}\" size=\"a{{ hidden }}\" />",
+            vec!["1360 {{ count }}", "1360 a{{ hidden }}"],
+        ),
+        // Not inputs.
+        (
+            "<app-badge i18n-size=\"lg\" i18n #count let-size=\"lg\" @size data-count=\"lg\" SIZE=\"lg\" nope=\"1\" joined=\"a&amp;b\" />",
+            vec![],
+        ),
+        (
+            "<p appLevel=\"c\" levelMax=\"1\" class=\"a\"></p><p appLevel></p><p levelMax=\"1\"></p>",
+            vec!["1360 c", "1360 1", "1360 appLevel"],
+        ),
+        // Every element can have a width, with or without the directive.
+        ("<img width=\"1\"><ng-content select=\"p\" appLevel=\"c\" />", vec![]),
+        ("<img width=\"1\" delay=\"1\" [delay]=\"'a'\">", vec!["2345 'a'"]),
+        (
+            "<p *ngIf=\"count\" appLevel=\"c\"></p><ng-template appLevel=\"c\"></ng-template>",
+            vec!["1360 c", "1360 c"],
+        ),
+    ] {
+        let mut found = errors(declared(&format!("/*|*/{template}\n"), &component, BADGE, &strict));
+        let mut expected = expected;
+        found.sort();
+        expected.sort_unstable();
+        assert_eq!(found, expected, "{template}");
+    }
+    for (template, expected) in [
+        ("<ui-panel title=\"a\" open uiWidth=\"1\" size=\"1\" />", vec!["1360 1"]),
+        ("<ui-panel open=\"a\" page=\"1\" />", vec!["1360 a", "1360 1"]),
+        (
+            "<ui-old label=\"a\" rows=\"a\" /><p uiTip=\"a\" uiTipDelay=\"1\"></p>",
+            vec!["1360 a", "1360 1"],
+        ),
+        ("<p translate=\"a\" uiTipDelay=\"1\"></p>", vec![]),
+        ("<p width=\"a\"></p><p [width]=\"'a'\"></p>", vec!["2345 'a'"]),
+    ] {
+        let found = errors(packaged(&format!("/*|*/{template}\n"), &strict));
+        assert_eq!(found, expected, "{template}");
+    }
+}
+
+#[test]
+fn strictness_of_attributes() {
+    let template = "/*|*/<ui-panel uiWidth=\"1\" /><ui-panel uiWidth=\"{{ count }}\" />\n";
+    let is_strict = "\"strictTemplates\": true";
+    for (options, expected) in [
+        (is_strict.to_string(), vec!["1360 1", "1360 {{ count }}"]),
+        (format!("{is_strict}, \"strictAttributeTypes\": false"), vec!["1360 {{ count }}"]),
+        (format!("{is_strict}, \"strictInputTypes\": false"), vec![]),
+        ("\"strictAttributeTypes\": true".to_string(), vec![]),
+        ("\"strictInputTypes\": true".to_string(), vec!["1360 {{ count }}"]),
+        ("\"strictTemplates\": false".to_string(), vec![]),
+    ] {
+        let config =
+            CONFIG.replacen('{', &format!("{{\"angularCompilerOptions\": {{ {options} }}, "), 1);
+        assert_eq!(errors(packaged(template, &config)), expected, "{options}");
+    }
+    let source =
+        inline("<ui-panel uiWidth=\"satisfies\" />").replace("template: ", "template: /* HTML */ ");
+    let source = format!("/*|*/import 'ui'\n{source}");
+    let files = [(TEMPLATE, "/*|*/<ui-panel uiWidth=\"satisfies\" />\n"), ("users.ts", &*source)];
+    for (name, source) in files {
+        let component = format!("import 'ui'\n{CLASS}");
+        let mut all = vec![
+            ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
+            ("node_modules/@angular/common/index.d.ts", COMMON),
+            ("node_modules/ui/index.d.ts", PACKAGE),
+            ("tsconfig.json", CONFIG),
+            (name, source),
+        ];
+        if name == TEMPLATE {
+            all.push((COMPONENT.0, &component));
+        }
+        let found = errors(Project::new(&all));
+        assert!(found.is_empty(), "{name}: {found:?}");
+    }
+    let source =
+        inline("<ui-panel uiWidth=\"1\" />").replace("template: ", "template: /* HTML */ ");
+    let source = format!("/*|*/import 'ui'\nexport const one = 1 satisfies string\n{source}");
+    let found = errors(Project::new(&[
+        ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
+        ("node_modules/@angular/common/index.d.ts", COMMON),
+        ("node_modules/ui/index.d.ts", PACKAGE),
+        ("tsconfig.json", CONFIG),
+        ("users.ts", &source),
+    ]));
+    assert_eq!(found, ["1360 satisfies"]);
 }
 
 #[test]

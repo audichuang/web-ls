@@ -70,6 +70,9 @@ pub fn interface(kind: &str, name: &str) -> String {
 struct Members {
     inputs: Vec<(String, &'static str)>,
     outputs: Vec<(String, &'static str)>,
+    /// What inputs take that is not the type of the property, as members of the class like Angular's own
+    /// `ngAcceptInputType_name`.
+    accepted: String,
 }
 
 pub fn declarations(file: P<SourceFile>) -> Option<Output> {
@@ -117,14 +120,16 @@ fn decorated(file: P<SourceFile>, module: &str, code: &mut Code) {
                 _ => {}
             }
             // The types of a generic class depend on what the template passes to it.
-            let members = if class.type_parameters().is_empty() {
-                members(class)
-            } else {
-                Members::default()
-            };
+            let is_generic = !class.type_parameters().is_empty();
             // See `angular::translate`.
-            let module = quoted(&format!("./{module}.js"));
-            let types = format!("type: typeof import({module}).{}", name.text());
+            let class_type =
+                format!("import({}).{}", quoted(&format!("./{module}.js")), name.text());
+            let members =
+                if is_generic { Members::default() } else { members(file, class, &class_type) };
+            let mut types = format!("type: typeof {class_type}");
+            if !members.accepted.is_empty() {
+                let _ = write!(types, "; statics: {{ {}}}", members.accepted);
+            }
             push_class(code, file, name, &interfaces, &types, &members);
         }
     }
@@ -191,7 +196,11 @@ fn compiled(file: P<SourceFile>, base: &str, code: &mut Code) -> Option<()> {
             });
             known.map(|(public, member, _)| (public, member)).collect()
         };
-        let members = Members { inputs: known(*inputs, false), outputs: known(*outputs, true) };
+        let members = Members {
+            inputs: known(*inputs, false),
+            outputs: known(*outputs, true),
+            accepted: String::new(),
+        };
         // The template does not say what the parameters of a generic class are.
         let parameters = match class.type_parameters().len() {
             0 => String::new(),
@@ -219,7 +228,7 @@ fn compiled_arguments(class: P<SyntaxNode>) -> Option<&'static [P<SyntaxNode>]> 
 }
 
 /// Attributes of HTML that a selector could name.
-const HTML_ATTRIBUTES: [&str; 42] = [
+pub const HTML_ATTRIBUTES: [&str; 42] = [
     "action",
     "align",
     "alt",
@@ -312,10 +321,7 @@ fn has_known_type(
     member: &str,
     is_signal: bool,
 ) -> bool {
-    let text = |node: P<SyntaxNode>| {
-        let end = node.end().source_offset().unwrap_or_default() as usize;
-        &file.text()[get_token_pos_of_node(node, file, false) as usize..end]
-    };
+    let text = |node| text_of(file, node);
     let accepted = format!("ngAcceptInputType_{member}");
     let mut declared = None;
     let mut setter = None;
@@ -346,6 +352,111 @@ fn has_known_type(
     let takes_signal =
         !is_signal && (declared.contains("InputSignal") || declared.contains("ModelSignal"));
     !is_computed && !takes_signal
+}
+
+fn text_of(file: P<SourceFile>, node: P<SyntaxNode>) -> &'static str {
+    let end = node.end().source_offset().unwrap_or_default() as usize;
+    &file.text()[get_token_pos_of_node(node, file, false) as usize..end]
+}
+
+/// What an input of the project takes, if that is not the type of its property.
+fn accepted_type(
+    file: P<SourceFile>,
+    class: P<SyntaxNode>,
+    member: &str,
+    class_type: &str,
+) -> Option<String> {
+    let accepted = format!("ngAcceptInputType_{member}");
+    let mut getter = None;
+    let mut setter = None;
+    for &node in class.members() {
+        let Some(name) = node.name().and_then(name_text) else {
+            continue;
+        };
+        if name == accepted {
+            return Some(format!("(typeof {class_type})[{}]", quoted(name)));
+        }
+        if name == member && node.kind() == SyntaxKind::SetAccessor {
+            setter = node.parameters().first().and_then(|value| value.type_node());
+        } else if name == member && node.kind() == SyntaxKind::GetAccessor {
+            getter = node.type_node();
+        }
+    }
+    let (getter, setter) = (getter?, setter?);
+    if is_closed(setter) {
+        return Some(text_of(file, setter).to_string());
+    }
+    let parts = |node: P<SyntaxNode>| match node.kind() {
+        SyntaxKind::UnionType => node.as_union_type_node().types().nodes().to_vec(),
+        _ => vec![node],
+    };
+    let known: Vec<_> = parts(getter).into_iter().map(|part| text_of(file, part)).collect();
+    let mut accepted = format!("{class_type}[{}]", quoted(member));
+    for part in parts(setter) {
+        let text = text_of(file, part);
+        if known.contains(&text) {
+            continue;
+        }
+        if is_closed(part) {
+            let _ = write!(accepted, " | ({text})");
+        } else if !is_object(part) {
+            // A name is only known in its module, and can stand for strings.
+            accepted.push_str(" | string");
+        }
+    }
+    Some(accepted)
+}
+
+/// Whether no string is of this type.
+fn is_object(node: P<SyntaxNode>) -> bool {
+    match node.kind() {
+        SyntaxKind::ArrayType
+        | SyntaxKind::TupleType
+        | SyntaxKind::TypeLiteral
+        | SyntaxKind::FunctionType => true,
+        SyntaxKind::TypeOperator => {
+            node.as_type_operator_node().operator == SyntaxKind::ReadonlyKeyword
+        }
+        SyntaxKind::TypeReference => {
+            is_array_name(node.as_type_reference_node().type_name().text())
+        }
+        _ => false,
+    }
+}
+
+fn is_array_name(name: &str) -> bool {
+    matches!(name, "Array" | "ReadonlyArray")
+}
+
+/// Whether a type has no names but those of arrays, so that it means the same in another module.
+fn is_closed(node: P<SyntaxNode>) -> bool {
+    let is_known = match node.kind() {
+        SyntaxKind::Identifier => is_array_name(node.text()),
+        kind => matches!(
+            kind,
+            SyntaxKind::StringKeyword
+                | SyntaxKind::NumberKeyword
+                | SyntaxKind::BooleanKeyword
+                | SyntaxKind::BigIntKeyword
+                | SyntaxKind::ObjectKeyword
+                | SyntaxKind::SymbolKeyword
+                | SyntaxKind::UndefinedKeyword
+                | SyntaxKind::UnknownKeyword
+                | SyntaxKind::AnyKeyword
+                | SyntaxKind::NullKeyword
+                | SyntaxKind::TrueKeyword
+                | SyntaxKind::FalseKeyword
+                | SyntaxKind::StringLiteral
+                | SyntaxKind::NumericLiteral
+                | SyntaxKind::LiteralType
+                | SyntaxKind::UnionType
+                | SyntaxKind::ParenthesizedType
+                | SyntaxKind::ArrayType
+                | SyntaxKind::TypeOperator
+                | SyntaxKind::TypeReference
+        ),
+    };
+    is_known && !node.for_each_child(&mut |child| !is_closed(child))
 }
 
 /// The global interfaces for the parts of a selector that are only an element or an attribute.
@@ -422,42 +533,79 @@ fn option(options: P<SyntaxNode>, name: &str) -> Option<P<SyntaxNode>> {
         .iter()
         .filter(|property| {
             property.kind() == SyntaxKind::PropertyAssignment
-                && property
-                    .name()
-                    .is_some_and(|key| key.kind() == SyntaxKind::Identifier && key.text() == name)
+                && property.name().and_then(name_text) == Some(name)
         })
         .find_map(|property| property.initializer())
 }
 
 fn string_option(options: P<SyntaxNode>, name: &str) -> Option<&'static str> {
-    option(options, name).filter(|&value| ast::is_string_literal_like(value)).map(|v| v.text())
+    option(options, name)
+        .map(bare)
+        .filter(|&value| ast::is_string_literal_like(value))
+        .map(|v| v.text())
 }
 
-fn members(class: P<SyntaxNode>) -> Members {
+/// Without parentheses and `as const`.
+fn bare(node: P<SyntaxNode>) -> P<SyntaxNode> {
+    ast::skip_outer_expressions(node, ast::OuterExpressionKinds::All)
+}
+
+/// The name for templates, unless the options give one that is not written there.
+fn public_name(options: Option<P<SyntaxNode>>, name: &'static str) -> Option<&'static str> {
+    let alias = options.and_then(|options| option(options, "alias"));
+    match alias.map(bare) {
+        Some(alias) => ast::is_string_literal_like(alias).then(|| alias.text()),
+        None => Some(name),
+    }
+}
+
+fn members(file: P<SourceFile>, class: P<SyntaxNode>, class_type: &str) -> Members {
     let mut result = Members::default();
     for &member in class.members() {
         let is_property = matches!(
             member.kind(),
             SyntaxKind::PropertyDeclaration | SyntaxKind::GetAccessor | SyntaxKind::SetAccessor
         );
-        let name = member.name().filter(|name| name.kind() == SyntaxKind::Identifier);
-        let Some(name) = name.filter(|_| is_property).map(|name| name.text()) else {
+        let Some(name) = member.name().filter(|_| is_property).and_then(name_text) else {
             continue;
         };
         for (decorator, call) in member.modifier_nodes().iter().filter_map(|&node| decorator(node))
         {
-            let argument = call.arguments().first().copied();
-            let alias = argument.and_then(|argument| {
-                if ast::is_string_literal_like(argument) {
-                    Some(argument.text())
-                } else {
-                    string_option(argument, "alias")
-                }
-            });
-            let public = alias.unwrap_or(name).to_string();
+            let argument = call.arguments().first().copied().map(bare);
+            let public = match argument.filter(|&argument| ast::is_string_literal_like(argument)) {
+                Some(alias) => Some(alias.text()),
+                None => public_name(argument, name),
+            };
+            let Some(public) = public.map(str::to_string) else {
+                continue;
+            };
             match decorator {
-                // A transform takes other types than the member has.
-                "Input" if argument.is_none_or(|a| option(a, "transform").is_none()) => {
+                "Input" => {
+                    let is_written = argument.is_none_or(|argument| {
+                        ast::is_string_literal_like(argument)
+                            || argument.kind() == SyntaxKind::ObjectLiteralExpression
+                                && argument
+                                    .properties()
+                                    .iter()
+                                    .all(|property| property.kind() != SyntaxKind::SpreadAssignment)
+                    });
+                    let accepted = match argument.and_then(|a| option(a, "transform")) {
+                        // A transform takes other types than the member has.
+                        Some(transform) => {
+                            let declared = (transform.kind() == SyntaxKind::ArrowFunction)
+                                .then(|| transform.parameters().first()?.type_node())
+                                .flatten()
+                                .filter(|&declared| is_closed(declared));
+                            Some(declared.map_or("any", |node| text_of(file, node)).to_string())
+                        }
+                        None if is_written => accepted_type(file, class, name, class_type),
+                        // Options from elsewhere can have a transform.
+                        None => Some("any".to_string()),
+                    };
+                    if let Some(accepted) = accepted {
+                        let key = quoted(&format!("ngAcceptInputType_{name}"));
+                        let _ = write!(result.accepted, "{key}: {accepted}; ");
+                    }
                     result.inputs.push((public, name));
                 }
                 "Output" => result.outputs.push((public, name)),
@@ -484,8 +632,9 @@ fn members(class: P<SyntaxNode>) -> Members {
         if callee.kind() != SyntaxKind::Identifier {
             continue;
         }
-        let alias = call.arguments().last().and_then(|&options| string_option(options, "alias"));
-        let public = alias.unwrap_or(name);
+        let Some(public) = public_name(call.arguments().last().copied(), name) else {
+            continue;
+        };
         match callee.text() {
             "input" => result.inputs.push((public.to_string(), name)),
             "model" => {

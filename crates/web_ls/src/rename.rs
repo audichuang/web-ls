@@ -59,7 +59,11 @@ pub fn in_inline_template(document: &Document, range: lsproto::Range) -> bool {
     let Some(property) = before.rfind("template:") else {
         return false;
     };
-    let value = before[property + "template:".len()..].trim_start();
+    let mut value = before[property + "template:".len()..].trim_start();
+    // `/* HTML */`
+    while let Some((_, rest)) = value.strip_prefix("/*").and_then(|rest| rest.split_once("*/")) {
+        value = rest.trim_start();
+    }
     value
         .chars()
         .next()

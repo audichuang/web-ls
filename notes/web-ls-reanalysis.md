@@ -52,6 +52,17 @@ on a shared Linux server, for up to 40 templates of each project, and the memory
 Most of the memory is there after the start: every template has the helper types, and a package's types get a generated
 file for the components in them.
 
+Checking attributes without brackets, before and after, measured the same way, while other work kept the server busy
+(load 10 to 22 on 20 threads). The rounds differ more than the two versions:
+
+| project | before | after | memory |
+| --- | --- | --- | --- |
+| realworld | 5.3 / 5.5 / 4.5 | 5.8 / 4.4 / 5.4 | 101 → 105 MB |
+| jira-clone (NG-ZORRO) | 4.9 / 4.6 / 6.1 | 5.6 / 5.3 / 6.4 | 170 → 173 MB |
+| ng-matero (Material) | 7.9 / 5.9 / 4.2 | 13.0 / 3.9 / 5.0 | 187 → 193 MB |
+| dspace-angular | 14.2 / 19.3 / 16.7 | 14.8 / 14.7 / 18.1 | 369 → 382 MB |
+| openMF web-app (Material) | 21.5 / 26.1 / 27.6 | 23.2 / 24.2 / 28.0 | 679 → 710 MB |
+
 ## Measured and rejected (do not redo)
 
 - The user-interactive quality of service class for the server's threads: no difference with any pause.
