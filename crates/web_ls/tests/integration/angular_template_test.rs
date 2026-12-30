@@ -17,13 +17,15 @@ const HEAD: &str = "app/views/head.html";
 const FOOT: &str = "app/pages/foot.html";
 
 fn project(files: &[(&str, &str)]) -> Project {
+    let config =
+        CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
     let mut all = vec![
         ("package.json", r#"{"dependencies":{"@angular/core":"^20.0.0"}}"#),
         (
             "node_modules/@angular/core/index.d.ts",
             "export declare function Component(options: any): (target: any) => any\n",
         ),
-        ("tsconfig.json", CONFIG),
+        ("tsconfig.json", &config),
     ];
     all.extend_from_slice(files);
     Project::new(&all)
