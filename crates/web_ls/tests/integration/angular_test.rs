@@ -408,7 +408,7 @@ fn inputs_outputs_and_pipes() {
 /// Types as the Angular compiler writes them. `ui-old` has the format of its versions before 16.
 const UI_PACKAGE: &str = "import * as i0 from '@angular/core'
 declare class Panel {
-  title: string
+  protected constructor(); title: string
   get open(): boolean
   set open(value: boolean)
   static ngAcceptInputType_open: boolean | ''
@@ -481,7 +481,7 @@ fn components_of_packages() {
         ),
         (
             "<ui-old [rows]=\"users\" [by]=\"find\" [label]=\"count\" /><ui-old [rows]=\"count\" />",
-            vec!["2345 count", "2345 count"],
+            vec!["2345 count", "2345 count", "2345 find"],
         ),
         // A directive has inputs of other names than its selector, and so does the element it is on.
         (
@@ -1548,6 +1548,24 @@ fn structural_directives_without_strict_templates() {
 }
 
 #[test]
+fn values_of_structural_directives_without_strict_templates() {
+    // Neither what one takes itself nor what its other inputs take.
+    let template = "<p *appKind=\"count\"></p><p *appEach=\"let u of count\"></p><p *appPlain=\"let a; flag: nope\"></p>";
+    let card = format!("{CARD}{}", STRUCTURAL.split_once('\n').unwrap().1);
+    for (is_strict, expected) in
+        [(false, vec!["2339 nope"]), (true, vec!["2339 nope", "2345 count", "2345 count"])]
+    {
+        let option = format!(
+            "{{\"angularCompilerOptions\": {{ \"fullTemplateTypeCheck\": true, \"strictTemplates\": {is_strict} }}, "
+        );
+        let config = CONFIG.replacen('{', &option, 1);
+        let mut found = errors(declared(&format!("/*|*/{template}\n"), CLASS, &card, &config));
+        found.sort();
+        assert_eq!(found, expected, "{is_strict}");
+    }
+}
+
+#[test]
 fn views_without_strict_templates() {
     // Every place an expression can be in: `a` is always checked, `b` is in a view of its own.
     let template = "<p [title]=\"b1\" *ngIf=\"a1\">{{ b2 }}</p>{{ a2 }}
@@ -1731,6 +1749,161 @@ fn generic_components() {
         errors(project(&[(TEMPLATE, &format!("/*|*/{template}\n")), (COMPONENT.0, &class)]));
     found.sort();
     assert_eq!(found, ["2339 nope", "2339 nope", "2341 secret", "2345 count"]);
+}
+
+#[test]
+fn inputs_tell_type_parameters() {
+    let card = format!(
+        "{}
+interface Box<T> {{ get(): T; set(value: T): void }}
+@Component({{ selector: 'app-rows', template: '' }})
+export class Rows<T> {{
+  @Input() items: T[] = []; @Input() box?: Box<T>; @Input() by?: (item: T) => boolean
+  @Output() chosen = new EventEmitter<T>()
+}}
+@Component({{ selector: 'app-keys', template: '' }})
+export class Keys<T extends {{ id: number }}, K = string> {{
+  items = input.required<T[]>(); by = input.required<(item: T) => K>()
+  @Output() chosen = new EventEmitter<T>(); @Output() key = new EventEmitter<K>()
+}}
+@Component({{ selector: 'app-more', template: '' }})
+export class More<U> extends Rows<U> {{ @Input() other?: U; @Output() others = new EventEmitter<U>() }}
+@Component({{ selector: 'app-tabs', template: '' }})
+export class Tabs<T extends string> {{ @Input() tab!: T; @Input() tabs: T[] = []; @Output() chosen = new EventEmitter<T>() }}
+@Component({{ selector: 'app-field', template: '' }})
+export class Field<T, K extends keyof T> {{ @Input() item!: T; @Input() field!: K; @Output() chosen = new EventEmitter<T[K]>() }}
+@Component({{ selector: 'app-named', template: '', inputs: ['size', 'items: rows'], outputs: ['done: chosen'] }})
+export class Named<T> {{ size = 1; items: T[] = []; done = new EventEmitter<T>() }}
+@Directive({{ selector: '[appBox]' }})
+export class BoxOf<T> {{ @Input() appBox!: Box<T>; @Output() opened = new EventEmitter<T>() }}
+@Directive({{ selector: '[appEach][appEachOf]' }})
+export class Each<T> {{ @Input() appEachOf!: T[]; @Input() appEachBy?: (item: T) => unknown; @Input() appEach?: string }}
+type Mode = 'a' | 'b'
+@Directive({{ selector: '[keys]' }})
+export class KeysOf<T> {{
+  @Input() keys!: T; @Input() by!: (key: keyof T) => void
+  @Output() keyed = new EventEmitter<keyof T>(); @Output() told = new EventEmitter<T extends string ? string : number>()
+}}
+@Component({{ selector: 'app-answer', template: '' }})
+export class Answer<D, R = boolean> {{ @Input() data!: D; @Output() closed = new EventEmitter<R>() }}
+@Component({{ selector: 'app-tuple', template: '' }})
+export class Tuple<const T extends readonly unknown[]> {{ @Input() items!: T; @Output() first = new EventEmitter<T[0]>() }}
+@Component({{ selector: 'app-panel', template: '' }})
+export class Panel<D> {{ got!: D }}
+@Directive({{ selector: 'input[appPick]' }})
+export class PickInput<D> {{ @Input() appPick!: Panel<D>; @Input() from!: D | null; @Output() picked = new EventEmitter<D>() }}
+@Component({{ selector: 'app-copied', template: '' }})
+export class Copied<T> {{ data: T[] = []; @Input() get items(): T[] {{ return this.data }} set items(v: readonly T[]) {{}} }}
+@Component({{ selector: 'app-meter', template: '' }})
+export class Meter {{ now!: InputSignal<number>; @Input() get source(): InputSignal<number> {{ return this.now }} set source(v: InputSignal<number>) {{}} }}
+@Component({{ selector: 'app-grid', template: '' }})
+export class Grid<T> {{ @Input() rows!: T[]; @Output() sorted = new EventEmitter<keyof T>() }}
+@Component({{ selector: 'app-dialog', template: '' }})
+export class Dialog<K extends 'ask' | 'tell'> {{ @Input() id!: K; @Output() closed = new EventEmitter<K extends 'ask' ? number : string>() }}
+@Component({{ selector: 'app-choice', template: '' }})
+export class Choice<T = string> {{ now!: T; @Input() get value(): T {{ return this.now }} set value(v: T) {{ this.now = v }} @Output() chosen = new EventEmitter<T>() }}
+@Component({{ selector: 'app-toggle', template: '', inputs: [{{ name: 'active', transform: (value: boolean | '') => !!value }}, 'when'] }})
+export class Toggle {{ get active(): boolean {{ return false }} set active(v: boolean) {{}} get when(): string {{ return '' }} set when(v: string | Intl.Locale) {{}} }}
+@Component({{ selector: 'app-dashed', template: '' }})
+export class Dashed<T extends string> {{ @Input() tab!: T; @Input('other-tabs') others!: T[]; @Output() chosen = new EventEmitter<T>() }}
+@Directive({{ selector: '[present]' }})
+export class Present<T> {{ @Input() present!: T; static ngTemplateGuard_present<T>(d: Present<T>, v: unknown): v is NonNullable<T> {{ return true }} }}
+export interface 中A {{ id: number }}
+@Component({{ selector: 'app-any', template: '', inputs: ['wide'] }})
+export class Any<T> {{ @Input() any!: T; get wide(): boolean {{ return false }} set wide(v: boolean | '') {{}}; @Output() chosen = new EventEmitter<T>() }}
+@Component({{ selector: 'app-mode', template: '' }})
+export class ModeBox<T extends Mode> {{ @Input() mode!: T; @Output() chosen = new EventEmitter<T>() }}
+@Component({{ selector: 'app-escaped', template: '' }})
+export class Escaped<T extends 中\\u0041> {{ @Input() item!: T; @Output() chosen = new EventEmitter<T>() }}
+@Directive({{ selector: '[value]' }})
+export class ValueOf<T> {{ @Input() value!: T; @Output() pickedKey = new EventEmitter<keyof T>() }}
+@Pipe({{ name: 'only' }})
+export class OnlyPipe<T> {{ transform(items: T[], by: (item: T) => boolean): T[] {{ return items }} }}
+",
+        CARD.replace("input, model }", "input, model, InputSignal }")
+    );
+    let class = CLASS.replace(
+        "count = 1",
+        "count = 1; box!: { get(): User; set(value: User): void }; idOf = (item: { id: number }) => item.id
+  isUser = (user: User) => true; isText = (text: string) => true; text(value: string) {}
+  tab(value: 'a' | 'b') {} key(value: 'id' | 'name') {} signal!: InputSignal<number>",
+    ).replace("import { Component }", "import { Component, InputSignal }");
+    let strict =
+        CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
+    for (template, expected) in [
+        // Right: what comes out is what is put in.
+        (
+            "<app-rows [items]=\"users\" [box]=\"box\" [by]=\"isUser\" (chosen)=\"select($event)\" /><app-rows [box]=\"box\" />
+             <app-keys [items]=\"users\" [by]=\"idOf\" (chosen)=\"select($event)\" (key)=\"count = $event\" />",
+            vec![],
+        ),
+        // Nothing tells it, so it can be anything.
+        (
+            "<app-rows (chosen)=\"text($event)\" /><app-rows [items]=\"[]\" (chosen)=\"text($event)\" />
+             <app-rows [items]=\"loose\" (chosen)=\"text($event)\" />",
+            vec![],
+        ),
+        ("<app-rows [items]=\"users\" (chosen)=\"text($event)\" />", vec!["2345 $event"]),
+        ("<app-rows [box]=\"box\" (chosen)=\"text($event)\" />", vec!["2345 $event"]),
+        (
+            "<app-keys [items]=\"users\" [by]=\"idOf\" (chosen)=\"text($event)\" (key)=\"text($event)\" />",
+            vec!["2345 $event", "2345 $event"],
+        ),
+        ("<app-rows [items]=\"count\" (chosen)=\"text($event)\" />", vec!["2345 count"]),
+        ("<app-rows *ngFor=\"let u of users\" [items]=\"[u]\" (chosen)=\"text($event)\" />", vec!["2345 $event"]),
+        // What a function takes tells it, too, and is checked against what the others tell.
+        ("<app-rows [items]=\"users\" [by]=\"isText\" />", vec!["2345 users"]),
+        ("<app-rows [by]=\"isUser\" (chosen)=\"text($event)\" />", vec!["2345 $event"]),
+        // Two inputs, of the class and of one that it extends, and what comes out of that.
+        ("<app-more [items]=\"[{ id: 1 }]\" [other]=\"users[0]\" (chosen)=\"text($event)\" />", vec!["2345 $event", "2741 { id: 1 }"]),
+        ("<app-more [items]=\"users\" (chosen)=\"select($event)\" />", vec![]),
+        // Strings stay what they are if the parameter is for strings. Without brackets they tell it, too.
+        ("<app-tabs tab=\"a\" (chosen)=\"count = $event\" />", vec!["2322 count"]),
+        ("<app-tabs [tab]=\"'a'\" [tabs]=\"['a', 'b']\" (chosen)=\"text($event)\" />", vec![]),
+        ("<app-tabs [tab]=\"count\" />", vec!["2345 count"]),
+        ("<app-field [item]=\"users[0]\" field=\"id\" (chosen)=\"text($event)\" />", vec!["2345 $event"]),
+        ("<app-field [item]=\"users[0]\" [field]=\"'nope'\" />", vec!["2345 'nope'"]),
+        ("<app-tabs [tabs]=\"['a', 'b']\" [tab]=\"'a'\" (chosen)=\"tab($event); count = $event\" />", vec!["2322 count"]),
+        // An entity stands for another text, and a type that is not exported cannot be named.
+        ("<app-tabs tab=\"a&amp;b\" (chosen)=\"tab($event)\" /><app-mode mode=\"a\" (chosen)=\"tab($event)\" />", vec![]),
+        ("<app-escaped [item]=\"users[0]\" (chosen)=\"text($event)\" />", vec!["2345 $event"]),
+        // An input that is no signal takes one as any other value.
+        ("<app-any [any]=\"signal\" (chosen)=\"text($event)\" />", vec!["2345 $event"]),
+        ("<p [value]=\"users[0]\" (pickedKey)=\"key($event); text($event); count = $event\"></p>", vec!["2322 count"]),
+        // What a setter takes, for an input in the options, too.
+        ("<app-any wide /><app-any [wide]=\"count\" />", vec!["2345 count"]),
+        ("<app-choice [value]=\"count\" (chosen)=\"text($event)\" />", vec!["2345 $event"]),
+        ("<app-toggle active when=\"a\" /><app-toggle [active]=\"count\" />", vec!["2345 count"]),
+        ("<app-dashed tab=\"a\" [other-tabs]=\"['a', 'b']\" (chosen)=\"tab($event); hidden = $event === 'b' ? 'b' : 'c'\" />", vec![]),
+        ("<app-copied [items]=\"fixed\" /><app-copied [items]=\"count\" />", vec!["2345 count"]),
+        ("<app-meter [source]=\"signal\" /><app-meter [source]=\"count\" />", vec!["2345 count"]),
+        ("<app-grid bind-rows=\"users\" (sorted)=\"key($event); count = $event\" />", vec!["2322 count"]),
+        ("<app-dialog id=\"ask\" (closed)=\"count = $event; hidden = $event\" />", vec!["2322 hidden"]),
+        // The parameters of a component with a name are `any`, and with it those of what gets it.
+        ("<input [appPick]=\"p\" [from]=\"user\" (picked)=\"text($event)\"><app-panel #p />", vec![]),
+        ("<input [appPick]=\"loose\" [from]=\"users[0]\" (picked)=\"text($event)\">", vec!["2345 $event"]),
+        // What is computed from a parameter is not known without it.
+        ("<p [appBox]=\"box\" [keys]=\"users[0]\" [by]=\"key\" (keyed)=\"key($event)\" (told)=\"count = $event\"></p>", vec![]),
+        ("<p [keys]=\"users[0]\" (keyed)=\"count = $event\" (told)=\"hidden = $event\"></p>", vec!["2322 count", "2322 hidden"]),
+        ("<app-answer [data]=\"user\" (closed)=\"count = $event\" />", vec!["2322 count"]),
+        ("<app-tuple [items]=\"['a']\" (first)=\"hidden = $event === 'b' ? 'b' : 'c'\" />", vec!["2367 $event === 'b'"]),
+        // Each directive has its own instance, also in what is known in a handler.
+        (
+            "<p *present=\"user\"><b *present=\"loose ? hidden : null\" (click)=\"select(user); text(user)\"></b></p>",
+            vec!["2345 user"],
+        ),
+        // The names are in the options of the decorator.
+        ("<app-named [rows]=\"users\" [size]=\"hidden\" (chosen)=\"text($event)\" />", vec!["2345 $event", "2345 hidden"]),
+        // Directives, next to a component and with their own syntax.
+        ("<app-rows [items]=\"fixed\" /><app-rows [appBox]=\"box\" (opened)=\"text($event)\" />", vec!["2345 $event", "4104 fixed"]),
+        ("<p *appEach=\"let u of count\"></p><p *appEach=\"let u of users; by: isText\"></p>", vec!["2345 count", "2345 users"]),
+        // The class of a pipe has no inputs.
+        ("{{ (users | only: isUser)[0] }}", vec![]),
+    ] {
+        let mut found = errors(declared(&format!("/*|*/{template}\n"), &class, &card, &strict));
+        found.sort();
+        assert_eq!(found, expected, "{template}");
+    }
 }
 
 #[test]
