@@ -9,7 +9,7 @@ use web_mapper::is_pipe;
 
 use crate::data;
 use crate::document::Document;
-use crate::rename::{in_inline_template, offsets};
+use crate::rename::offsets;
 
 /// `noPropertyAccessFromIndexSignature`, which templates have no other way to satisfy.
 const INDEX_SIGNATURE: i32 = 4111;
@@ -18,6 +18,9 @@ const INDEX_SIGNATURE: i32 = 4111;
 /// is for arrays that are `readonly`.
 const NOT_ASSIGNABLE: [i32; 14] =
     [2322, 2345, 2353, 2375, 2379, 2559, 2560, 2561, 2739, 2740, 2741, 2769, 2820, 4104];
+
+/// The error of `satisfies`, which the code of a template has only for attributes without brackets.
+const ATTRIBUTE: i32 = 1360;
 
 /// It does not depend on the types of the arguments.
 const ARGUMENT_COUNT: i32 = 2554;
@@ -96,11 +99,18 @@ pub fn filter(
     let Some(document) = document(text) else {
         return;
     };
+    let templates = if is_file { Vec::new() } else { web_mapper::inline_templates(file) };
     let mut checks = None;
     diagnostics.retain(|diagnostic| {
         let code = code(diagnostic);
-        if !is_file && !in_inline_template(&document, diagnostic.range) {
+        let (start, end) = offsets(&document, diagnostic.range);
+        if !is_file && !templates.iter().any(|(_, text)| text.start <= start && end <= text.end) {
             return true;
+        }
+        if code == ATTRIBUTE {
+            let checks = checks.get_or_insert_with(|| Checks::of(ls));
+            let is_bound = document.text[start..end].contains("{{");
+            return checks.inputs && (checks.attributes || is_bound);
         }
         if code == INDEX_SIGNATURE {
             return false;
@@ -129,11 +139,7 @@ pub fn filter(
         let input =
             value_in(&document, diagnostic.range, "]=").filter(|_| problem == Problem::Value);
         let Some((value, _, range)) = input else {
-            if problem != Problem::Value || !is_attribute(&document, diagnostic.range) {
-                return true;
-            }
-            let checks = checks.get_or_insert_with(|| Checks::of(ls));
-            return checks.inputs && checks.attributes;
+            return true;
         };
         let checks = checks.get_or_insert_with(|| Checks::of(ls));
         if !checks.pipes && is_of_pipe(value, range.clone()) {
@@ -183,18 +189,6 @@ fn value_in<'a>(
         let value = document.text[from..].split(quote).next()?;
         (start <= from + value.len())
             .then(|| (value, from, start - from..end_offset.min(from + value.len()) - from))
-    })
-}
-
-/// Whether the range is in the value of `name="..."`, without substitutions.
-fn is_attribute(document: &Document, range: lsproto::Range) -> bool {
-    value_in(document, range, "=").is_some_and(|(value, start, _)| {
-        let name = document.text[..start - 2].rsplit(char::is_whitespace).next();
-        !value.contains("{{")
-            && name.is_some_and(|name| {
-                !name.is_empty()
-                    && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
-            })
     })
 }
 
