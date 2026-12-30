@@ -191,35 +191,6 @@ type Known = (&'static str, &'static [&'static str]);
 /// Why cases are not like Angular yet, and what differs in each. This has to change with what is fixed.
 const KNOWN: &[(&str, &[Known])] = &[
     (
-        "Templates are not read like Angular reads them in all cases",
-        &[
-            (
-                "should not allow references to the default content of ng-content",
-                &["no 10:7-12 2339 input"],
-            ),
-            (
-                "deferred blocks > should check `prefetch when` trigger expression",
-                &["no 6:51-65 2339 does_not_exist"],
-            ),
-            (
-                "deferred blocks > should check `hydrate when` trigger expression",
-                &["no 6:50-64 2339 does_not_exist"],
-            ),
-            (
-                "deferred blocks > should check that functions are invoked in `when` trigger",
-                &["no 5:27-31 2774 flag"],
-            ),
-            (
-                "deferred blocks > should check that functions are invoked in `prefetch when` trigger",
-                &["no 5:45-49 2774 flag"],
-            ),
-            (
-                "deferred blocks > should check that functions are invoked in `hydrate when` trigger",
-                &["no 5:35-39 2774 flag"],
-            ),
-        ],
-    ),
-    (
         "Bindings of the host (`host`, `@HostBinding` and `@HostListener`) are not checked",
         &[
             (

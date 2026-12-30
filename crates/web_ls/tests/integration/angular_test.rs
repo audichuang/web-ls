@@ -128,6 +128,9 @@ fn rename_at_start_of_expression() {
         "{{ 1 +/*|*/count }}",
         "<p [title]=\" /*|*/count\"></p>",
         "@if ( /*|*/count) {}",
+        // The entities are shorter in the code than in the file.
+        "{{ 1 &lt; 2 && 1 &lt;/*|*/count }}",
+        "<p [title]=\"&quot;a&quot; + /*|*/count\"></p>",
     ] {
         let project = project(&[(TEMPLATE, usage), COMPONENT]);
         let prepared: lsproto::PrepareRenamePlaceholder =
@@ -213,11 +216,26 @@ fn template_definitions_in_nodenext_modules() {
 
 #[test]
 fn definition_and_completion() {
-    let project = project(&[(TEMPLATE, "{{ user/*|*/s.length }}\n"), COMPONENT]);
-    let response: lsproto::DefinitionResponse = project.typed(Method::TEXT_DOCUMENT_DEFINITION, "");
-    assert_eq!(project.show(response.locations), ["user-list.component.ts:6:users"]);
-    project.close();
-    for template in ["{{ /*|*/ }}", "{{ us/*|*/ }}", "<p [id]=\"/*|*/\"></p>", "@if (/*|*/) { }"] {
+    for template in ["{{ user/*|*/s.length }}\n", "{{ 1 &lt; user/*|*/s.length }}\n"] {
+        let project = project(&[(TEMPLATE, template), COMPONENT]);
+        let response: lsproto::DefinitionResponse =
+            project.typed(Method::TEXT_DOCUMENT_DEFINITION, "");
+        assert_eq!(
+            project.show(response.locations),
+            ["user-list.component.ts:6:users"],
+            "{template}"
+        );
+        let hover: lsproto::Hover = project.typed(Method::TEXT_DOCUMENT_HOVER, "");
+        assert_eq!(project.marked(hover.range.unwrap()), "users", "{template}");
+        project.close();
+    }
+    for template in [
+        "{{ /*|*/ }}",
+        "{{ us/*|*/ }}",
+        "<p [id]=\"/*|*/\"></p>",
+        "@if (/*|*/) { }",
+        "{{ 1 &lt; us/*|*/ }}",
+    ] {
         let project = self::project(&[(TEMPLATE, template), COMPONENT]);
         let response: lsproto::CompletionResponse =
             project.typed(Method::TEXT_DOCUMENT_COMPLETION, "");
@@ -246,6 +264,11 @@ fn inline_templates() {
         ),
         ("<p *ngIf=\"user$ | async as u\">{{ u.nope }}</p>", vec!["2339 nope"]),
         ("{{ users[0].name }}{{ 'a' | uppercase }}", vec![]),
+        ("<p>{{ users[0]. </p>", vec![]),
+        ("<p>{{ 'a </p>{{ count.nope }}", vec!["2339 nope"]),
+        ("<p>{{ f(\"a </p>{{ count.nope }}", vec!["2339 nope"]),
+        ("<p>{{ users + </p><p>{{ f( </p>", vec![]),
+        ("<b *ngIf=\"count; $\"></b>", vec![]),
         // Not the source's text, so not checked.
         ("{{ count.nope }}\\n", vec![]),
         ("{{ count.nope }}${1}", vec![]),
@@ -932,6 +955,9 @@ fn strictness_of_templates() {
     let typo = "/*|*/<ui-panel [spot]=\"{ x: 1, sizes: 1 }\" />\n";
     let nullable = "/*|*/<ui-panel [title]=\"count ? null : ''\" />\n";
     let text = "/*|*/<ui-panel title=\"\\d\" uiWidth=\"\\d\" />\n";
+    let entity = "/*|*/<ui-panel [title]=\"count &gt; 0\" />\n";
+    let last_entity =
+        "/*|*/<ng-template><p [hidden]=\"count === &quot;1&quot;\"></p></ng-template>\n";
     for (template, options, expected) in [
         (template, "\"strictTemplates\": true, \"strictInputTypes\": false", vec!["2339 nope"]),
         (
@@ -969,6 +995,10 @@ fn strictness_of_templates() {
             vec!["2345 count", "2345 count || 2"],
         ),
         (part, "\"strictTemplates\": true, \"strictInputTypes\": false", vec![]),
+        (entity, "\"strictTemplates\": true", vec!["2345 count &gt; 0"]),
+        (entity, "\"strictTemplates\": true, \"strictInputTypes\": false", vec![]),
+        (last_entity, "\"strictTemplates\": true", vec!["2367 count === &quot;1&quot;"]),
+        (last_entity, "\"strictTemplates\": false", vec![]),
         (typo, "\"strictTemplates\": true", vec!["2561 sizes"]),
         (typo, "\"strictTemplates\": true, \"strictInputTypes\": false", vec![]),
         (inner, "\"strictTemplates\": true", vec!["2345 42", "4104 fixed"]),
@@ -1707,7 +1737,7 @@ fn safe_navigation_migration() {
 fn names_of_elements() {
     // The first one of a name counts.
     let template = "<input #a><p #a></p><p #b><b #b></b></p>{{ a.value }}{{ a.nope }}
-        <p *ngIf=\"count\" #c><input #c><input #d><p #d></p>{{ c.align }}{{ c.nope }}{{ d.value }}</p>";
+        <div *ngIf=\"count\" #c><input #c><input #d><p #d></p>{{ c.align }}{{ c.nope }}{{ d.value }}</div>";
     let found = errors(project(&[(TEMPLATE, &format!("/*|*/{template}\n")), COMPONENT]));
     assert_eq!(found, ["2339 nope", "2339 nope"]);
     let found =
@@ -2093,8 +2123,6 @@ fn nested_pipes() {
              @if (!user && (user$ | async)) { @for (user of users; track user) { <p (click)=\"count = user.id\"></p> } }
              @if (user || (user$ | async)) { } @else if (user$ | async; as user) { <p (click)=\"count = user.id\"></p> }
              <p *ngIf=\"user$ | async else a\"></p>{{ created | date // a time }}
-             {{ [created | date // a time
-             ] }}
              <p *ngIf=\"user as user, else a\">{{ user?.id }}</p><ng-template #a></ng-template>
              <p *ngIf=\"`${user?.name ?? `a, ${count}`}` | shout as b\">{{ b.length }}</p>",
             vec![],

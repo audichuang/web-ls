@@ -5,6 +5,7 @@
 
 mod angular;
 mod angular_facts;
+mod angular_html;
 mod angular_selector;
 mod angular_types;
 mod astro;
@@ -15,6 +16,7 @@ mod scope;
 mod svelte;
 mod vue;
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use tsrs_ast::{
@@ -202,6 +204,18 @@ pub fn embedded(file: P<SourceFile>, options: u32) -> Vec<MappedResult> {
     angular_types::declarations(file, options).into_iter().chain(templates).map(mapped).collect()
 }
 
+/// What is written like an expression in the templates of a file, which is one or a module, and is only text for Angular, as
+/// nothing ends it. It is translated for completion.
+pub fn unfinished(file: P<SourceFile>) -> Vec<Range<usize>> {
+    let files = std::iter::once(file).chain(file.supplemental_source_files().iter().copied());
+    let directives = files.flat_map(|file| file.diagnostic_directives());
+    let ranges = directives.filter_map(|directive| {
+        let range = directive.original_range;
+        Some(range.source_pos()? as usize..range.source_end()? as usize)
+    });
+    ranges.filter(|range| !range.is_empty()).collect()
+}
+
 /// What Angular checks in the templates of a project, as bits.
 pub fn options(files: &dyn ConfigFiles, config: &str) -> u32 {
     Options::of(files, config).0
@@ -241,6 +255,12 @@ fn diagnostic_directives(output: &Output) -> Vec<MappedDiagnosticDirective> {
         // Mistakes in the syntax are found before this, and are shown.
         let unchecked = output.code.unchecked.iter();
         diagnostic_directives.extend(unchecked.map(|range| ignore(range.start, range.end)));
+        // For `unfinished`: this alone ignores nothing.
+        let unfinished = output.code.unfinished.iter();
+        diagnostic_directives.extend(unfinished.map(|span| MappedDiagnosticDirective {
+            original_range: TextRange::new(span.start, span.end),
+            ..ignore(0, 0)
+        }));
     } else {
         diagnostic_directives.push(ignore(0, end));
     }

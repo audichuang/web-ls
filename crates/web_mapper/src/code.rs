@@ -77,6 +77,8 @@ pub struct Code {
     pub segments: Vec<Segment>,
     /// Ranges of the text that only have to be right in their syntax.
     pub unchecked: Vec<Range<u32>>,
+    /// Parts of the source that are translated, but are no code there: also their syntax does not have to be right.
+    pub unfinished: Vec<Span>,
 }
 
 impl Code {
@@ -191,6 +193,7 @@ impl Code {
             text: String::with_capacity(self.text.len() + edits.len() * 16),
             segments: Vec::with_capacity(self.segments.len() + edits.len() * 2),
             unchecked: Vec::new(),
+            unfinished: self.unfinished,
         };
         let mut segments = self.segments.iter().copied().peekable();
         let mut position = 0;
