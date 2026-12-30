@@ -1857,6 +1857,20 @@ fn names_of_elements() {
 }
 
 #[test]
+fn plurals_in_blocks() {
+    // The braces of the cases are not those of the block.
+    let template = "@if (count) { {count, plural, =1 {one} other {{{ count }} of {{ a }}}} } @else { {{ b }} }
+        <p>{c, select, x {<b [title]=\"no\">{{ d }}</b>} other {{e, plural, =0 {{{ f }}} other {}}}}</p>{{ g }}
+        {count, plural, other {<!-- {{ no }} } --><b title=\"{no, select, other {<!--}}\" id=\"a{{ h }}\">{{ i }}</b>}}";
+    let mut found = errors(project(&[(TEMPLATE, &format!("/*|*/{template}\n")), COMPONENT]));
+    found.sort();
+    assert_eq!(
+        found,
+        ["2339 a", "2339 b", "2339 c", "2339 d", "2339 e", "2339 f", "2339 g", "2339 h", "2339 i"]
+    );
+}
+
+#[test]
 fn let_inside_elements() {
     // It belongs to the view, not to the element.
     let template = "<p><b>@let a = count; {{ a }}</b></p>{{ a.nope }}<p *ngIf=\"a\">@let b = a; {{ b }}</p>{{ b }}";
