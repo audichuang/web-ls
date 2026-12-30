@@ -1,4 +1,5 @@
 // The servers and services web-ls is compared with, behind one interface: `open`, `ask` and `kill`.
+import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -125,6 +126,35 @@ class Services {
   kill() {}
 }
 
+/** The JSON service with the schemas of the two files that web-ls knows. */
+class Json {
+  constructor(getLanguageService) {
+    this.texts = new Map();
+    this.service = getLanguageService({ schemaRequestService: async () => "{}" });
+    const schema = (name) => JSON.parse(fs.readFileSync(path.join(HERE, `schemas/${name}.json`), "utf8"));
+    const schemas = ["package", "tsconfig"].map((name) => ({ uri: `schema:${name}`, fileMatch: [`${name}.json`], schema: schema(name) }));
+    this.service.configure({ schemas });
+  }
+
+  async open(uri, text) {
+    const { TextDocument } = require("vscode-languageserver-textdocument");
+    const document = TextDocument.create(uri, "json", 1, text);
+    this.texts.set(uri, { document, tree: this.service.parseJSONDocument(document) });
+  }
+
+  async ask(method, { textDocument: { uri }, position }) {
+    const { document, tree } = this.texts.get(uri);
+    const answers = {
+      completion: () => this.service.doComplete(document, position, tree),
+      hover: () => this.service.doHover(document, position, tree),
+    };
+    const result = await answers[method]?.();
+    return result ? [result] : [];
+  }
+
+  kill() {}
+}
+
 const client = async (name, argv, root, { options, settings, before } = {}) => {
   const started = new Client(name, argv, { settings, timeout: 60000, cwd: root });
   before?.(started);
@@ -183,5 +213,6 @@ export const REFERENCES = {
   scss: async () => new Services("scss"),
   less: async () => new Services("less"),
   html: async () => new Services("html"),
+  json: async () => new Json((await import("vscode-json-languageservice")).getLanguageService),
 };
 

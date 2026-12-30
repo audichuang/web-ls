@@ -32,6 +32,10 @@ jobs:
       - run: cargo build --locked -p web_cli
       - run: npm ci --ignore-scripts --prefix tools/compare
       - run: node tools/compare.mjs
+      - if: always()
+        run: |
+          npm install --global pnpm@10.33.0
+          node tools/compare-projects.mjs
       # The seed is in the output, and the edits that lead to a failure are in the files.
       - if: always()
         run: node tools/fuzz.mjs --seconds 600

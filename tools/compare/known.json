@@ -32,33 +32,12 @@
     "reason": "The parts of a component or a page have no other name."
   },
   {
-    "question": ".* (rename|references) (from|lib)(#\\d)?",
+    "question": ".* rename (from|lib|vue|astro|svelte)(#\\d)?|astro .* references (from|lib)(#\\d)?|.* rename Child#2",
     "reason": "A path is changed by moving the file."
   },
   {
     "question": "(typescript|angular) .* (rename|documentHighlight) (ul|li)(#\\d)?",
     "reason": "The TypeScript compiler's language service does not rename tags of JSX; editing them together works."
-  },
-  {
-    "question": "angular .* rename (users|User)(#\\d)?",
-    "reason": "An imported name gets an alias, as the TypeScript compiler's language service does it by default."
-  },
-  {
-    "question": "angular a.component.ts (references|documentHighlight) .*",
-    "fact": "src/a.component.ts:(6:1[45]|7:\\d+)",
-    "reason": "The other server finds the template's string as well as the name in it, and `null` as a name."
-  },
-  {
-    "question": "angular a.component.ts references click",
-    "reason": "The event's declaration is in a library."
-  },
-  {
-    "question": "angular a.component.ts (hover|definition) (p|i|b|span|click|track|empty)(#\\d)?",
-    "reason": "Gap: templates in the component's file have no help for elements and blocks; those in files of their own do."
-  },
-  {
-    "question": "angular a.component.ts (documentSymbol|diagnostic)",
-    "reason": "Gap: the outline lacks templates in the component's file, and a pipe that is not imported is not reported."
   },
   {
     "question": "(vue|svelte|astro) .* documentSymbol",
@@ -129,5 +108,73 @@
     "question": "svelte completion .*",
     "fact": "(.*:|(on|bind):.*|await :then|[a-z-]+|\"aria-.*|.*\\?|:global\\(\\)|g)",
     "reason": "Listeners in the form before version 5 are offered after `on:`; attributes are offered whatever directive was started."
+  },
+  {
+    "question": "angular .* rename (users|User|input|output|required|emit|length)(#\\d)?",
+    "reason": "An imported name gets an alias, as the TypeScript compiler's language service does it by default, and names of libraries are not renamed."
+  },
+  {
+    "question": "angular .* (definition|references) (p|i|b|span|button|input|click)(#\\d)?",
+    "reason": "The declarations of elements and events are in libraries."
+  },
+  {
+    "question": "angular .* references null(#\\d)?",
+    "reason": "A keyword is no name."
+  },
+  {
+    "question": "angular .* (references|definition|hover|rename) (large|export|class|red|color|row|track)(#\\d)?",
+    "reason": "Words of a value, or keywords."
+  },
+  {
+    "question": "angular completion template: `<(app-)?¦`,",
+    "reason": "Components that need an import are offered when more is typed, and never the component itself."
+  },
+  {
+    "question": "(vue|svelte|astro) completion .*",
+    "fact": "(ɵ.*|\\{keyAlias\\}|Ch[a-z]+[A-Z]\\w*|Type)",
+    "reason": "Names of libraries that the file would have to import."
+  },
+  {
+    "question": "package completion .*",
+    "fact": "(licenses|engineStrict|preferGlobal|dist|readme|esnext|jspm|ava|release|jscpd|madge|nodemonConfig|quikrun|stackblitz|allowScripts)",
+    "reason": "Obsolete, or settings of tools that are rarely used."
+  },
+  {
+    "question": "tsconfig completion .*",
+    "fact": "(\"none\"|\"es3\"|null|ignoreDeprecations|watch|fallbackPolling|watchDirectory|watchFile|listFilesOnly|\"es2022.sharedmemory\"|force|buildOptions|contentMappers|ts-node)",
+    "reason": "TypeScript does not have it, or no more, or it is for the command line."
+  },
+  {
+    "question": "tsconfig completion .*ts-node.*",
+    "reason": "Settings of another tool."
+  },
+  {
+    "question": "angular completion .*",
+    "fact": "(\\[?ng[A-Z]\\w*\\]?|\\*ng[A-Z]\\w*)",
+    "reason": "Directives that need an import are offered when more is typed."
+  },
+  {
+    "question": "angular .* documentSymbol",
+    "fact": "(\\(template\\)|p|button|\\*ngIf .*)",
+    "reason": "The outline names elements with their classes, and not the template or the directives of an element."
+  },
+  {
+    "question": "angular completion .*size.*",
+    "fact": "'(large|small)'",
+    "reason": "The values of an input are offered in quotes: after the quote was typed."
+  },
+  {
+    "question": "angular completion .*",
+    "fact": "(\\[?ng[A-Z]\\w*\\]?|\\*ng[A-Z]\\w*|\\[align\\])",
+    "reason": "Directives that need an import are offered when more is typed. `align` is obsolete."
+  },
+  {
+    "question": "angular completion template: `<(p|app-child) (¦|\\(¦\\)).*",
+    "fact": "\\[\\w+\\]",
+    "reason": "Properties are offered after `[`."
+  },
+  {
+    "question": "angular completion template: `<p></¦`,",
+    "reason": "Only the open tag can be closed there."
   }
 ]

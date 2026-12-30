@@ -24,12 +24,14 @@ const LANGUAGES = {
   vue: { files: ["a.vue", "Child.vue"], cases: CASES.vue, file: "b.vue" },
   svelte: { files: ["a.svelte", "Child.svelte"], cases: CASES.svelte, file: "b.svelte" },
   astro: { files: ["a.astro", "Child.astro"], cases: CASES.astro, file: "b.astro" },
-  angular: { files: ["a.component.ts"], cases: CASES.ts, file: "b.component.ts" },
+  angular: { files: ["a.component.ts", "d.component.ts", "d.component.html"], cases: CASES.ts, file: "b.component.ts" },
   typescript: { files: ["a.ts", "a.tsx"], cases: [], file: "b.ts" },
   css: { files: ["a.css", "styles.css"], cases: CASES.css, file: "c.css" },
   scss: { files: ["a.scss"], cases: CASES.scss, file: "c.scss" },
   less: { files: ["a.less"], cases: CASES.less, file: "c.less" },
   html: { files: ["a.html"], cases: CASES.html, file: "c.html" },
+  package: { files: ["../package.json"], cases: CASES.package, file: "../package.json", only: ["hover"], service: "json" },
+  tsconfig: { files: ["../tsconfig.json"], cases: CASES.tsconfig, file: "../tsconfig.json", only: ["hover"], service: "json" },
   tailwind: { files: ["a.html"], cases: CASES.tailwind, file: "c.html", only: ["hover"] },
 };
 
@@ -49,6 +51,8 @@ function place(uri, { start }) {
   // Some include the mark of a name: `.card`, `{#each`.
   if (!texts.has(uri)) texts.set(uri, fs.readFileSync(path.join(PROJECT, file), "utf8"));
   const line = texts.get(uri).split("\n")[start.line] ?? "";
+  // The TypeScript server also finds the string that has the template.
+  if (file.endsWith(".ts") && line.slice(Math.max(0, start.character - 1), start.character + 1).includes("`")) return "";
   const skipped = /^[.#%@:&{</]*/.exec(line.slice(start.character))[0].length;
   return `${file}:${start.line + 1}:${start.character + skipped + 1}`;
 }
@@ -75,7 +79,7 @@ const FACTS = {
       .filter((label) => !/^:*-(moz|ms|o|webkit|khtml)-|^\d+[a-z%]+$| (relative|hue)$/.test(label)),
   diagnostic: (answer) =>
     answer.items.filter((item) => item.severity === 1).map((item) => `line ${item.range.start.line + 1}: ${item.message.split("\n")[0]}`),
-  documentSymbol: (answer) => flat(answer).map((symbol) => symbol.name.trim()),
+  documentSymbol: (answer) => flat(answer).map((symbol) => symbol.name.trim().replace(/^<(.*)>$/, "$1")),
   documentLink: (answer, uri) => answer.map((link) => lineOf(uri, link.range)),
 };
 
@@ -138,10 +142,12 @@ function summary(missing) {
 
 /** Asks both and returns the differences, as `[key, details]`. */
 async function compare(language, binary, { filter, extra, update }, accepted) {
-  const { files, cases, file: caseFile, only } = LANGUAGES[language];
-  const [own, other] = await Promise.all([webLs(binary, PROJECT), REFERENCES[language](PROJECT)]);
+  const { files, cases, file: caseFile, only, service = language } = LANGUAGES[language];
+  const [own, other] = await Promise.all([webLs(binary, PROJECT), REFERENCES[service](PROJECT)]);
   const found = [];
   let asked = 0;
+  // Without answers of the other one a comparison says nothing.
+  let unanswered = 0;
   const now = {};
   const check = async (key, name, params, uri, typed) => {
     if (filter && !`${language} ${key}`.includes(filter)) return;
@@ -162,6 +168,7 @@ async function compare(language, binary, { filter, extra, update }, accepted) {
     // The services for styles find each word at least where it is.
     const self = `${shown(uri)}:${params.position?.line + 1}:`;
     if (["references", "documentHighlight", "rename"].includes(name) && b.size === 1 && [...b][0].startsWith(self)) b.clear();
+    if (name === "completion" && b.size === 0) unanswered++;
     let missing = [...b].filter((fact) => !a.has(fact));
     if (name === "diagnostic") {
       // The words differ, the lines should not.
@@ -219,7 +226,7 @@ async function compare(language, binary, { filter, extra, update }, accepted) {
     own.kill();
     other.kill();
   }
-  return { found, asked, accepted: now };
+  return { found, asked, accepted: now, unanswered };
 }
 
 main(async () => {
@@ -260,10 +267,14 @@ main(async () => {
   for (const [key, { missing, of, own }] of all) {
     console.log(`${key}\n    missing ${missing.length} of ${of} (has ${own}): ${missing.slice(0, 15).join(", ")}`);
   }
-  for (const [language, { found, asked, accepted }] of results) {
-    console.log(`${language}: ${asked} questions, ${found.length} differences, ${Object.keys(accepted).length} accepted`);
+  for (const [language, { found, asked, accepted, unanswered }] of results) {
+    console.log(`${language}: ${asked} questions, ${found.length} differences, ${Object.keys(accepted).length} accepted, ${unanswered} completions unanswered by the other`);
   }
   console.log(`${all.length} differences are not accepted`);
+  for (const [language, { unanswered }] of results) {
+    const count = LANGUAGES[language].cases.length;
+    requireValue(options.filter || unanswered <= count / 2, `${language}: the other server answers too little`);
+  }
   if (!options.filter && languages.length === Object.keys(LANGUAGES).length) {
     for (const { used, question } of known) if (!used) console.log(`not needed any more: ${question.source}`);
   }

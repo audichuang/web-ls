@@ -1,0 +1,14 @@
+@for (user of users; track user.id) {
+  <p class="card" (click)="pick(user)">{{ user.name | uppercase }} 日本</p>
+} @empty {
+  <i></i>
+}
+@if (chosen; as own) {
+  <b [title]="own.name">{{ own.id }}</b>
+} @else {
+  <span [class.active]="users.length > 1">x</span>
+}
+<app-row [user]="users[0]" size="large" (select)="pick($event)" />
+<input #field type="text" [value]="chosen?.name ?? ''" (input)="search(field.value)" />
+@let count = users.length;
+{{ count.toFixed() }}

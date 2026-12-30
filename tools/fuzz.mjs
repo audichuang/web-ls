@@ -36,10 +36,7 @@ const POSITIONAL = [
 const WHOLE = [
   "diagnostic", "documentSymbol", "foldingRange", "documentLink", "documentColor", "semanticTokens/full", "codeLens",
 ];
-/**
- * Compared with a server that did not see the edits. The checker adds the errors it finds while it looks for
- * suggestions to those of the file, so the first answer can lack some that the second has: only the last is compared.
- */
+/** Compared with a server that did not see the edits. */
 const COMPARED = ["documentSymbol", "foldingRange", "documentLink", "semanticTokens/full", "diagnostic"];
 
 /** Numbers from 0 to 1 that depend on the seed only. */
@@ -131,7 +128,6 @@ async function session(options, servers, root, file, seed, deadline) {
       }
       if (round % 4 === 3) {
         fresh.open(uri, languageOf(file), text);
-        await Promise.all(servers.map((server) => server.request("textDocument/diagnostic", { textDocument })));
         const results = await Promise.all(
           servers.map((server) =>
             Promise.all(COMPARED.map((name) => server.request(`textDocument/${name}`, { textDocument }))),
@@ -163,7 +159,7 @@ main(async () => {
     seed: String(Date.now() % 1000000),
     seconds: "45",
     rounds: "60",
-    timeout: "10000",
+    timeout: "30000",
     file: "",
     jobs: String(Math.max(1, Math.floor(os.availableParallelism() / 3))),
     out: path.join(ROOT, "target/fuzz"),

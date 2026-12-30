@@ -1,0 +1,82 @@
+{
+  "svelte": [
+    {
+      "difference": "src/routes/article/[slug]/ArticleMeta.svelte:25 definition of action: (library) instead of src/routes/article/[slug]/ArticleMeta.svelte:25",
+      "reason": "The attribute of the element leads to the types of Svelte; the other one adds the place itself."
+    },
+    {
+      "difference": "src/routes/article/[slug]/Comment.svelte:24 definition of action: (library) instead of src/routes/article/[slug]/Comment.svelte:24",
+      "reason": "The attribute of the element leads to the types of Svelte; the other one adds the place itself."
+    },
+    {
+      "difference": "src/routes/article/[slug]/CommentInput.svelte:8 definition of action: (library) instead of src/routes/article/[slug]/CommentInput.svelte:8",
+      "reason": "The attribute of the element leads to the types of Svelte; the other one adds the place itself."
+    },
+    {
+      "difference": "src/routes/settings/+page.svelte:27 definition of method: (library) instead of src/routes/settings/+page.svelte:27",
+      "reason": "The attribute of the element leads to the types of Svelte; the other one adds the place itself."
+    }
+  ],
+  "astro": [
+    {
+      "difference": "src/components/LinkButton.astro:15 definition of text: none instead of src/components/LinkButton.astro:15",
+      "reason": "Part of a string with the name of a class, which no rule defines."
+    },
+    {
+      "difference": "src/styles/global.css:15 definition of button: none instead of src/styles/global.css:15",
+      "reason": "The other one leads from a selector to itself."
+    },
+    {
+      "difference": "src/styles/typography.css:104 definition of blockquote: none instead of src/styles/typography.css:104",
+      "reason": "The other one leads from a selector to itself."
+    },
+    {
+      "difference": "src/styles/typography.css:26 definition of code: none instead of src/styles/typography.css:26",
+      "reason": "The other one leads from a selector to itself."
+    }
+  ],
+  "vue": [
+    {
+      "difference": "src/components/AppPagination.vue:2 definition of data: none instead of src/components/AppPagination.vue:2",
+      "reason": "The start of the attribute `data-testid`, which nothing declares."
+    },
+    {
+      "difference": "src/components/AppPagination.vue:7 definition of active: public/main.css:471, public/main.css:472, public/main.css:488, public/main.css:525, public/main.css:535, public/main.css:536, public/main.css:537, public/main.css:578, public/main.css:621, public/main.css:661, public/main.css:701, public/main.css:777, public/main.css:778, public/main.css:779, public/main.css:846, public/main.css:847, public/main.css:848, public/main.css:849, public/main.css:850, public/main.css:851, public/main.css:898, public/main.css:978, public/main.css:979, public/main.css:980 instead of src/components/AppPagination.vue:7",
+      "reason": "The other one leads from a selector to itself."
+    },
+    {
+      "difference": "src/components/ArticleDetail.vue:2 definition of data: none instead of src/components/ArticleDetail.vue:2",
+      "reason": "The start of the attribute `data-testid`, which nothing declares."
+    }
+  ],
+  "angular": [
+    {
+      "difference": "src/app/features/article/components/article-meta.component.ts:19 definition of span: none instead of (library)",
+      "reason": "Elements and events are declared in libraries."
+    },
+    {
+      "difference": "src/app/features/article/pages/article/article.component.html:106 definition of defaultImage: src/app/shared/pipes/default-image.pipe.ts:4 instead of src/app/shared/pipes/default-image.pipe.ts:5",
+      "reason": "The class of the pipe rather than its method, a few lines below."
+    },
+    {
+      "difference": "src/app/features/article/pages/article/article.component.html:48 definition of markdown: src/app/shared/pipes/markdown.pipe.ts:8 instead of src/app/shared/pipes/markdown.pipe.ts:10",
+      "reason": "The class of the pipe rather than its method, a few lines below."
+    },
+    {
+      "difference": "src/app/features/article/pages/editor/editor.component.html:46 definition of keyup: none instead of (library)",
+      "reason": "Elements and events are declared in libraries."
+    },
+    {
+      "difference": "src/app/features/profile/pages/profile/profile.component.html:16 definition of defaultImage: src/app/shared/pipes/default-image.pipe.ts:4 instead of src/app/shared/pipes/default-image.pipe.ts:5",
+      "reason": "The class of the pipe rather than its method, a few lines below."
+    },
+    {
+      "difference": "src/app/features/profile/profile.routes.ts:26 definition of export: src/app/features/profile/profile.routes.ts:4 instead of src/app/features/profile/profile.routes.ts:26",
+      "reason": "A keyword."
+    },
+    {
+      "difference": "src/app/features/settings/settings.component.html:69 definition of click: none instead of (library)",
+      "reason": "Elements and events are declared in libraries."
+    }
+  ]
+}

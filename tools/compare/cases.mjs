@@ -163,6 +163,17 @@ export const CASES = {
     '<p style="color: ¦"></p>', "<style>a { ¦ }</style>", '<p class="card ¦"></p>', '<meta name="¦">', "<script>document.¦</script>",
     "<video ¦></video>", '<button type="¦"></button>', '<img loading="¦">',
   ],
+  package: [
+    '{ "¦" }', '{ "type": "¦" }', '{ "sc¦" }', '{ "engines": { "¦" } }', '{ "repository": { "¦" } }', '{ "license": "¦" }',
+    '{ "exports": { "¦" } }', '{ "publishConfig": { "¦" } }', '{ "scripts": { "¦" } }', '{ "bugs": { "¦" } }',
+  ],
+  tsconfig: [
+    '{ "¦" }', '{ "compilerOptions": { "¦" } }', '{ "compilerOptions": { "module": "¦" } }',
+    '{ "compilerOptions": { "target": "¦" } }', '{ "compilerOptions": { "jsx": "¦" } }',
+    '{ "compilerOptions": { "moduleResolution": "¦" } }', '{ "compilerOptions": { "lib": ["¦"] } }',
+    '{ "compilerOptions": { "strict": ¦ } }', '{ "references": [{ "¦" }] }', '{ "watchOptions": { "¦" } }',
+    '{ "typeAcquisition": { "¦" } }', '{ "ts-node": { "¦" } }',
+  ],
   tailwind: [
     '<p class="¦"></p>', '<p class="p-¦"></p>', '<p class="bg-red-¦"></p>', '<p class="bg-br¦"></p>', '<p class="hover:¦"></p>',
     '<p class="md:flex ¦"></p>', '<p class="text-¦"></p>', '<p class="grid-cols-¦"></p>', '<p class="rounded-¦"></p>',

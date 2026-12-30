@@ -36,5 +36,7 @@ export function main(action) {
     .catch((error) => {
       console.error(error.message);
       process.exitCode = 1;
+      // What the action started must not keep the process.
+      setTimeout(() => process.exit(), 200);
     });
 }
