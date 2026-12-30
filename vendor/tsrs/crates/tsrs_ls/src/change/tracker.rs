@@ -231,6 +231,11 @@ impl Tracker {
         TextRange::new(0, 0)
     }
 
+    // tsrs-only: whether the range is one of the original document.
+    pub(crate) fn can_edit(&self, source_file: P<SourceFile>, range: TextRange) -> bool {
+        self.converters.to_lsp_range(&source_file, range).1.is_exact()
+    }
+
     // tracker.go:172
     // toLSPEditRange converts a source file range to an LSP range. For a content-mapped file, the range is
     // mapped back to the original document. If it does not fall entirely within a single verbatim span, the
