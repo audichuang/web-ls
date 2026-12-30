@@ -19,11 +19,14 @@ use crate::expression::{camelize, capitalize, closers, is_identifier, quoted};
 use crate::scope::free_names;
 use crate::{Output, with_syntax_tree};
 
+/// What is between these is there twice, and has its problems in the other place.
+pub const UNCHECKED: (&str, &str) = ("let __VLS_value = ", ";// __VLS_value\n");
+
 const HELPERS: &str = "\
 type __VLS_Any<T> = 0 extends 1 & T ? true : false;
 declare function $any(value: any): any;
 declare function $safeNavigationMigration<T>(value: T): T;
-declare function __VLS_truthy<T>(value: T): T extends null | undefined | false | 0 | \"\" ? never : T;
+declare function __VLS_truthy<T>(value: T): Exclude<T, false | 0 | \"\" | null | undefined>;
 type __VLS_Event<K extends string> = K extends keyof HTMLElementEventMap ? HTMLElementEventMap[K] : any;
 declare function __VLS_dom<K extends string>(tag: K): K extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[K] : any;
 declare function __VLS_each<T>(list: T): __VLS_Any<T> extends true ? any[] : NonNullable<T> extends Iterable<infer U> ? U[] : any[];
@@ -306,7 +309,7 @@ fn translate(
         writer.code.text,
         "type __VLS_Module = typeof import({});\n\
          declare const __VLS_Class: {class};\n\
-         abstract class Template extends __VLS_Class {{\n__VLS_template() {{\nlet __VLS_condition;\n",
+         abstract class Template extends __VLS_Class {{\n__VLS_template() {{\n",
         // NodeNext ESM requires the runtime extension even in a type query.
         quoted(&format!("./{module}.js"))
     );
@@ -888,13 +891,18 @@ impl<'a> Writer<'a> {
     fn nodes(&mut self, nodes: &[Node]) {
         // The conditions before an `@else`.
         let mut chain: Vec<String> = Vec::new();
+        // Those that it is in, for the values with a name.
+        let mut blocks = 0;
         for node in nodes {
+            if !matches!(node, Node::Block { name: "else" | "else if", .. }) {
+                self.code.push(&"}\n".repeat(std::mem::take(&mut blocks)));
+            }
             match node {
                 Node::Interpolation(span) => self.statement(*span),
                 Node::Element(element) => self.element(element),
                 Node::Block { name, parameters, children } => {
                     let scope = (self.context_names.len(), self.reserved.len());
-                    self.block(name, *parameters, children, &mut chain);
+                    self.block(name, *parameters, children, &mut chain, &mut blocks);
                     if *name != "let" {
                         self.context_names.truncate(scope.0);
                         self.reserved.truncate(scope.1);
@@ -902,6 +910,7 @@ impl<'a> Writer<'a> {
                 }
             }
         }
+        self.code.push(&"}\n".repeat(blocks));
     }
 
     fn block(
@@ -910,6 +919,7 @@ impl<'a> Writer<'a> {
         parameters: Option<Span>,
         children: &[Node],
         chain: &mut Vec<String>,
+        blocks: &mut usize,
     ) {
         let declared = self.declared.len();
         match name {
@@ -953,11 +963,17 @@ impl<'a> Writer<'a> {
                         Some(Span::new(part.end as usize - alias.len(), part.end as usize))
                     })
                     .collect();
-                let is_stored = condition
-                    .is_some_and(|condition| self.is_stored(condition, aliases.iter().copied()));
                 if let Some(condition) = condition.filter(|_| name != "else") {
-                    self.condition(condition, is_stored);
                     let text = self.repeated(condition);
+                    if aliases.is_empty() {
+                        self.code.push("if (");
+                        self.expression(condition);
+                        self.code.push(") ");
+                    } else {
+                        // An `@else` after it is in this block, too.
+                        *blocks += 1;
+                        self.value(condition, text.is_some());
+                    }
                     if let Some(text) = &text {
                         self.guards
                             .push((format!("if (!({text}\n)) return;\n"), self.declared.len()));
@@ -968,13 +984,12 @@ impl<'a> Writer<'a> {
                     chain.push("false".to_string());
                 }
                 self.code.push("{\n");
-                if let Some(condition) = condition {
-                    for alias in aliases {
-                        self.alias(alias, condition, is_stored);
-                    }
+                if let Some(condition) = condition.filter(|_| !aliases.is_empty()) {
+                    self.code.push("if (__VLS_value) {\n");
+                    self.aliases(&aliases, condition, "__VLS_value");
                 }
                 self.view(children);
-                self.code.push("}\n");
+                self.code.push(if aliases.is_empty() { "}\n" } else { "}\n}\n" });
                 self.guards.truncate(depth);
                 if name == "else" {
                     chain.clear();
@@ -1061,44 +1076,45 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// Whether the value of a condition with these names has to go through a variable: one with pipes, or with a name that
-    /// is also the one for the value.
-    fn is_stored(&self, condition: Span, mut names: impl Iterator<Item = Span>) -> bool {
-        let text = condition.text(self.source);
-        has_pipe(text) || names.any(|name| mentions(text, name.text(self.source)))
+    /// Opens a block with the value of a condition that has a name, and writes the `if`. Like in Angular the value comes
+    /// first: what the condition says would change the types in it.
+    fn value(&mut self, condition: Span, is_finished: bool) {
+        self.code.push("{\n");
+        if !is_finished {
+            self.code.push("let __VLS_value: any = {};\n");
+            self.condition(condition);
+            return;
+        }
+        self.code.push(UNCHECKED.0);
+        self.expression(condition);
+        self.code.push(UNCHECKED.1);
+        // The same code again, only for its problems.
+        let (segments, uses) = (self.code.segments.len(), self.context_uses.len());
+        self.condition(condition);
+        for segment in &mut self.code.segments[segments..] {
+            segment.features = Feature::None;
+        }
+        self.context_uses.truncate(uses);
     }
 
-    /// Writes `if (condition)`.
-    fn condition(&mut self, condition: Span, is_stored: bool) {
+    /// Writes an `if` that, like Angular, does not report a value that is always true.
+    fn condition(&mut self, condition: Span) {
+        let start = condition.trimmed(self.source).start;
         self.code.push("if (");
-        if is_stored {
-            self.code.push("__VLS_condition = ");
-        }
+        // A problem with the whole condition starts here.
+        self.code.mapped("true && ", Span { start, end: start }, Kind::ATOM, Feature::None);
         self.expression(condition);
         self.code.push(") ");
     }
 
-    /// Declares the name of a condition's value, in the block that depends on it.
-    fn alias(&mut self, name: Span, value: Span, is_stored: bool) {
-        if !is_identifier(name.text(self.source)) {
-            return;
-        }
-        self.derive(name, value);
-        self.declare(name);
-        let text = value.text(self.source);
-        if is_stored {
-            self.code.push(" = __VLS_condition;\n");
-        } else {
-            // Written again: a name in it is narrowed here, and the function does so for a call.
-            self.code.push(" = __VLS_truthy(");
-            let start = self.code.len();
-            let mut escaped = text.to_string();
-            for (name, prefix) in self.prefixes(text).into_iter().rev() {
-                escaped.insert_str(name, prefix);
+    /// Declares the names of a condition's value, in the block that depends on it.
+    fn aliases(&mut self, names: &[Span], condition: Span, value: &str) {
+        for &name in names {
+            if is_identifier(name.text(self.source)) {
+                self.derive(name, condition);
+                self.declare(name);
+                self.code.push(&format!(" = {value};\n"));
             }
-            self.code.push(&format!("{escaped}\n"));
-            self.expressions.push((start, self.code.len()));
-            self.code.push(");\n");
         }
     }
 
@@ -1158,22 +1174,29 @@ impl<'a> Writer<'a> {
                     }
                     return 1;
                 };
-                let is_stored = self.is_stored(condition, variables.iter().map(|v| v.name));
-                self.condition(condition, is_stored);
+                // Like in Angular, they are not about the names or what the condition says.
+                for &(_, value) in &inputs[1..] {
+                    self.statement(value);
+                }
+                let text = self.repeated(condition);
+                if variables.is_empty() {
+                    self.condition(condition);
+                } else {
+                    self.value(condition, text.is_some());
+                }
                 self.code.push("{\n");
-                if let Some(text) = self.repeated(condition) {
+                if let Some(text) = &text {
                     self.guards.push((format!("if (!({text}\n)) return;\n"), self.declared.len()));
                 }
+                let names: Vec<Span> = variables.iter().map(|variable| variable.name).collect();
+                // The type that `NgIfContext` gives them.
+                self.aliases(&names, condition, "__VLS_truthy(__VLS_value)");
                 for variable in &variables {
-                    self.alias(variable.name, condition, is_stored);
                     if variable.member == "$implicit" || variable.key.is_some() {
                         self.context_names.push(variable.name);
                     }
                 }
-                for &(_, value) in &inputs[1..] {
-                    self.statement(value);
-                }
-                1
+                if variables.is_empty() { 1 } else { 2 }
             }
             "ngFor" => {
                 self.code.push("{\n");
@@ -1624,15 +1647,28 @@ fn is_word(c: char) -> bool {
 fn is_unfinished(text: &str) -> bool {
     let is_operator = |c| ".+-*%&|^?:<>=".contains(c);
     let mut quote = None;
+    // Of a regular expression, where a slash does not end it.
+    let mut is_in_set = false;
     let mut last = ' ';
     for c in text.chars() {
         if quote.is_some() {
-            quote = quote.filter(|&quote| c != quote || last == '\\');
+            if quote == Some('/') && last != '\\' && matches!(c, '[' | ']') {
+                is_in_set = c == '[';
+            } else if quote == Some(c) && last != '\\' && !is_in_set {
+                quote = None;
+                // Not a division, if it is the end of a regular expression.
+                last = '"';
+                continue;
+            }
         } else if c.is_whitespace() {
             continue;
-        } else if matches!(c, '"' | '\'' | '`') {
+        } else if matches!(c, '"' | '\'' | '`')
+            || c == '/' && (is_operator(last) || " (,[{!".contains(last))
+        {
             quote = Some(c);
-        } else if matches!(c, ')' | ']' | '}' | ',' | ';') && is_operator(last) {
+        } else if matches!(c, ')' | ']' | '}' | ',' | ';') && is_operator(last)
+            || c == '|' && last == '.'
+        {
             return true;
         }
         last = c;
