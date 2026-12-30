@@ -126,7 +126,10 @@ impl ReferenceFileLocation {
                 tsrs_core::stringutil::slice_go_text(text, start, end).into_owned()
             }
         } else {
-            let r = self.ref_.unwrap();
+            // tsrs-only: see `get_referenced_location`.
+            let Some(r) = self.ref_ else {
+                return String::new();
+            };
             self.file.text()[r
                 .text_range
                 .pos()
@@ -209,12 +212,10 @@ pub fn get_referenced_location(
         ReferenceKind::ReferenceFile => ReferenceFileLocation {
             file,
             node: None,
-            ref_: Some(
-                file.referenced_files.get()
-                    [ref_.index.expect("reference-file reasons have an index")],
-            ),
+            // tsrs-only: there is no index if the host found the reference (`CompilerHost::referenced_files`).
+            ref_: ref_.index.map(|index| file.referenced_files.get()[index]),
             package_id: PackageId::default(),
-            is_synthetic: false,
+            is_synthetic: ref_.index.is_none(),
         },
         ReferenceKind::TypeReferenceDirective => ReferenceFileLocation {
             file,

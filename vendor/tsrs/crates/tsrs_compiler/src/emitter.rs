@@ -39,6 +39,13 @@ pub fn source_file_may_be_emitted(
         return false;
     }
 
+    // tsrs-only: nor are files that are only there to be checked, wherever they are.
+    if !source_file.content_mapper().is_empty()
+        && host.opts.config.is_referenced_only(source_file.file_name())
+    {
+        return false;
+    }
+
     // Source file from node_modules are not emitted
     if host.is_source_file_from_external_library(source_file) {
         return false;
