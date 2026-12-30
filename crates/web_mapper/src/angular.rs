@@ -1,10 +1,10 @@
 //! Angular templates, in files of their own or in the component's decorator.
 //!
 //! The generated module has a class that extends the component's, so that the template's expressions can be written as
-//! uses of `this`, those of protected members included. For a template in a
-//! file of its own the component is found by the names Angular's style guide gives them: `user-list.html` belongs to
-//! `UserList` in `user-list.ts`, `user-list.component.html` to `UserListComponent` in `user-list.component.ts`. Under
-//! any other name every expression has the type `any`.
+//! uses of `this`, those of protected members included. The component of a template in a file of its own is the one that
+//! names it in `templateUrl` (`angular_types`). If that is not a plain string, the names of Angular's style guide decide:
+//! `user-list.html` belongs to `UserList` in `user-list.ts`, `user-list.component.html` to `UserListComponent` in
+//! `user-list.component.ts`. Otherwise every expression has the type `any`.
 
 use std::fmt::Write as _;
 
@@ -74,7 +74,14 @@ pub fn generate(file_name: &str, source: &str) -> Output {
     let base = &*tspath::get_base_file_name(file_name);
     let module = base.strip_suffix(".html").unwrap_or(base);
     let class = capitalize(&camelize(&module.replace('.', "-")));
-    translate(file_name, source, 0, module, &[&class, &format!("{class}Component"), "default"])
+    translate(
+        file_name,
+        source,
+        0,
+        module,
+        &[&class, &format!("{class}Component"), "default"],
+        Some(file_name),
+    )
 }
 
 /// Translates the templates written in `@Component({ template: `...` })`, for exported classes.
@@ -114,6 +121,7 @@ pub fn inline(file: P<SourceFile>) -> Vec<Output> {
                     module,
                     // `export default class` has no other name for other modules.
                     &[if is_default { "default" } else { name.text() }],
+                    None,
                 ));
             }
         }
@@ -156,14 +164,15 @@ fn template_of(decorator: P<SyntaxNode>) -> Option<P<SyntaxNode>> {
         })
 }
 
-/// Translates the template from `start` to the end of `source`. The component is the first of `classes` that the
-/// module exports.
+/// Translates the template from `start` to the end of `source`. The component is the one that names the file
+/// `template`, or else the first of `classes` that the module exports.
 fn translate(
     file_name: &str,
     source: &str,
     start: usize,
     module: &str,
     classes: &[&str],
+    template: Option<&str>,
 ) -> Output {
     let nodes = Parser { source, pos: start, open: Vec::new() }.parse();
     let mut writer =
@@ -175,14 +184,23 @@ fn translate(
             writeln!(writer.code.text, "declare const __VLS_pipe_{name}: __VLS_Pipe<\"{pipe}\">;");
     }
     let helpers = writer.code.text.len();
-    let mut class = "string extends keyof __VLS_Module ? any : ".to_string();
-    for name in classes {
-        let _ = write!(class, "__VLS_Module extends {{ {name}: infer C }} ? C : ");
+    let mut class = String::new();
+    if let Some(template) = template {
+        let interface = angular_types::template_interface(template);
+        let _ = writeln!(writer.code.text, "declare global {{ interface {interface} {{}} }}");
+        for owner in ["own", "other"] {
+            let _ = write!(class, "{interface} extends {{ {owner}: infer C }} ? C : ");
+        }
     }
+    class.push_str("string extends keyof __VLS_Module ? any : ");
+    for name in classes {
+        let _ = write!(class, "__VLS_Module extends {{ {}: infer C }} ? C : ", quoted(name));
+    }
+    class.push_str("any");
     let _ = write!(
         writer.code.text,
         "type __VLS_Module = typeof import({});\n\
-         declare const __VLS_Class: {class}any;\n\
+         declare const __VLS_Class: {class};\n\
          abstract class Template extends __VLS_Class {{\n__VLS_template() {{\nlet __VLS_condition;\n",
         // NodeNext ESM requires the runtime extension even in a type query.
         quoted(&format!("./{module}.js"))
