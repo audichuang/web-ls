@@ -6,6 +6,7 @@
 //! `user-list.html` belongs to `UserList` in `user-list.ts`, `user-list.component.html` to `UserListComponent` in
 //! `user-list.component.ts`. Otherwise every expression has the type `any`.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::ops::Range;
 
@@ -14,7 +15,8 @@ use tsrs_core::{P, ScriptKind, tspath};
 use tsrs_scanner::get_token_pos_of_node;
 use tsrs_spanmap::{Feature, Kind};
 
-use crate::angular_types::{self, HTML_ATTRIBUTES, interface, is_name, lookup};
+use crate::angular_selector;
+use crate::angular_types::{self, HTML_ATTRIBUTES, any_element, interface, lookup, union};
 use crate::code::{Code, Edit, Piece, Span};
 use crate::expression::{camelize, capitalize, closers, is_identifier, quoted};
 use crate::scope::free_names;
@@ -1284,6 +1286,10 @@ impl<'a> Writer<'a> {
     ) -> usize {
         let source = self.source;
         self.code.push("{\n");
+        // Angular selects by these, for an `<ng-template>`.
+        let names: Vec<&str> = std::iter::once(directive)
+            .chain(inputs.iter().map(|(input, _)| input.as_str()).filter(|name| *name != directive))
+            .collect();
         let inputs = match inputs {
             [(_, value), rest @ ..] if value.text(source).trim().is_empty() => rest,
             _ => inputs,
@@ -1312,9 +1318,18 @@ impl<'a> Writer<'a> {
             // Like an attribute without a value.
             let _ = write!(values, "{}: \"\", ", quoted(directive));
         }
-        // What the values have no part in is the same for all uses of the directive.
-        let types = lookup("Directive", directive);
-        let name = interface("Directive", directive);
+        // What the values have no part in is the same for all uses of the directive with these inputs.
+        let classes: Vec<_> = names.iter().map(|name| interface("Directive", name)).collect();
+        let mut host = vec!["ng-template".to_string()];
+        host.extend(names.iter().map(|name| angular_selector::attribute(name, "")));
+        let names = names.join(" ");
+        let name = interface("Directive", &names);
+        let types = format!("{name}_class");
+        self.share(format!(
+            "type {types} = __VLS_Or<__VLS_Found<{}, {}>, any>;\n",
+            union(&classes),
+            union(&host)
+        ));
         let mut context = format!("{name}_context");
         if !variables.is_empty() {
             self.share(format!(
@@ -1337,7 +1352,7 @@ impl<'a> Writer<'a> {
         self.code.push("if (__VLS_shown) {\n");
         let has_conditions = !conditions.is_empty();
         for (input, text) in conditions {
-            let stop = format!("{}_stop", interface("Directive", &format!("{directive} {input}")));
+            let stop = format!("{}_stop", interface("Directive", &format!("{names} {input}")));
             let input = quoted(input);
             self.share(format!("declare const {stop}: __VLS_Stop<{types}, {input}>;\n"));
             self.share(format!("const {stop}_is = __VLS_guard<{types}, {input}>();\n"));
@@ -1469,59 +1484,74 @@ impl<'a> Writer<'a> {
         self.reserved.truncate(scope.2);
     }
 
-    /// Refers to the member of a component or directive that an attribute in brackets names.
-    fn member(&mut self, interface: &str, attribute: Span, brackets: u32) {
+    /// Refers to the member of a component or directive that an attribute in brackets names. `classes` is the type of
+    /// those on the element, see `hosts`.
+    fn member(&mut self, classes: &str, attribute: Span, brackets: u32) {
         let name = Span { start: attribute.start + brackets, end: attribute.end - brackets };
         if name.start < name.end && is_identifier(name.text(self.source)) {
-            self.code.push(&format!("({{}} as __VLS_Members<{interface}>)."));
+            self.code.push(&format!("({{}} as __VLS_Members<{classes}>)."));
             self.code.copy(self.source, name, LINK);
             self.code.push(";\n");
         }
     }
 
-    /// Declares the interfaces of everything that can be on the element, once for all of its attributes. The names of
-    /// bindings select, too. Returns the directives whose inputs can be attributes without brackets.
+    /// Declares the classes of everything that can be on the element, once for all of its attributes. Returns the
+    /// directives whose inputs can be attributes without brackets.
     fn hosts(&mut self, element: &Element) -> Option<&'static str> {
-        let names = || element.attributes.iter().map(|(name, _)| name.text(self.source));
-        let tag = element.tag.text(self.source);
-        let component = if tag.contains('-') {
-            quoted(&interface("Component", tag))
-        } else {
-            "never".to_string()
-        };
+        let source = self.source;
+        let names = || element.attributes.iter().map(|(name, _)| name.text(source));
+        let selected = selected(source, element);
         // Elements have the attributes of HTML, too, and the directive may not be in scope.
-        let is_native = |name| {
-            is_text(name) && (HTML_ATTRIBUTES.contains(&name) || MORE_ATTRIBUTES.contains(&name))
+        let is_native = |name: &str| {
+            (HTML_ATTRIBUTES.contains(&name) || MORE_ATTRIBUTES.contains(&name))
+                && names().any(|written| written == name)
         };
-        let mut directives = String::new();
-        let mut of_text = String::new();
-        for text in names() {
-            let name = text.trim_matches(['[', ']', '(', ')']);
-            if is_name(name) {
-                let directive = format!("{} | ", quoted(&interface("Directive", name)));
-                directives.push_str(&directive);
-                if !is_native(text) {
-                    of_text.push_str(&directive);
-                }
-            }
-        }
+        let tag = local_name(element.tag.text(source));
         let has_text = tag != "ng-content"
-            && (tag.contains('-') || !of_text.is_empty())
+            && (tag.contains('-') || selected.iter().any(|(name, _)| !is_native(name)))
             && names().any(is_text);
         if !has_text && !names().any(|name| name.starts_with(['[', '(']) || name.starts_with("on-"))
         {
             return None;
         }
+        let mut host = vec![tag.to_string()];
+        let mut directives = vec![any_element(), interface("Element", tag)];
+        let mut component = Vec::new();
+        let own = if tag.contains('-') { &mut component } else { &mut directives };
+        own.push(interface("Component", tag));
+        let mut native = Vec::new();
+        for (name, value) in &selected {
+            let directive = interface("Directive", name);
+            if is_native(name) {
+                native.push(directive.clone());
+            }
+            directives.push(directive);
+            host.push(angular_selector::attribute(name, ""));
+            if value.is_empty() {
+                continue;
+            }
+            host.push(angular_selector::attribute(name, value));
+            if name.eq_ignore_ascii_case("class") {
+                host.extend(value.split_whitespace().map(angular_selector::class));
+            }
+        }
         self.code.push(&format!(
-            "type __VLS_Component = {component};\ntype __VLS_Directives = {directives}never;\n"
+            "type __VLS_Host = {};\ntype __VLS_Component = __VLS_Found<{}, __VLS_Host>;\ntype __VLS_Directives = __VLS_Found<{}, __VLS_Host>;\n",
+            union(&host),
+            union(&component),
+            union(&directives)
         ));
         if !has_text {
             return None;
         }
-        if of_text == directives {
+        if native.is_empty() {
             return Some("__VLS_Directives");
         }
-        self.code.push(&format!("type __VLS_OfText = {of_text}never;\n"));
+        directives.retain(|directive| !native.contains(directive));
+        self.code.push(&format!(
+            "type __VLS_OfText = __VLS_Found<{}, __VLS_Host>;\n",
+            union(&directives)
+        ));
         Some("__VLS_OfText")
     }
 
@@ -1536,7 +1566,7 @@ impl<'a> Writer<'a> {
         let key = name.text(self.source);
         let tag = element.tag.text(self.source);
         if tag.contains('-') && !matches!(key, "class" | "id" | "style" | "slot" | "ngProjectAs") {
-            self.member(&lookup("Component", tag), name, 0);
+            self.member("__VLS_Component", name, 0);
         }
         let text = value.map_or("", |value| value.text(self.source));
         let is_bound = text.contains("{{");
@@ -1576,9 +1606,12 @@ impl<'a> Writer<'a> {
             return;
         }
         let tag = element.tag.text(self.source);
-        let interface =
-            if tag.contains('-') { lookup("Component", tag) } else { lookup("Directive", inner) };
-        self.member(&interface, name, brackets);
+        let classes = if tag.contains('-') {
+            "__VLS_Component".to_string()
+        } else {
+            format!("__VLS_Found<{}, __VLS_Host>", quoted(&interface("Directive", inner)))
+        };
+        self.member(&classes, name, brackets);
         self.code.push(&format!(
             "__VLS_accept<{check}<__VLS_Component, __VLS_Directives, {}>>",
             quoted(inner)
@@ -1616,7 +1649,7 @@ impl<'a> Writer<'a> {
                 // `(name)` or `on-name`
                 let (before, after) = if text.starts_with('(') { (1, 1) } else { ("on-".len(), 0) };
                 let name = Span::new(name.start as usize + before, name.end as usize - after);
-                self.member(&lookup("Component", element.tag.text(source)), name, 0);
+                self.member("__VLS_Component", name, 0);
                 format!("__VLS_Output<__VLS_Component, __VLS_Directives, {output}, any>")
             } else {
                 format!(
@@ -1665,6 +1698,55 @@ fn is_text(name: &str) -> bool {
         && !["bind-", "bindon-", "on-", "let-", "ref-", "i18n-"]
             .iter()
             .any(|prefix| name.starts_with(prefix))
+}
+
+/// `href` of `xlink:href`, which is what selectors see.
+fn local_name(name: &str) -> &str {
+    name.split_once(':').map_or(name, |(_, name)| name)
+}
+
+/// The attributes of an element that selectors see, with their values. One that is bound has none, even if it is written
+/// with one, too.
+fn selected<'a>(source: &'a str, element: &Element) -> Vec<(Cow<'a, str>, &'a str)> {
+    let tag = element.tag.text(source);
+    let mut written: Vec<(Cow<str>, &str)> = Vec::new();
+    let mut bound: Vec<Cow<str>> = Vec::new();
+    for &(name, value) in &element.attributes {
+        let name = name.text(source);
+        let inside = |start, end| name.strip_prefix(start)?.strip_suffix(end);
+        let two_way = inside("[(", ")]").or_else(|| name.strip_prefix("bindon-"));
+        let input = inside("[", "]").or_else(|| name.strip_prefix("bind-"));
+        let output = inside("(", ")").or_else(|| name.strip_prefix("on-"));
+        if let Some(name) = two_way {
+            bound.extend([name.into(), format!("{name}Change").into()]);
+        } else if let Some(name) = input {
+            let is_other = name.starts_with('@')
+                || ["attr.", "class.", "style.", "animate."].iter().any(|p| name.starts_with(p));
+            if !is_other {
+                bound.push(name.into());
+            }
+        } else if let Some(name) = output {
+            // `window:resize`
+            bound.push(name.rsplit(':').next().unwrap_or_default().into());
+        } else if !(name.starts_with(['*', '#', '@', '[', '('])
+            || name == "i18n"
+            || name.starts_with("i18n-")
+            || tag == "ng-template" && name.starts_with("let-"))
+        {
+            let value = value.map_or("", |value| value.text(source));
+            let name = local_name(name);
+            if value.contains("{{") {
+                bound.push(name.into());
+            } else {
+                // The last one counts.
+                written.retain(|(other, _)| other != name);
+                written.push((name.into(), value));
+            }
+        }
+    }
+    written.retain(|(name, _)| !bound.contains(name));
+    written.extend(bound.into_iter().map(|name| (name, "")));
+    written
 }
 
 /// What the names of elements, inputs and outputs are good for. They complete as HTML.
