@@ -381,3 +381,32 @@ class Page {}
         project.close();
     }
 }
+
+const BASE: &str = "import { Directive, Input } from '@angular/core'
+@Directive()
+export class Base { @Input() inherited = '' }
+";
+
+#[test]
+fn inputs_from_a_class_of_another_file() {
+    for make in [host, in_function] {
+        let source = make("/*|*/<app-host [inherited]=\"1\"></app-host>")
+            .replace("class Host", "class Host extends Base")
+            + "import { Base } from './base'\n";
+        let found = errors(project(&[("host.spec.ts", &source), ("base.ts", BASE)]));
+        assert_eq!(found, ["2345 1"], "{source}");
+    }
+}
+
+#[test]
+fn inputs_from_a_class_of_the_same_file() {
+    let source = host("/*|*/<app-host [inherited]=\"1\"></app-host>")
+        .replace("class Host", "class Host extends Base")
+        .replace("{ Component }", "{ Component, Directive, Input }")
+        .replacen(
+            "@Component",
+            "@Directive({})\nclass Base { @Input() inherited = '' }\n@Component",
+            1,
+        );
+    assert_eq!(errors(project(&[("host.spec.ts", &source)])), ["2345 1"]);
+}

@@ -1514,3 +1514,48 @@ fn classes_that_tests_share() {
         "{changed:?}"
     );
 }
+
+#[test]
+fn inputs_and_outputs_that_a_class_inherits() {
+    let base = "import { Directive, EventEmitter, Input, Output } from '@angular/core'
+@Directive({})
+export class Base {
+  @Input() level = 1
+  @Output() picked = new EventEmitter<number>()
+}
+";
+    let card = "import { Component } from '@angular/core'
+import { Base } from './base'
+@Component({ selector: 'app-card', template: '' })
+export class Card extends Base {}
+";
+    let html = "<app-card [level]=\"1\"></app-card>\n<app-card (picked)=\"on()\"></app-card>\n";
+    let page = "import { Component } from '@angular/core'
+import { Card } from './card'
+@Component({ templateUrl: './page.html', imports: [Card] })
+export class Page { on() {} }
+";
+    for (name, expected) in [
+        (
+            "level",
+            ["base.ts:   @Input() other = 1", "page.html: <app-card [other]=\"1\"></app-card>"],
+        ),
+        (
+            "picked",
+            [
+                "base.ts:   @Output() other = new EventEmitter<number>()",
+                "page.html: <app-card (other)=\"on()\"></app-card>",
+            ],
+        ),
+    ] {
+        let marked = format!("{}/*|*/{}", &name[..1], &name[1..]);
+        for (base, html) in [
+            (base.replace(name, &marked), html.to_string()),
+            (base.to_string(), html.replace(name, &marked)),
+        ] {
+            let files =
+                [("base.ts", &*base), ("card.ts", card), ("page.ts", page), ("page.html", &*html)];
+            assert_eq!(rename(&angular(&files), "other").unwrap(), expected);
+        }
+    }
+}

@@ -37,6 +37,10 @@ implementation does not do either.
   name up with `__VLS_Angular extends { [P in N]: infer V }` keeps the time of an edit; `__VLS_Angular[N & keyof
   __VLS_Angular]` took it from 8 to 61 ms in ng-matero (Angular Material), and in an application of 996 components the
   checker gave up with "Excessive complexity" (2859).
+- No list of all classes in that interface. For the inputs of a base class, each class has a global interface with its
+  name. With all of these listed in `__VLS_Angular`, too, every edit took longer, whatever the template: 1.8 ms in
+  ng-matero, 5 ms in openMF web-app. Instead, the file of a class that extends one of another file declares that name
+  again, empty, so that it always exists.
 
 Checking the inputs and outputs of packages, before and after: the median of an edit in ms, in three alternating rounds
 on a shared Linux server, for up to 40 templates of each project, and the memory after them.
@@ -63,8 +67,20 @@ Checking attributes without brackets, before and after, measured the same way, w
 | dspace-angular | 12.0 / 13.5 / 15.8 | 12.1 / 12.2 / 13.1 | 374 → 384 MB |
 | openMF web-app (Material) | 20.3 / 18.2 / 17.4 | 21.3 / 18.2 / 17.4 | 692 → 730 MB |
 
+Selectors of more than one part and inherited inputs and outputs, before and after: the fastest of six alternating
+rounds for each of up to 60 templates, and the median of these.
+
+| project | before | after | memory |
+| --- | --- | --- | --- |
+| jira-clone (NG-ZORRO) | 3.6 | 4.4 | 177 → 186 MB |
+| ng-matero (Material) | 4.2 | 4.7 | 229 → 249 MB |
+| dspace-angular | 11.4 | 13.3 | 424 → 459 MB |
+| openMF web-app (Material) | 18.0 | 20.6 | 778 → 848 MB |
+
 ## Measured and rejected (do not redo)
 
 - The user-interactive quality of service class for the server's threads: no difference with any pause.
 - No `ComponentPublicInstance` in the context of Vue templates that use no `$` name: p90 -8%, median unchanged, and
   `$attrs` and the like are no longer completed from a part of the name.
+- Looking at the next base class of an Angular class only if the first has no such input, in the types: no faster. Nor
+  is an interface of its own for the list of classes.
