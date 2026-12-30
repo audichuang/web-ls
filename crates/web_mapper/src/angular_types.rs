@@ -14,10 +14,10 @@ use tsrs_core::{P, tspath};
 use tsrs_scanner::get_token_pos_of_node;
 use tsrs_spanmap::{Feature, Kind};
 
-use crate::Output;
 use crate::angular_selector::{Selector, attribute_name, is_element, parse};
 use crate::code::{Code, Span};
 use crate::expression::{is_identifier, quoted};
+use crate::{Options, Output};
 
 /// Types for the generated code of a template. None uses `keyof __VLS_Angular`: with packages it has hundreds of names,
 /// and the checker would build that union again after every edit. `T` is one of the global interfaces, or `any` for an
@@ -26,6 +26,9 @@ use crate::expression::{is_identifier, quoted};
 /// `angular_selector`. Which directives are in scope is not known. So the type of a component's input decides, then that
 /// of any of the directives, and an event of the DOM that is also the output of a directive can be either. `E` are classes,
 /// too, those for a structural directive: the variables have types if all of them say which, and one that narrows is enough.
+/// `__VLS_Held` is what has the input `K` as a member, if a value is assigned to that and it has the same name.
+/// `__VLS_Holder` is that of the component or the directives.
+/// `__VLS_Settable` is `any` if that cannot be assigned to, which is the only problem then, or else the type `V`.
 /// `__VLS_Of` has the member that a class, or the nearest of those it extends, has for the public name `K`. A class is
 /// found by its name and type, so one that adds nothing to what it extends finds itself, too: `S` has the classes that
 /// were seen.
@@ -61,8 +64,19 @@ type __VLS_Given<E, I, M> = M extends __VLS_Unclear<E> ? never : M extends keyof
 type __VLS_OutputOf<E, K extends string> = E extends { type: any } ? __VLS_Given<E, __VLS_Instance<E>, __VLS_Known<E, __VLS_Of<E, \"outputs\", K>>> : never;
 type __VLS_Emits<O, K, E> = [O] extends [never] ? E : K extends keyof HTMLElementEventMap ? any : O;
 type __VLS_Output<C, D, K extends string, E> = __VLS_Or<__VLS_OutputOf<C, K>, __VLS_Emits<__VLS_OutputOf<D, K>, K, E>>;
+type __VLS_AnyOutput<C, D, K extends string, E> = [__VLS_OutputOf<C, K> | __VLS_OutputOf<D, K>] extends [never] ? E : any;
+type __VLS_Coerced<M extends string> = { accepted: { [P in M]: any } } | { statics: { [P in `ngAcceptInputType_${M}`]: any } };
+type __VLS_Restricted<E, I, M> = M extends string ? M extends __VLS_Unclear<E> ? any : E extends __VLS_Coerced<M> ? any : M extends keyof I ? I[M] extends import(\"@angular/core\").InputSignalWithTransform<any, any> ? any : I : I : never;
+type __VLS_Held<E, K extends string> = E extends { type: abstract new (...args: any) => infer I } ? __VLS_Restricted<E, I, Extract<__VLS_Of<E, \"inputs\", K>, K>> : never;
+type __VLS_Holder<C, D, K extends string> = __VLS_Or<__VLS_Held<C, K>, __VLS_Or<__VLS_Held<D, K>, any>>;
+type __VLS_Settable<H, K extends string, V> = __VLS_Any<H> extends true ? V : K extends keyof H ? (<T>() => T extends Pick<H, K> ? 1 : 2) extends (<T>() => T extends Readonly<Pick<H, K>> ? 1 : 2) ? any : V : V;
+type __VLS_SettableInput<C, V, K extends string, D = V> = __VLS_Settable<__VLS_Holder<C, D, K>, K, __VLS_Input<C, V, K>>;
+type __VLS_SettableTwoWay<C, D, K extends string> = __VLS_Settable<__VLS_Holder<C, D, K>, K, __VLS_TwoWay<C, D, K>>;
+declare function __VLS_holder<C, D, K extends string>(): __VLS_Holder<C, D, K>;
 type __VLS_Transform<T> = __VLS_Any<T> extends true ? any : __VLS_InstanceOf<__VLS_Entry<T>> extends { transform: infer F } ? F : any;
 declare function __VLS_accept<T>(value: T): void;
+declare function __VLS_suggest<T>(value: T): void;
+declare function __VLS_suggest<T>(value: unknown): void;
 declare function __VLS_read<T>({}: T): T extends import(\"@angular/core\").WritableSignal<infer V> ? V : T;
 type __VLS_Statics<E> = E extends { statics: infer S } ? S : E extends { type: infer S } ? S : any;
 declare function __VLS_contextGuard<E>(): [__VLS_Statics<E>] extends [{ ngTemplateContextGuard: any }] ? __VLS_Any<__VLS_Statics<E>> extends true ? __VLS_AnyContext : __VLS_Statics<E>[\"ngTemplateContextGuard\"] : __VLS_AnyContext;
@@ -226,7 +240,7 @@ struct Parent {
     interfaces: Vec<String>,
 }
 
-pub fn declarations(file: P<SourceFile>) -> Option<Output> {
+pub fn declarations(file: P<SourceFile>, options: Options) -> Option<Output> {
     let source = file.text();
     memchr::memmem::find(source.as_bytes(), b"@angular/core")?;
     let base = &*tspath::get_base_file_name(file.file_name());
@@ -234,7 +248,7 @@ pub fn declarations(file: P<SourceFile>) -> Option<Output> {
     if file.is_declaration_file() {
         compiled(file, base, &mut code)?;
     } else {
-        decorated(file, base.strip_suffix(".ts")?, &mut code);
+        decorated(file, base.strip_suffix(".ts")?, options, &mut code);
     }
     if code.is_empty() {
         return None;
@@ -422,7 +436,7 @@ fn imported(file: P<SourceFile>, local: &str) -> Option<(String, Option<&'static
 }
 
 /// The classes of the project's own modules, from their decorators.
-fn decorated(file: P<SourceFile>, module: &str, code: &mut Code) {
+fn decorated(file: P<SourceFile>, module: &str, options: Options, code: &mut Code) {
     // See `angular::translate`.
     let module = quoted(&format!("./{module}.js"));
     for &class in file.statements().nodes() {
@@ -439,7 +453,13 @@ fn decorated(file: P<SourceFile>, module: &str, code: &mut Code) {
             // first declaration of the property has its type.
             let is_own = template.strip_suffix(".html") == file.file_name().strip_suffix(".ts");
             let interface = template_interface(&template);
-            let class = format!("typeof import({module}).{name}");
+            let parameters = class.type_parameters().len();
+            let class = if parameters == 0 || options.has(Options::GENERICS) {
+                format!("typeof import({module}).{name}")
+            } else {
+                let parameters = vec!["any"; parameters].join(", ");
+                format!("abstract new () => import({module}).{name}<{parameters}>")
+            };
             let owner = match (has_modifier(SyntaxKind::ExportKeyword), is_own) {
                 // Nothing outside of the module can name it.
                 (false, _) => String::new(),
