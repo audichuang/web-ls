@@ -633,6 +633,123 @@ fn compound_selectors() {
     }
 }
 
+/// Classes that inherit inputs and outputs, as a package has them: from a class of the same file that is not exported,
+/// and from one of another file under a short name.
+const INHERITED: &str = "import * as i0 from '@angular/core'
+import { b as Base } from './chunk'
+import * as i1 from './chunk'
+declare class Local extends Base<string> {
+  tone: string
+  get wide(): number
+  set wide(value: number | string)
+  static ngAcceptInputType_open: boolean | ''
+  open: boolean
+  static ɵdir: i0.ɵɵDirectiveDeclaration<Local, never, never, { \"tone\": \"tone\"; \"wide\": \"wide\"; \"open\": \"open\"; }, {}, never, never, true, never>
+}
+export declare class Button extends Local {
+  static ɵcmp: i0.ɵɵComponentDeclaration<Button, \"button[ui-button], ui-button\", never, {}, {}, never, never, true, never>
+}
+export declare class Table<T> extends i1.b<T> {
+  size: string
+  static ɵcmp: i0.ɵɵComponentDeclaration<Table<any>, \"ui-table\", never, { \"size\": \"tableSize\"; }, {}, never, never, true, never>
+}
+declare const Mixed: new () => { value: string }
+export declare class Mixin extends Mixed {
+  static ɵcmp: i0.ɵɵComponentDeclaration<Mixin, \"ui-mixin\", never, {}, {}, never, never, true, never>
+}
+";
+const CHUNK: &str = "import * as i0 from '@angular/core'
+declare class Base<T> {
+  value: T
+  size: number
+  chosen: i0.EventEmitter<T>
+  static ɵdir: i0.ɵɵDirectiveDeclaration<Base<any>, never, never, { \"value\": \"value\"; \"size\": \"size\"; }, { \"chosen\": \"chosen\"; }, never, never, true, never>
+}
+export { Base as b }
+";
+const PARENTS: &str =
+    "import { Directive, EventEmitter, Input, Output, input, model, type InputSignal } from '@angular/core'
+const transform = Number
+const options = { transform }
+@Directive()
+export abstract class Parent<T> {
+  @Input() item!: T
+  @Input('label') text = ''
+  @Input() old = 1
+  @Input({ transform: Boolean }) flag = false
+  level = input(1)
+  page = model(1)
+  @Output() chosen = new EventEmitter<T>()
+  @Output('gone') removed = new EventEmitter<number>()
+  @Input() given!: InputSignal<number>
+  @Input(options) amount = 0
+  @Input({ transform }) total = 0
+  static ngAcceptInputType_marked: boolean
+  @Input() marked = false
+  @Input('both') former: string | number = 0
+  @Input() set most(value: number | string) {}
+  get most(): number { return 1 }
+}
+export class Plain extends Parent<string> {}
+";
+const CHILDREN: &str = "import { Component, Directive, Input } from '@angular/core'
+import { Parent as Super, Plain } from './parents'
+import * as parents from './parents'
+export interface User { id: number; name: string }
+@Directive()
+class Middle extends Super<User> { @Input() extra = '' }
+@Component({ selector: 'app-child', template: '' })
+export class Child extends Middle {
+  @Input('caption') override text = ''
+  override old: any = 1
+  @Input() both = ''
+  @Input({ transform: Boolean }) override marked = false
+  @Input() override most = 1
+}
+@Component({ selector: 'app-spaced', template: '' })
+export class Spaced extends parents.Parent<number> {}
+@Component({ selector: 'app-plain', template: '' })
+export class Under extends Plain {}
+";
+
+/// The same as what it extends, down to the name.
+const THEMED: &str = "import { Component } from '@angular/core'
+import { Child as Base } from './children'
+@Component({ selector: 'app-themed', template: '' })
+export class Child extends Base {}
+";
+
+#[test]
+fn parents_by_default_and_half_written() {
+    let strict =
+        CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
+    let source = "import { Directive, Input } from '@angular/core'\n@Directive()\nexport default class Actual { disabled = ''; @Input() size = 1 }\n";
+    let other = "import { Directive, Input } from '@angular/core'\n@Directive()\nexport class Base { @Input() disabled = ''; size = 1 }\n";
+    let child = "import { Directive } from '@angular/core'\nimport Base from './source'\n@Directive({ selector: '[flag]' })\nexport class Child extends Base {}\n";
+    // Two default exports, one of which extends the other.
+    let own = "import { Component } from '@angular/core'\nimport Base from './source'\n@Component({ selector: 'app-own', template: '' })\nexport default class Own extends Base {}\n";
+    let template = "/*|*/<b flag [disabled]=\"1\"></b><b flag [size]=\"'a'\"></b><app-own [disabled]=\"2\" [size]=\"'b'\" />\n";
+    for (child, expected) in [
+        (child.to_string(), vec!["2345 'a'", "2345 'b'"]),
+        // While the name of the module is being written.
+        (child.replace("'./source'", "ui/base"), vec!["2345 'b'"]),
+        (child.replace("'./source'", ""), vec!["2345 'b'"]),
+    ] {
+        let found = errors(Project::new(&[
+            ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
+            ("node_modules/@angular/common/index.d.ts", COMMON),
+            ("tsconfig.json", &strict),
+            (TEMPLATE, template),
+            COMPONENT,
+            ("source.ts", source),
+            ("other.ts", other),
+            ("child.ts", &child),
+            ("own.ts", own),
+        ]));
+        assert_eq!(found, expected, "{child}");
+    }
+}
+
 #[test]
 fn rename_skips_classes_that_do_not_match() {
     let decor = "import { Directive, Input } from '@angular/core'\n@Directive({ selector: 'app-card.big, button[tip]' })\nexport class Decor { title = 0; @Input() tip = '' }\n@Directive({ selector: 'a[tip]' })\nexport class Link { @Input() tip = '' }\n";
@@ -666,6 +783,83 @@ fn rename_skips_classes_that_do_not_match() {
         expected.retain(|(_, text)| text != CARD && text != decor);
         assert_eq!(found, expected, "{template}");
         project.close();
+    }
+}
+
+#[test]
+fn inherited_inputs_and_outputs() {
+    let strict =
+        CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
+    for (template, expected) in [
+        (
+            "<button ui-button [tone]=\"count\" [value]=\"1\" [size]=\"'a'\" (chosen)=\"$event.nope\"></button>",
+            vec!["2345 count", "2345 1", "2345 'a'", "2339 nope"],
+        ),
+        // The setter takes more than the getter returns; `ngAcceptInputType_open` is inherited.
+        ("<ui-button [wide]=\"'a'\" [open]=\"''\" /><ui-button [open]=\"1\" />", vec!["2345 1"]),
+        // The alias of the class replaces the one of its parent. The parameter is not known.
+        (
+            "<ui-table [tableSize]=\"count\" [size]=\"created\" [value]=\"count\" (chosen)=\"$event.any\" />",
+            vec!["2345 count"],
+        ),
+        ("<ui-mixin [value]=\"count\" />", vec![]),
+        (
+            "<app-child [item]=\"count\" [extra]=\"1\" [level]=\"'a'\" [(page)]=\"created\" (chosen)=\"$event.nope\" (gone)=\"$event.no\" (pageChange)=\"$event.none\" />",
+            vec![
+                "2345 count",
+                "2345 1",
+                "2345 'a'",
+                "2345 created",
+                "2339 nope",
+                "2339 no",
+                "2339 none",
+            ],
+        ),
+        (
+            "<app-child [caption]=\"count\" [label]=\"created\" [old]=\"created\" [flag]=\"''\" (removed)=\"$event.any\" />",
+            vec!["2345 count"],
+        ),
+        // The nearest class decides, also where the type of its parent's is not known.
+        (
+            "<app-child [both]=\"1\" [most]=\"'a'\" /><app-spaced [most]=\"'b'\" />",
+            vec!["2345 1", "2345 'a'"],
+        ),
+        ("<app-child [marked]=\"'a'\" /><app-spaced [marked]=\"'b'\" />", vec!["2345 'b'"]),
+        ("<app-spaced [given]=\"created\" [amount]=\"'1'\" [total]=\"'1'\" />", vec![]),
+        ("<app-spaced [item]=\"hidden\" [label]=\"count\" />", vec!["2345 hidden", "2345 count"]),
+        // Without brackets, too.
+        (
+            "<app-spaced item=\"a\" label=\"b\" amount=\"c\" /><app-child extra=\"d\" most=\"e\" />",
+            vec!["1360 a", "1360 e"],
+        ),
+        (
+            "<app-themed [item]=\"count\" [caption]=\"created\" />",
+            vec!["2345 count", "2345 created"],
+        ),
+        // Angular does not look past a class without a decorator.
+        ("<app-plain [item]=\"count\" [label]=\"count\" />", vec![]),
+    ] {
+        let component = format!("import 'ui'\n{CLASS}");
+        let source = format!("/*|*/{template}\n");
+        let mut found = errors(Project::new(&[
+            ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
+            ("node_modules/@angular/common/index.d.ts", COMMON),
+            ("node_modules/ui/index.d.ts", INHERITED),
+            ("node_modules/ui/chunk.d.ts", CHUNK),
+            ("tsconfig.json", &strict),
+            (TEMPLATE, &source),
+            (COMPONENT.0, &component),
+            ("parents.ts", PARENTS),
+            ("children.ts", CHILDREN),
+            ("themed.ts", THEMED),
+            ("theme/themed.ts", &THEMED.replace("./children", "../children")),
+            // Another class with a name that is looked for.
+            ("other.ts", &PARENTS.replace("item!: T", "item!: Date").replace("abstract ", "")),
+        ]));
+        let mut expected = expected;
+        found.sort();
+        expected.sort_unstable();
+        assert_eq!(found, expected, "{template}");
     }
 }
 
