@@ -19,6 +19,9 @@ const LANGUAGES = [
   "less",
 ];
 
+// The TypeScript libraries, such as lib.dom.d.ts, are in the server and not on disk.
+const LIBRARY_SCHEME = "bundled";
+
 // What the user types to get text inserted, such as a closing tag.
 const AUTO_INSERT = new Set([">", "/", "="]);
 
@@ -45,7 +48,10 @@ function createClient() {
     "web-ls",
     { run: server, debug: server },
     {
-      documentSelector: LANGUAGES.map((language) => ({ scheme: "file", language })),
+      documentSelector: [
+        ...LANGUAGES.map((language) => ({ scheme: "file", language })),
+        { scheme: LIBRARY_SCHEME, language: "typescript" },
+      ],
       initializationOptions: {
         // The project's own code runs only in a workspace the user trusts.
         runExternalCode: vscode.workspace.isTrusted && config.get("runExternalCode", false),
@@ -111,6 +117,15 @@ async function autoInsert({ document, contentChanges, reason }) {
   }
 }
 
+/** The text of a library file, for "Go to Definition" and the like. */
+async function libraryText(uri, token) {
+  if (!client) {
+    throw new Error("web-ls is not running");
+  }
+  const result = await client.sendRequest("workspace/textDocumentContent", { uri: uri.toString() }, token);
+  return result.text;
+}
+
 async function start() {
   client = createClient();
   try {
@@ -132,6 +147,9 @@ async function stop() {
 exports.activate = async (context) => {
   context.subscriptions.push(
     vscode.workspace.onDidChangeTextDocument(autoInsert),
+    vscode.workspace.registerTextDocumentContentProvider(LIBRARY_SCHEME, {
+      provideTextDocumentContent: libraryText,
+    }),
     vscode.commands.registerCommand("web-ls.restart", async () => {
       await stop();
       await start();

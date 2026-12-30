@@ -1,5 +1,6 @@
 mod angular_test;
 mod astro_test;
+mod embedded_library_test;
 mod formatting_test;
 mod harness;
 mod library_test;

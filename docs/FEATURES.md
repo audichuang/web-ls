@@ -25,6 +25,12 @@ Status: partial.
 
 `web-ls` translates templates ([mapper](../crates/web_mapper/src/angular.rs)): those in `@Component({ template })`, which are checked along with their file, and `name.html` files that the component in `name.ts` names in `templateUrl`. Expressions are checked against the class, with the pipes of `@angular/common`, `*ngIf`, `*ngFor`, the `@if`, `@for`, `@switch`, `@defer` and `@let` blocks, template variables and DOM events; inputs and outputs of the project's components and directives (inputs with `strictTemplates`, like Angular) and the project's pipes are checked, too; completion, definition, references and rename work between template and class, definition and rename also for inputs and outputs. Completion offers the components and directives in the scope of the component, also through modules and from packages, with their inputs and outputs, the common directives of Angular and the control flow blocks; standalone components and directives that are not imported yet are added to the component's file and its `imports` ([tests](../crates/web_ls/tests/integration/library_test.rs)). Checked by [tests](../crates/web_ls/tests/integration/angular_test.rs) and on an open source application (Angular 21), whose templates have no false errors and where `ngc` reports the same five mistakes put in on purpose. Not supported: strings with escapes or substitutions, classes that are not exported, a template file with another name than its class file, checking the inputs and outputs of components from libraries, of generic classes and of base classes, and importing what a module declares.
 
+## TypeScript's libraries
+
+Status: yes.
+
+The libraries, such as `lib.dom.d.ts`, are inside the binary, and definitions in them have `bundled:///libs/…` URIs. Editors get their text with `workspace/textDocumentContent` (LSP 3.18), as the VS Code extension does; hover, definition, references and the outline work in them ([test](../crates/web_ls/tests/integration/embedded_library_test.rs)). For an editor without that request, set `TSRS_LIB_PATH` to a directory with the `lib.*.d.ts` files.
+
 ## Links to file-based routes
 
 Status: yes.
