@@ -445,3 +445,7 @@ SOFTWARE.
 The tables of CSS and HTML in crates/web_ls/data, which the web-ls binary embeds, are generated from
 @vscode/web-custom-data (https://github.com/microsoft/vscode-custom-data), Copyright (c) Microsoft Corporation, which is
 under the MIT License in crates/web_ls/data/LICENSE.md.
+
+The programs in crates/web_ls/tests/integration/angular_conformance_test.rs and the declarations in angular_common.d.ts
+next to it are from the tests of Angular (https://github.com/angular/angular), Copyright (c) 2010-2026 Google LLC, which
+is under the MIT License in licenses/Angular-LICENSE. The web-ls binary does not contain them.
