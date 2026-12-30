@@ -5,7 +5,7 @@ use std::ops::Range;
 use tsrs_ls::LanguageService;
 use tsrs_lsproto::{self as lsproto, DocumentUri};
 use web_mapper::binding::{Problem, is_for_input, is_of_event, is_of_pipe};
-use web_mapper::{Span, is_of_context, is_pipe, uses_of_context};
+use web_mapper::{Span, in_views, is_of_context, is_pipe, uses_of_context};
 
 use crate::data;
 use crate::document::Document;
@@ -108,11 +108,21 @@ pub fn filter(
     let templates = if is_file { Vec::new() } else { web_mapper::inline_templates(file) };
     let mut checks = None;
     let mut uses = None;
+    let mut inner = None;
     diagnostics.retain(|diagnostic| {
         let code = code(diagnostic);
         let (start, end) = offsets(&document, diagnostic.range);
         if !is_file && !templates.iter().any(|(_, text)| text.start <= start && end <= text.end) {
             return true;
+        }
+        if code == ATTRIBUTE || !(1000..2000).contains(&code) {
+            let checks = checks.get_or_insert_with(|| Checks::of(ls));
+            let is_in = |span: &Span| span.start as usize <= start && end <= span.end as usize;
+            if !checks.embedded
+                && inner.get_or_insert_with(|| in_views(file, &document.text)).iter().any(is_in)
+            {
+                return false;
+            }
         }
         if code == ATTRIBUTE {
             let checks = checks.get_or_insert_with(|| Checks::of(ls));
@@ -256,6 +266,8 @@ struct Checks {
     events: bool,
     /// The types of pipes, which have no option of their own.
     pipes: bool,
+    /// What is in views of their own, such as in `<ng-template>` and `@if`.
+    embedded: bool,
 }
 
 impl Checks {
@@ -276,9 +288,9 @@ impl Checks {
                 Some(rest.trim_start_matches([' ', ':']).starts_with("true"))
             })
         };
-        let all = option("strictTemplates").unwrap_or_else(|| {
-            angular_version(ls, config.config_name()).is_some_and(|version| version >= 22)
-        });
+        let version = angular_version(ls, config.config_name());
+        let all = option("strictTemplates")
+            .unwrap_or_else(|| version.is_some_and(|version| version >= 22));
         let is_on = |name| option(name).unwrap_or(all);
         Self {
             inputs: is_on("strictInputTypes"),
@@ -287,6 +299,9 @@ impl Checks {
             outputs: is_on("strictOutputEventTypes"),
             events: is_on("strictDomEventTypes"),
             pipes: all,
+            embedded: all
+                || version.is_none_or(|version| version < 22)
+                    && option("fullTemplateTypeCheck") == Some(true),
         }
     }
 

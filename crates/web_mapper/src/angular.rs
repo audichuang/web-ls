@@ -199,6 +199,54 @@ fn plain_text(file: P<SourceFile>, string: P<SyntaxNode>) -> Option<Span> {
 ///
 /// Angular knows the types of those with `strictTemplates` only. The file is a template or a module.
 pub fn uses_of_context(file: P<SourceFile>, source: &str) -> Vec<(Span, Span)> {
+    let uses = parsed(file, source).into_iter().flat_map(|(source, nodes)| {
+        let mut writer = Writer::new(source);
+        writer.view(&nodes);
+        writer.context_uses
+    });
+    uses.collect()
+}
+
+/// What is in a view of its own, such as in `<ng-template>` and `@if`: Angular checks that only with
+/// `fullTemplateTypeCheck` or `strictTemplates`. The file is a template or a module.
+pub fn in_views(file: P<SourceFile>, source: &str) -> Vec<Span> {
+    let mut result = Vec::new();
+    for (source, nodes) in parsed(file, source) {
+        add_in_views(source, &nodes, false, &mut result);
+    }
+    result
+}
+
+fn add_in_views(source: &str, nodes: &[Node], is_embedded: bool, result: &mut Vec<Span>) {
+    for node in nodes {
+        match node {
+            Node::Interpolation(span) => result.extend(is_embedded.then_some(*span)),
+            Node::Element(element) => {
+                let is_directive = |name: Span| name.text(source).starts_with('*');
+                let is_inner =
+                    is_embedded || element.attributes.iter().any(|&(name, _)| is_directive(name));
+                result.extend(is_inner.then_some(element.tag));
+                for &(name, value) in &element.attributes {
+                    if is_embedded || is_inner && !is_directive(name) {
+                        result.push(Span { start: name.start, end: value.unwrap_or(name).end });
+                    }
+                }
+                let is_view = is_inner || element.tag.text(source) == "ng-template";
+                add_in_views(source, &element.children, is_view, result);
+            }
+            Node::Block { name, parameters, children } => {
+                result.extend(parameters.filter(|_| is_embedded));
+                // The parts of `@defer` are checked with what it is in, and only `@case` can be in `@switch`.
+                let is_same =
+                    matches!(*name, "switch" | "defer" | "placeholder" | "loading" | "error");
+                add_in_views(source, children, is_embedded || !is_same, result);
+            }
+        }
+    }
+}
+
+/// The templates in a file that is one or a module, each with the source up to its end.
+fn parsed(file: P<SourceFile>, source: &str) -> Vec<(&str, Vec<Node>)> {
     let extension = std::path::Path::new(file.file_name()).extension();
     let templates = if extension.is_some_and(|extension| extension == "html") {
         vec![Span::new(0, source.len())]
@@ -209,14 +257,11 @@ pub fn uses_of_context(file: P<SourceFile>, source: &str) -> Vec<(Span, Span)> {
             .filter_map(|&node| plain_text(file, template_of(node)?))
             .collect()
     };
-    let uses = templates.into_iter().flat_map(|span| {
+    let parsed = templates.into_iter().map(|span| {
         let source = &source[..span.end as usize];
-        let nodes = Parser { source, pos: span.start as usize, open: Vec::new() }.parse();
-        let mut writer = Writer::new(source);
-        writer.view(&nodes);
-        writer.context_uses
+        (source, Parser { source, pos: span.start as usize, open: Vec::new() }.parse())
     });
-    uses.collect()
+    parsed.collect()
 }
 
 /// Whether a problem at `range` is about one of the variables: in the range, or in what the range is a member of.
