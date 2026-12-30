@@ -37,6 +37,10 @@ implementation does not do either.
   name up with `__VLS_Angular extends { [P in N]: infer V }` keeps the time of an edit; `__VLS_Angular[N & keyof
   __VLS_Angular]` took it from 8 to 61 ms in ng-matero (Angular Material), and in an application of 996 components the
   checker gave up with "Excessive complexity" (2859).
+- No list of all classes in that interface. For the inputs of a base class, each class has a global interface with its
+  name. With all of these listed in `__VLS_Angular`, too, every edit took longer, whatever the template: 1.8 ms in
+  ng-matero, 5 ms in openMF web-app. Instead, the file of a class that extends one of another file declares that name
+  again, empty, so that it always exists.
 
 Checking the inputs and outputs of packages, before and after: the median of an edit in ms, in three alternating rounds
 on a shared Linux server, for up to 40 templates of each project, and the memory after them.
@@ -52,8 +56,20 @@ on a shared Linux server, for up to 40 templates of each project, and the memory
 Most of the memory is there after the start: every template has the helper types, and a package's types get a generated
 file for the components in them.
 
+The same for selectors of more than one part and inherited inputs and outputs, in four rounds:
+
+| project | before | after | memory |
+| --- | --- | --- | --- |
+| realworld | 2.6 / 2.7 / 2.6 / 3.0 | 3.0 / 2.9 / 3.0 / 3.5 | 109 → 111 MB |
+| jira-clone (NG-ZORRO) | 3.2 / 3.4 / 3.6 / 4.7 | 5.1 / 4.1 / 4.2 / 3.3 | 170 → 179 MB |
+| ng-matero (Material) | 3.6 / 3.4 / 5.6 / 3.2 | 4.8 / 5.4 / 5.4 / 4.0 | 197 → 205 MB |
+| dspace-angular | 11.0 / 12.0 / 14.4 / 11.8 | 12.0 / 12.1 / 12.9 / 12.3 | 376 → 396 MB |
+| openMF web-app (Material) | 16.3 / 16.3 / 16.6 / 18.4 | 17.9 / 18.0 / 17.9 / 18.7 | 691 → 742 MB |
+
 ## Measured and rejected (do not redo)
 
 - The user-interactive quality of service class for the server's threads: no difference with any pause.
 - No `ComponentPublicInstance` in the context of Vue templates that use no `$` name: p90 -8%, median unchanged, and
   `$attrs` and the like are no longer completed from a part of the name.
+- Looking at the next base class of an Angular class only if the first has no such input, in the types: no faster. Nor
+  is an interface of its own for the list of classes.
