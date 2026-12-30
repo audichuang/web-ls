@@ -21,4 +21,5 @@ mod svelte_test;
 mod tailwind_test;
 mod template_test;
 mod typing_test;
+mod vue2_test;
 mod vue_test;
