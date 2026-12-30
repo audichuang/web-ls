@@ -19,6 +19,9 @@ const NOT_CALLED: [i32; 3] = [2554, 2555, 2769];
 /// An assignment to a variable of the template. It is a mistake with any type, like those in the syntax (1000 to 1999).
 const READ_ONLY: i32 = 2588;
 
+/// What `[input]=""` is for the generated code, but not for Angular.
+const IDENTIFIER_EXPECTED: i32 = 1003;
+
 fn code(diagnostic: &lsproto::Diagnostic) -> i32 {
     diagnostic.code.as_ref().and_then(|code| code.integer).unwrap_or_default()
 }
@@ -53,7 +56,9 @@ pub fn filter(
         let mut is_optional = || {
             let (start, end) = offsets(&document, diagnostic.range);
             let uses = uses.get_or_insert_with(|| uses_of_context(file, &document.text));
-            is_input && in_binding(&document, diagnostic.range)
+            is_input
+                && (in_binding(&document, diagnostic.range)
+                    || is_empty_binding(&document, diagnostic.range))
                 || (is_input || is_call)
                     && !has_too_many_arguments(diagnostic)
                     && is_pipe(&document.text[start..end])
@@ -67,6 +72,7 @@ pub fn filter(
                     )
         };
         let is_hidden = code == INDEX_SIGNATURE
+            || code == IDENTIFIER_EXPECTED && is_empty_binding(&document, diagnostic.range)
             || !*is_strict.get_or_insert_with(|| has_strict_templates(ls)) && is_optional();
         // Last, as it reads the file up to the problem.
         !is_hidden || !is_file && !in_inline_template(&document, diagnostic.range)
@@ -79,6 +85,20 @@ fn has_too_many_arguments(diagnostic: &lsproto::Diagnostic) -> bool {
     let numbers = message.split(|c: char| !c.is_ascii_digit());
     let mut numbers = numbers.filter_map(|number| number.parse::<u32>().ok()).rev();
     code(diagnostic) == 2554 && numbers.next() > numbers.next()
+}
+
+/// Whether the range is where the value of `[name]=""` would be.
+fn is_empty_binding(document: &Document, range: lsproto::Range) -> bool {
+    let (before, after) = document.text.split_at(offsets(document, range).0);
+    let after = after.trim_start();
+    ['"', '\''].iter().any(|&quote| {
+        let name =
+            before.trim_end().strip_suffix(quote).and_then(|b| b.trim_end().strip_suffix('='));
+        after.starts_with(quote)
+            && name
+                .map(str::trim_end)
+                .is_some_and(|name| name.ends_with(']') && !name.ends_with(")]"))
+    })
 }
 
 /// Whether the range is in the value of `[name]="..."` or `name="..."`.

@@ -700,7 +700,13 @@ impl<'a> Writer<'a> {
     fn expression(&mut self, span: Span) {
         self.code.push("(");
         self.content(span);
-        self.code.push(")");
+        self.end(span, ")");
+    }
+
+    /// Closes what an expression is in. One that ends too early has its problem here.
+    fn end(&mut self, expression: Span, closing: &str) {
+        let end = Span { start: expression.end, end: expression.end };
+        self.code.mapped(closing, end, Kind::ATOM, Feature::None);
     }
 
     fn statement(&mut self, span: Span) {
@@ -1415,7 +1421,8 @@ impl<'a> Writer<'a> {
         } else {
             ("", 0, "")
         };
-        if !is_identifier(inner) || value.text(self.source).trim().is_empty() {
+        let is_empty = value.text(self.source).trim().is_empty();
+        if !is_identifier(inner) || is_empty && brackets == 2 {
             self.statement(value);
             return;
         }
@@ -1424,6 +1431,11 @@ impl<'a> Writer<'a> {
             if tag.contains('-') { lookup("Component", tag) } else { lookup("Directive", inner) };
         self.member(&interface, name, brackets);
         self.code.push(&format!("__VLS_accept<{check}<{interface}, {}>>", quoted(inner)));
+        if is_empty {
+            self.code.push("(");
+            self.code.mapped("undefined", value, Kind::ATOM, Feature::None);
+            self.code.push(");\n");
+        }
         self.statement(value);
     }
 
@@ -1481,7 +1493,8 @@ impl<'a> Writer<'a> {
                 self.expressions.push((start, self.code.len()));
             }
             self.content_with(value, false);
-            self.code.push("});\n");
+            self.end(value, "}");
+            self.code.push(");\n");
         } else if text.starts_with('[') || text.starts_with("bind-") {
             // An animation can be named without a state.
             if !value.text(source).trim().is_empty() || !text.starts_with("[@") {
