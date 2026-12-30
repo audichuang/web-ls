@@ -13,32 +13,37 @@ use tsrs_scanner::get_token_pos_of_node;
 use tsrs_spanmap::{Feature, Kind};
 
 use crate::Output;
+use crate::angular_selector::{Selector, attribute_name, is_element, parse};
 use crate::code::{Code, Span};
 use crate::expression::quoted;
 
 /// Types for the generated code of a template. None uses `keyof __VLS_Angular`: with packages it has hundreds of names,
 /// and the checker would build that union again after every edit. `T` is one of the global interfaces, or `any` for an
-/// unknown selector. `C` and `N` are the names of all that the selectors of an element can lead to, known or not:
-/// components and directives. Which directives are in scope is not known. So the type of a component's input decides,
-/// then that of any of the directives, and an event of the DOM that is also the output of a directive can be either.
+/// unknown selector. `C` and `D` are the classes whose selectors match an element, of those that `__VLS_Found` gets the
+/// interfaces of, known or not: the component that its name leads to, and the others. `H` is what the element has, see
+/// `angular_selector`. Which directives are in scope is not known. So the type of a component's input decides, then that
+/// of any of the directives, and an event of the DOM that is also the output of a directive can be either.
 pub const HELPERS: &str = "\
 declare global { interface __VLS_Angular {} }
 type __VLS_Lookup<K extends string> = __VLS_Angular extends { [P in K]: infer V } ? V : any;
 type __VLS_Entry<T> = __VLS_Any<T> extends true ? any : T[Exclude<keyof T, \"tag\">];
 type __VLS_InstanceOf<E> = __VLS_Any<E> extends true ? any : E extends { type: abstract new (...args: any) => infer I } ? I : any;
-type __VLS_Members<T> = __VLS_Public<__VLS_InstanceOf<__VLS_Entry<T>>> & { [name: string]: any };
+type __VLS_Members<E> = __VLS_Public<__VLS_InstanceOf<__VLS_Or<E, any>>> & { [name: string]: any };
 type __VLS_Public<T> = { [P in keyof T]: T[P] };
 type __VLS_On<N extends string> = N extends unknown ? __VLS_Angular extends { [P in N]: infer V } ? V : never : never;
 type __VLS_Each<T> = T extends unknown ? T[Exclude<keyof T, \"tag\">] : never;
+type __VLS_Fits<S, H> = S extends [infer A, infer N] ? [A] extends [H] ? [Extract<N, [H]>] extends [never] ? true : never : never : never;
+type __VLS_Match<E, H> = E extends { on: infer S } ? [__VLS_Fits<S, H>] extends [never] ? never : E : E;
+type __VLS_Found<N extends string, H> = __VLS_Match<__VLS_Each<__VLS_On<N>>, H>;
 type __VLS_Or<T, D> = [T] extends [never] ? D : T;
 type __VLS_Accepted<V> = __VLS_Any<V> extends true ? any : V extends import(\"@angular/core\").InputSignalWithTransform<any, infer W> ? W : V;
 type __VLS_InputOf<E, K extends string> = E extends { type: abstract new (...args: any) => infer I; inputs: { [Q in K]: infer M extends string } } ? E extends { statics: { [P in `ngAcceptInputType_${M}`]: infer A } } ? A : M extends keyof I ? __VLS_Accepted<I[M]> : any : never;
-type __VLS_Input<C extends string, N extends string, K extends string> = __VLS_Or<__VLS_InputOf<__VLS_Each<__VLS_On<C>>, K>, __VLS_Or<__VLS_InputOf<__VLS_Each<__VLS_On<N>>, K>, any>>;
-type __VLS_TwoWay<C extends string, N extends string, K extends string> = __VLS_Input<C, N, K> | import(\"@angular/core\").Signal<__VLS_Input<C, N, K>>;
+type __VLS_Input<C, D, K extends string> = __VLS_Or<__VLS_InputOf<C, K>, __VLS_Or<__VLS_InputOf<D, K>, any>>;
+type __VLS_TwoWay<C, D, K extends string> = __VLS_Input<C, D, K> | import(\"@angular/core\").Signal<__VLS_Input<C, D, K>>;
 type __VLS_Emitted<V> = __VLS_Any<V> extends true ? any : V extends { emit(value?: infer E): void } ? E : V extends { subscribe(next: (value: infer E) => void): any } ? E : any;
 type __VLS_OutputOf<E, K extends string> = E extends { type: abstract new (...args: any) => infer I; outputs: { [Q in K]: infer M } } ? M extends keyof I ? __VLS_Emitted<I[M]> : any : never;
-type __VLS_Emits<O, K, D> = [O] extends [never] ? D : K extends keyof HTMLElementEventMap ? any : O;
-type __VLS_Output<C extends string, N extends string, K extends string, D> = __VLS_Or<__VLS_OutputOf<__VLS_Each<__VLS_On<C>>, K>, __VLS_Emits<__VLS_OutputOf<__VLS_Each<__VLS_On<N>>, K>, K, D>>;
+type __VLS_Emits<O, K, E> = [O] extends [never] ? E : K extends keyof HTMLElementEventMap ? any : O;
+type __VLS_Output<C, D, K extends string, E> = __VLS_Or<__VLS_OutputOf<C, K>, __VLS_Emits<__VLS_OutputOf<D, K>, K, E>>;
 type __VLS_Transform<T> = __VLS_Any<T> extends true ? any : __VLS_InstanceOf<__VLS_Entry<T>> extends { transform: infer F } ? F : any;
 declare function __VLS_accept<T>(value: T): void;
 ";
@@ -49,7 +54,7 @@ pub fn lookup(kind: &str, name: &str) -> String {
     format!("__VLS_Lookup<\"{}\">", interface(kind, name))
 }
 
-/// The global interface for a selector: `kind` is `Component`, `Directive` or `Pipe`.
+/// The global interface for a selector: `kind` is `Component`, `Directive`, `Element` or `Pipe`.
 pub fn interface(kind: &str, name: &str) -> String {
     let mut result = format!("__VLS_{kind}_");
     for c in name.chars() {
@@ -109,12 +114,15 @@ fn decorated(file: P<SourceFile>, module: &str, code: &mut Code) {
             match decorator {
                 "Component" | "Directive" => {
                     let selector = options.and_then(|options| string_option(options, "selector"));
-                    interfaces = interfaces_of(selector.unwrap_or_default());
+                    interfaces = interfaces_of(
+                        &parse(selector.unwrap_or_default()),
+                        decorator == "Component",
+                    );
                 }
                 "Pipe" => interfaces.extend(
                     options
                         .and_then(|options| string_option(options, "name"))
-                        .map(|name| interface("Pipe", name)),
+                        .map(|name| (interface("Pipe", name), Vec::new())),
                 ),
                 _ => {}
             }
@@ -183,10 +191,12 @@ fn compiled(file: P<SourceFile>, base: &str, code: &mut Code) -> Option<()> {
         let [_, selector, _, inputs, outputs, ..] = arguments else {
             continue;
         };
-        let mut interfaces = interfaces_of(string_type(*selector).unwrap_or_default());
-        // Elements have these attributes, too, and the directive may not be in scope.
-        interfaces
-            .retain(|name| !HTML_ATTRIBUTES.iter().any(|own| *name == interface("Directive", own)));
+        let mut selectors = parse(string_type(*selector).unwrap_or_default());
+        // Plain elements match these, too, and the directive may not be in scope.
+        selectors.retain(|selector| !selector.tokens.iter().all(|token| is_html(token)));
+        let mut names = class.members().iter().filter_map(|member| member.name());
+        let is_component = names.any(|name| name_text(name) == Some("ɵcmp"));
+        let interfaces = interfaces_of(&selectors, is_component);
         let known = |map, is_output| {
             let members = compiled_members(map).into_iter();
             let known = members.filter(|&(_, member, is_signal)| {
@@ -351,18 +361,69 @@ fn has_known_type(
     !is_computed && !takes_signal
 }
 
-/// The global interfaces for the parts of a selector that are only an element or an attribute.
-fn interfaces_of(selector: &str) -> Vec<String> {
-    let mut interfaces = Vec::new();
-    for part in selector.split(',').map(str::trim) {
-        let attribute = part.strip_prefix('[').and_then(|part| part.strip_suffix(']'));
-        if attribute.is_some_and(is_name) {
-            interfaces.push(interface("Directive", attribute.unwrap_or_default()));
-        } else if is_name(part) {
-            interfaces.push(interface("Component", part));
+/// Whether elements can have what a token stands for without any directive.
+fn is_html(token: &str) -> bool {
+    match token.strip_prefix('[') {
+        Some(rest) => HTML_ATTRIBUTES.contains(&rest.split(['=', ']']).next().unwrap_or_default()),
+        None => token.starts_with('.') || !token.contains('-'),
+    }
+}
+
+/// The global interface for the alternatives of a selector that no attribute and no element's name lead to.
+pub fn any_element() -> String {
+    interface("Component", "*")
+}
+
+/// The global interfaces for the alternatives of a selector, each with the types of what else they ask of an element:
+/// `[needed, [excluded] | [excluded]]`. There are none if one of the alternatives asks for nothing else.
+fn interfaces_of(selectors: &[Selector], is_component: bool) -> Vec<(String, Vec<String>)> {
+    let mut interfaces: Vec<(String, Vec<String>)> = Vec::new();
+    for Selector { tokens, excluded } in selectors {
+        // One that few elements have: the tag of a component, else an attribute, so that a tag leads to its component only.
+        let find =
+            |is_wanted: &dyn Fn(&String) -> bool| tokens.iter().find(|token| is_wanted(token));
+        let is_attribute = |token: &String| attribute_name(token).is_some();
+        let is_own_tag = |token: &String| is_element(token) && !is_html(token);
+        let found = find(&|token| is_component && is_own_tag(token))
+            .or_else(|| find(&|token| is_attribute(token) && !is_html(token)))
+            .or_else(|| find(&is_own_tag))
+            .or_else(|| find(&is_attribute))
+            .or_else(|| find(&|token| is_element(token)));
+        let needed = tokens.iter().filter(|token| Some(*token) != found);
+        let has_condition = tokens.len() > usize::from(found.is_some()) || !excluded.is_empty();
+        let name = match found {
+            None => any_element(),
+            Some(token) => match attribute_name(token) {
+                Some(name) => interface("Directive", name),
+                // Next to the component of that name.
+                None if has_condition && !is_component => interface("Element", token),
+                None => interface("Component", token),
+            },
+        };
+        let condition = if has_condition {
+            let excluded = excluded.iter().map(|tokens| format!("[{}]", union(tokens)));
+            let excluded: Vec<String> = excluded.collect();
+            let excluded =
+                if excluded.is_empty() { "never".to_string() } else { excluded.join(" | ") };
+            vec![format!("[{}, {excluded}]", union(needed))]
+        } else {
+            Vec::new()
+        };
+        match interfaces.iter_mut().find(|(other, _)| *other == name) {
+            Some((_, conditions)) if conditions.is_empty() || condition.is_empty() => {
+                conditions.clear();
+            }
+            Some((_, conditions)) => conditions.extend(condition),
+            None => interfaces.push((name, condition)),
         }
     }
     interfaces
+}
+
+/// The type for any of the strings.
+pub fn union<'a>(texts: impl IntoIterator<Item = &'a String>) -> String {
+    let texts: Vec<String> = texts.into_iter().map(|text| quoted(text)).collect();
+    if texts.is_empty() { "never".to_string() } else { texts.join(" | ") }
 }
 
 /// Adds a class to the global interfaces of its selectors. `types` are the members that say what it is.
@@ -370,13 +431,13 @@ fn push_class(
     code: &mut Code,
     file: P<SourceFile>,
     name: P<SyntaxNode>,
-    interfaces: &[String],
+    interfaces: &[(String, Vec<String>)],
     types: &str,
     members: &Members,
 ) {
     let end = name.end().source_offset().unwrap_or_default() as usize;
     let span = Span::new(end - name.text().len().min(end), end);
-    for interface in interfaces {
+    for (interface, conditions) in interfaces {
         code.push(if code.is_empty() { "declare global {\n" } else { "" });
         let _ = write!(
             code.text,
@@ -385,7 +446,11 @@ fn push_class(
         // Every declaration has this one, so that the selector leads to all of them.
         code.mapped("tag", span, Kind::ATOM, Feature::Definition);
         let key = quoted(&format!("{}#{}", file.file_name(), name.text()));
-        let _ = write!(code.text, ": true;\n{key}: {{ {types}; inputs: {{");
+        let _ = write!(code.text, ": true;\n{key}: {{ ");
+        if !conditions.is_empty() {
+            let _ = write!(code.text, "on: {}; ", conditions.join(" | "));
+        }
+        let _ = write!(code.text, "{types}; inputs: {{");
         push_members(code, &members.inputs);
         code.push(" }; outputs: {");
         push_members(code, &members.outputs);
@@ -397,10 +462,6 @@ fn push_members(code: &mut Code, members: &[(String, &'static str)]) {
     for (name, member) in members {
         let _ = write!(code.text, " {}: {};", quoted(name), quoted(member));
     }
-}
-
-pub fn is_name(text: &str) -> bool {
-    !text.is_empty() && text.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
 }
 
 /// The name and call of `@name(...)`.
