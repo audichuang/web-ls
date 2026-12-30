@@ -490,6 +490,10 @@ fn variables_of_structural_directives() {
             "<p *appShow=\"count as a; flag: true; let b\">{{ a.nope }}{{ b }}</p><p *appEach=\"let c of users; by: track as d\"></p>",
             vec!["2339 b", "2339 d", "2339 nope"],
         ),
+        // Still being written.
+        ("<p *appLet=\"user.\"></p><p *ngIf=\"user?.\"></p><p *appLet=\"find(user.)\"></p>", vec!["1003 ", "1003 ", "1003 )", "2531 user", "2531 user", "2554 user."]),
+        // Without the name of the variable.
+        ("<p *ngIf=\"user as\"></p><p *ngFor=\"let a of users; index as\"></p>", vec!["1003 ", "1003 "]),
         // Without the end of the value.
         ("<p *appLet=\"find(user ?? )\"></p>", vec!["1109 )", "2554 user ??"]),
         // A type parameter that no input is about, and one that is for strings.
@@ -758,6 +762,22 @@ fn reserved_words_as_variables() {
             project.typed(Method::TEXT_DOCUMENT_DEFINITION, "");
         assert_eq!(project.show(response.locations), [format!("{TEMPLATE}:1:class")]);
         project.close();
+    }
+}
+
+#[test]
+fn empty_inputs() {
+    let template = "<p [id]=\"\" [title]=' '></p>{{ nope }}<p [id]=\"count.\" (click)=\"count.\"></p><p [(id)]=\"\"></p>";
+    let found = errors(project(&[(TEMPLATE, &format!("/*|*/{template}\n")), COMPONENT]));
+    assert_eq!(found, ["1003 ", "1003 ", "1003 ", "2339 nope"]);
+    // It is `undefined`, which not every input takes.
+    let strict =
+        CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
+    for (config, expected) in [(CONFIG, vec![]), (&*strict, vec!["2345 "])] {
+        let source = "/*|*/<app-card [title]=\"\"/><app-card [title] = '' /><p [id] = ''></p>\n";
+        let mut found = errors(declared(source, CLASS, CARD, config));
+        found.dedup();
+        assert_eq!(found, expected);
     }
 }
 
