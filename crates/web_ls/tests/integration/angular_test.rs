@@ -655,6 +655,15 @@ fn casts_to_any() {
 }
 
 #[test]
+fn safe_navigation_migration() {
+    let template =
+        "{{ $safeNavigationMigration(user?.name) }}{{ $safeNavigationMigration(user?.nope) }}
+        {{ $safeNavigationMigration(user?.id)?.nope }}";
+    let found = errors(project(&[(TEMPLATE, &format!("/*|*/{template}\n")), COMPONENT]));
+    assert_eq!(found, ["2339 nope", "2339 nope"]);
+}
+
+#[test]
 fn nested_pipes() {
     let strict =
         CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
