@@ -4,6 +4,7 @@
 //! send. A project that configures a mapper for a file extension gets that one instead.
 
 mod angular;
+mod angular_selector;
 mod angular_types;
 mod astro;
 pub mod binding;
