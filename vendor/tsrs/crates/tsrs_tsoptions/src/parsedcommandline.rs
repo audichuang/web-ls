@@ -486,6 +486,12 @@ impl ParsedCommandLine {
         self.content_mapper_file_matcher().get_mapper_for_file_name(file_name)
     }
 
+    // tsrs-only: whether a built-in mapper translates the file where another one refers to it.
+    pub fn is_referenced_only(&self, file_name: &str) -> bool {
+        self.get_content_mapper_for_file_name(file_name)
+            .is_some_and(|mapper| mapper.definition.referenced_only)
+    }
+
     // parsedcommandline.go:446
     pub fn content_mapper_file_matcher(&self) -> &FileMatcher {
         self.content_mapper_file_matcher.get_or_init(|| {

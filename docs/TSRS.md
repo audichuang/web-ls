@@ -15,12 +15,14 @@ They add:
 3. `tsrs_lint::engine::lint_program_file`
 4. `tsrs_contentmapper::BuiltinContentMappers`: mappers that run inside the process
 5. `tsrs_lsp::extension`: the seam `web_ls` plugs into
-6. code embedded in source files, and files they refer to without importing them
+6. code embedded in source files, and files they refer to without importing them: these are checked, but not emitted, and need
+   not be in a list of the project
 7. a successful end of `tsrs_lsp`'s server when `exit` follows `shutdown`
 8. the text of the embedded libraries for the client (`workspace/textDocumentContent`)
 9. the requests of the type hierarchy, answered by the extension
 10. `LanguageService::add_missing_imports`
 11. `tsrs_astnav`: unfinished code gives a token where it stopped the request
+12. moving a file: an import that a mapper generated does not cost the file its other edits
 
 ## Change a patch
 

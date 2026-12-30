@@ -932,7 +932,7 @@ const PACKAGE: &str = r#"{ "dependencies": { "@angular/core": "1", "@angular/com
 const VERSION: &str = r#"{ "name": "@angular/core", "version": "21.0.0" }"#;
 
 /// Two components in a file; the second uses the first. The template of the second is `page.html` or in the file.
-fn pages(template: &str) -> String {
+pub fn pages(template: &str) -> String {
     format!(
         "import {{ Component }} from '@angular/core'
 import {{ NgClass, UpperCasePipe }} from '@angular/common'
@@ -944,7 +944,7 @@ export default class Page {{ count = 1 }}
     )
 }
 
-fn page_project(files: &[(&str, &str)]) -> Project {
+pub fn page_project(files: &[(&str, &str)]) -> Project {
     let mut all = vec![
         ("node_modules/@angular/core/index.d.ts", CORE),
         ("node_modules/@angular/core/package.json", VERSION),

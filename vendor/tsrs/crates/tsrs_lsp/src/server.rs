@@ -1693,6 +1693,13 @@ impl Server {
                     redirected = Arc::new(*message);
                     req = &redirected;
                 }
+                Dispatch::Also(message) => {
+                    if let Some(handler) = handlers().0.get(&message.method)
+                        && let Some(work) = handler(self, &ctx, &Arc::new(*message))?
+                    {
+                        work()?;
+                    }
+                }
                 Dispatch::Pass => {}
                 Dispatch::Handled => return Ok(None),
                 Dispatch::Edit(edit) => {

@@ -1501,6 +1501,8 @@ impl ProjectCollectionBuilder {
             //     check project inclusion if the project is already loaded?
             if config.compiler_options().unwrap().composite.is_true()
                 && !config.file_names_by_path().contains_key(path)
+                // tsrs-only: no list has these, only the program tells.
+                && !config.is_referenced_only(file_name)
             {
                 logger.log("Project does not contain file (by composite config inclusion)");
                 return false;

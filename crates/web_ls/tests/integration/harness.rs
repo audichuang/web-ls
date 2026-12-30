@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use tsrs_lsproto::{self as lsproto, DocumentUri, Json, Method, ResponseMessage, Value};
+use tsrs_vfs::FS;
 use web_ls::WebExtension;
 
 use crate::lsptestutil::{
@@ -24,6 +25,7 @@ const INITIALIZE_PARAMS: &str = r#"{
 pub struct Project {
     client: Arc<LSPClient>,
     close: CloseClient,
+    fs: Arc<dyn FS>,
     files: Vec<(String, String)>,
     path: String,
     start: usize,
@@ -51,6 +53,22 @@ fn offset(text: &str, position: lsproto::Position) -> usize {
         units += c.len_utf16();
     }
     text.len()
+}
+
+/// The names of the files an edit changes.
+pub fn changed_files(edit: &lsproto::WorkspaceEdit) -> Vec<String> {
+    let mut paths: Vec<String> = edit
+        .changes
+        .iter()
+        .flatten()
+        .map(|(uri, _)| uri.file_name())
+        .chain(edit.document_changes.iter().flatten().filter_map(|change| {
+            change.text_document_edit.as_ref().map(|change| change.text_document.uri.file_name())
+        }))
+        .map(|path| path.trim_start_matches("/p/").to_string())
+        .collect();
+    paths.sort();
+    paths
 }
 
 impl Project {
@@ -81,6 +99,7 @@ impl Project {
         let borrowed: Vec<(&str, &str)> =
             project_files.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect();
         let mut options = test_server_options("/p", &borrowed);
+        let fs = options.fs.clone().expect("the options have files");
         let extension = WebExtension::new();
         options.extension = Some(Arc::<WebExtension>::clone(&extension));
         let applied = Arc::<Mutex<Vec<lsproto::WorkspaceEdit>>>::default();
@@ -110,7 +129,8 @@ impl Project {
         client.send_notification(lsproto::INITIALIZED_INFO, lsproto::InitializedParams::default());
         client.server.init_complete().wait();
         extension.wait_until_indexed();
-        let project = Project { client, close, files: project_files, path, start, end, applied };
+        let project =
+            Project { client, close, fs, files: project_files, path, start, end, applied };
         let text = project.text(&project.path).to_string();
         project.client.send_notification(
             lsproto::TEXT_DOCUMENT_DID_OPEN_INFO,
@@ -146,6 +166,56 @@ impl Project {
 
     pub fn uri(&self) -> DocumentUri {
         DocumentUri(format!("file://{}", self.path))
+    }
+
+    /// Writes or removes a file on disk, as another program does.
+    pub fn change_on_disk(&self, name: &str, text: Option<&str>) {
+        let path = format!("/p/{name}");
+        let type_ = match text {
+            Some(_) if self.fs.file_exists(&path) => lsproto::FileChangeType::CHANGED,
+            Some(_) => lsproto::FileChangeType::CREATED,
+            None => lsproto::FileChangeType::DELETED,
+        };
+        match text {
+            Some(text) => self.fs.write_file(&path, text),
+            None => self.fs.remove(&path),
+        }
+        .expect("the file can change");
+        let uri = DocumentUri(format!("file://{path}"));
+        self.client.send_notification(
+            lsproto::WORKSPACE_DID_CHANGE_WATCHED_FILES_INFO,
+            lsproto::DidChangeWatchedFilesParams {
+                changes: vec![lsproto::FileEvent { uri, type_ }],
+            },
+        );
+    }
+
+    /// Opens another script as it is on disk, then changes it without saving.
+    pub fn edit_script(&self, name: &str, text: &str) {
+        let uri = DocumentUri(format!("file:///p/{name}"));
+        self.client.send_notification(
+            lsproto::TEXT_DOCUMENT_DID_OPEN_INFO,
+            lsproto::DidOpenTextDocumentParams {
+                text_document: lsproto::TextDocumentItem {
+                    uri: uri.clone(),
+                    language_id: lsproto::LanguageKind("typescript"),
+                    version: 1,
+                    text: self.fs.read_file(&format!("/p/{name}")).expect("no such file"),
+                },
+            },
+        );
+        self.client.send_notification(
+            lsproto::TEXT_DOCUMENT_DID_CHANGE_INFO,
+            lsproto::DidChangeTextDocumentParams {
+                text_document: lsproto::VersionedTextDocumentIdentifier { uri, version: 2 },
+                content_changes: vec![lsproto::TextDocumentContentChangePartialOrWholeDocument {
+                    whole_document: Some(lsproto::TextDocumentContentChangeWholeDocument {
+                        text: text.to_string(),
+                    }),
+                    ..Default::default()
+                }],
+            },
+        );
     }
 
     /// Replaces the opened document's selection, as typing does.

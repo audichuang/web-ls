@@ -158,20 +158,30 @@ fn transform(request: Request<'_>) -> TransformResultFiles {
     }
 }
 
-/// Names the template `x.html` that an Angular component in `x.ts` refers to.
+/// Names the templates that the Angular components in a script refer to, and `x.html` for `x.ts` if it is mentioned: the
+/// `templateUrl` can be more than a string.
 pub fn referenced(file: P<SourceFile>) -> Vec<String> {
-    if !file.imports().iter().any(|import| import.text() == "@angular/core") {
+    if !file.imports().iter().any(|import| import.text() == "@angular/core")
+        || !file.text().contains("templateUrl")
+    {
         return Vec::new();
     }
     let Some(stem) = file.file_name().strip_suffix(".ts") else {
         return Vec::new();
     };
-    let template = format!("{stem}.html");
-    let name = tspath::get_base_file_name(&template);
-    if !file.text().contains("templateUrl") || !file.text().contains(&name) {
-        return Vec::new();
+    let mut templates = angular_types::templates(file);
+    let usual = format!("{stem}.html");
+    if !templates.contains(&usual) && file.text().contains(&tspath::get_base_file_name(&usual)) {
+        templates.push(usual);
     }
-    vec![template]
+    templates
+}
+
+/// The templates that the components in the text of a script have in the program, whatever they are called.
+pub fn templates(path: &str, text: &str) -> Vec<String> {
+    path.strip_suffix(".ts").map_or_else(Vec::new, |stem| {
+        with_syntax_tree(stem, text, ".ts", ScriptKind::TS, referenced)
+    })
 }
 
 /// Translates the templates in the file's Angular components.

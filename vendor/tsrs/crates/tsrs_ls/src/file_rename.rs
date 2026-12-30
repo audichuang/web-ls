@@ -397,10 +397,15 @@ impl LanguageService {
                     file_moved,
                     &module_specifier_preferences,
                 );
-                if !updated.is_empty() && updated != import_string_literal.text() {
+                let range = create_string_text_range(source_file, import_string_literal);
+                // tsrs-only: `can_edit`. An import that a mapper generated must not cost the file its other edits.
+                if !updated.is_empty()
+                    && updated != import_string_literal.text()
+                    && change_tracker.can_edit(source_file, range)
+                {
                     change_tracker.replace_text_range_with_text(
                         source_file,
-                        create_string_text_range(source_file, import_string_literal),
+                        range,
                         &crate::lsutil::escape_string(
                             &updated,
                             crate::lsutil::quote_char_of_literal(import_string_literal),

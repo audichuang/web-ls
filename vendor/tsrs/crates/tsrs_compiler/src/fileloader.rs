@@ -409,12 +409,9 @@ impl FileLoader {
         files
     }
 
-    // tsrs-only: whether a built-in mapper translates the file where another one refers to it.
+    // tsrs-only
     pub(crate) fn is_referenced_only(&self, file_name: &str) -> bool {
-        self.opts
-            .config
-            .get_content_mapper_for_file_name(file_name)
-            .is_some_and(|mapper| mapper.definition.referenced_only)
+        self.opts.config.is_referenced_only(file_name)
     }
 
     pub(crate) fn to_path(&self, file: &str) -> Path {

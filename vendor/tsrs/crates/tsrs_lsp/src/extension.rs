@@ -21,6 +21,8 @@ pub type Restore = Box<dyn FnOnce(Value) -> Value + Send>;
 pub enum Dispatch {
     /// The server handles the message as usual. The extension may still have looked at it.
     Pass,
+    /// The server handles this notification, and then the original.
+    Also(Box<RequestMessage>),
     /// The extension consumed the notification.
     Handled,
     /// The extension answers the request with the result of this work.
