@@ -8,9 +8,11 @@ use std::fmt::Write as _;
 
 use tsrs_ast::{self as ast, Kind as SyntaxKind, Node as SyntaxNode, SourceFile};
 use tsrs_core::{P, tspath};
+use tsrs_scanner::get_token_pos_of_node;
 use tsrs_spanmap::{Feature, Kind};
 
 use crate::Output;
+use crate::angular::mentions;
 use crate::code::{Code, Span};
 use crate::expression::quoted;
 
@@ -29,6 +31,14 @@ type __VLS_Emitted<V> = __VLS_Any<V> extends true ? any : V extends { emit(value
 type __VLS_Output<T, K extends string> = __VLS_Emitted<__VLS_Member<__VLS_Entry<T>, \"outputs\", K>>;
 type __VLS_Transform<T> = __VLS_Any<T> extends true ? any : __VLS_InstanceOf<__VLS_Entry<T>> extends { transform: infer F } ? F : any;
 declare function __VLS_accept<T>(value: T): void;
+type __VLS_ContextInputs<E> = __VLS_Any<E> extends true ? {} : E extends { context: infer M } ? M : {};
+declare function __VLS_contextGuard<T>(): __VLS_Any<__VLS_Entry<T>> extends true ? (directive: any, context: any) => context is any : __VLS_Entry<T> extends { type: { ngTemplateContextGuard: infer G }; context: object } ? G : (directive: any, context: any) => context is any;
+declare function __VLS_contextOf<T>(): <D, X>(guard: (directive: D, context: any) => context is X) => (inputs: { [P in keyof __VLS_ContextInputs<__VLS_Entry<T>>]: __VLS_ContextInputs<__VLS_Entry<T>>[P] extends keyof D ? __VLS_Accepted<D[__VLS_ContextInputs<__VLS_Entry<T>>[P]]> : any }) => X;
+declare function __VLS_inputs<T>(): { [P in keyof __VLS_ContextInputs<__VLS_Entry<T>>]: any };
+type __VLS_Stop<T, K extends string> = __VLS_Any<__VLS_Entry<T>> extends true ? () => void : __VLS_Entry<T> extends { type: { [P in `ngTemplateGuard_${K}`]: \"binding\" } } ? () => never : () => void;
+declare function __VLS_guard<T, K extends string>(): __VLS_Any<__VLS_Entry<T>> extends true ? (directive: any, value: any) => boolean : __VLS_Entry<T> extends { type: { [P in `ngTemplateGuard_${K}`]: infer G extends (...args: any) => any } } ? G : (directive: any, value: any) => boolean;
+declare function __VLS_never(): never;
+declare const __VLS_shown: boolean;
 ";
 
 /// The type a template has for a selector. A name that is not declared would be slower: the checker compares it to every
@@ -38,7 +48,7 @@ pub fn lookup(kind: &str, name: &str) -> String {
 }
 
 /// The global interface for a selector: `kind` is `Component`, `Directive` or `Pipe`.
-fn interface(kind: &str, name: &str) -> String {
+pub fn interface(kind: &str, name: &str) -> String {
     let mut result = format!("__VLS_{kind}_");
     for c in name.chars() {
         match c {
@@ -135,7 +145,13 @@ pub fn declarations(file: P<SourceFile>) -> Option<Output> {
                 push_members(&mut code, &members.inputs);
                 code.push(" }; outputs: {");
                 push_members(&mut code, &members.outputs);
-                code.push(" } };\n}\n");
+                code.push(" }");
+                if let Some(inputs) = context_inputs(class) {
+                    code.push("; context: {");
+                    push_members(&mut code, &inputs);
+                    code.push(" }");
+                }
+                code.push(" };\n}\n");
             }
         }
     }
@@ -187,6 +203,39 @@ fn option(options: P<SyntaxNode>, name: &str) -> Option<P<SyntaxNode>> {
 
 fn string_option(options: P<SyntaxNode>, name: &str) -> Option<&'static str> {
     option(options, name).filter(|&value| ast::is_string_literal_like(value)).map(|v| v.text())
+}
+
+/// The inputs that the context of a structural directive can depend on, if its class says which type that has. None, too,
+/// if there can be a type parameter that the inputs known here do not tell: one of a base class, or one that no
+/// input is about. Inputs with a transform tell none, in Angular either.
+fn context_inputs(class: P<SyntaxNode>) -> Option<Vec<(String, &'static str)>> {
+    let has_guard = class.members().iter().any(|member| {
+        member.kind() == SyntaxKind::MethodDeclaration
+            && member.name().is_some_and(|name| {
+                name.kind() == SyntaxKind::Identifier && name.text() == "ngTemplateContextGuard"
+            })
+    });
+    let inputs = members(class).inputs;
+    let is_told = |parameter: &str| {
+        class.members().iter().any(|&member| {
+            let is_input = member
+                .name()
+                .is_some_and(|name| inputs.iter().any(|&(_, input)| input == name.text()));
+            is_input
+                && ast::get_source_file_of_node(member).is_some_and(|file| {
+                    let start = get_token_pos_of_node(member, file, false) as usize;
+                    let end = member.end().source_offset().unwrap_or_default() as usize;
+                    mentions(&file.text()[start..end], parameter)
+                })
+        })
+    };
+    let is_known = class.type_parameters().is_empty()
+        || ast::get_class_extends_heritage_element(class).is_none()
+            && class
+                .type_parameters()
+                .iter()
+                .all(|parameter| parameter.name().is_some_and(|name| is_told(name.text())));
+    (has_guard && is_known).then_some(inputs)
 }
 
 fn members(class: P<SyntaxNode>) -> Members {

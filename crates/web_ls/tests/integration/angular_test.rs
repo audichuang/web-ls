@@ -391,6 +391,223 @@ fn inputs_outputs_and_pipes() {
     assert_eq!(errors(declared(source, CLASS, CARD, CONFIG)), ["2339 nope"]);
 }
 
+const STRUCTURAL: &str = "import { Directive, Input, input } from '@angular/core'
+interface Context<T> { $implicit: T; appLet: T; index: number }
+@Directive({ selector: '[appLet]' })
+export class Let<T> {
+  private seen = false
+  @Input() set appLet(value: T) {}
+  @Input() appLetOr?: { other: T }
+  static ngTemplateContextGuard<T>(directive: Let<T>, context: unknown): context is Context<T> { return true }
+}
+@Directive({ selector: '[appEach]' })
+export class Each<T> {
+  @Input('appEachOf') items: T[] | null = null
+  @Input() appEachBy: unknown
+  static ngTemplateContextGuard<T>(directive: Each<T>, context: any): context is { $implicit: T; index: number; appEachOf: T[] } { return true }
+}
+@Directive({ selector: '[appSignal]' })
+export class Signal<T extends { id: number }> {
+  appSignal = input.required<T>()
+  static ngTemplateContextGuard<T extends { id: number }>(directive: Signal<T>, context: any): context is { appSignal: T } { return true }
+}
+@Directive({ selector: '[appPlain]' })
+export class Plain {
+  static ngTemplateContextGuard(directive: Plain, context: any): context is { $implicit: string } { return true }
+}
+@Directive({ selector: '[appVar]' })
+export class Var { @Input() appVar: any }
+@Directive({ selector: '[appDerived]' })
+export class Derived<T> extends Var {
+  static ngTemplateContextGuard<T>(directive: Derived<T>, context: any): context is { $implicit: T } { return true }
+}
+@Directive({ selector: '[appWhen]' })
+export class When { @Input() appWhen: unknown; static ngTemplateGuard_appWhen: 'binding' }
+@Directive({ selector: '[appIs]' })
+export class Is<T> {
+  @Input() appIs: T | null = null
+  static ngTemplateGuard_appIs<T>(directive: Is<T>, value: T | null): value is T { return true }
+}
+@Directive({ selector: '[appShow]' })
+export class Show<T> {
+  @Input() appShow!: T
+  @Input({ transform: (value: unknown) => !!value }) appShowFlag = false
+  static ngTemplateContextGuard<T>(directive: Show<T>, context: unknown): context is { appShow: T } { return true }
+}
+@Directive({ selector: '[appCells]' })
+export class Cells<T> {
+  static ngTemplateContextGuard<T>(directive: Cells<T>, context: unknown): context is { $implicit: T } { return true }
+}
+@Directive({ selector: '[appKind]' })
+export class KindOf<T extends string> {
+  @Input() appKind!: T
+  static ngTemplateContextGuard<T extends string>(directive: KindOf<T>, context: unknown): context is { $implicit: T } { return true }
+}
+@Directive({ selector: '[appCell]' })
+export class Cell<T = { name: string }> {
+  static ngTemplateContextGuard<T>(directive: Cell<T>, context: unknown): context is { $implicit: T } { return true }
+}
+";
+
+#[test]
+fn variables_of_structural_directives() {
+    let strict =
+        CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
+    for (template, expected) in [
+        // Each way to declare one, with and without separators.
+        (
+            "<p *appLet=\"user as u\">{{ u?.id }}{{ u?.nope }}{{ u.id }}</p>
+             <p *appLet=\"users[0]; let u; let i = index\">{{ u.id }}{{ u.nope }}{{ i.nope }}</p>
+             <p *appLet=\"user$ | async as u let i=index\">{{ u?.id }}{{ u?.nope }}{{ i.nope }}</p>
+             <p *appLet=\"count, index as i\">{{ i.nope }}</p>",
+            vec![
+                "18047 u", "2339 nope", "2339 nope", "2339 nope", "2339 nope", "2339 nope", "2339 nope",
+            ],
+        ),
+        (
+            "<p *appEach=\"let u of users as all; let i = index; by: track\">{{ u.nope }}{{ all.nope }}{{ i.nope }}</p>
+             <p *appEach=\"let u of users by: nope\" (click)=\"select(u); select(count)\"></p>",
+            vec!["2339 nope", "2339 nope", "2339 nope", "2339 nope", "2345 count"],
+        ),
+        (
+            "<p *appSignal=\"users[0] as u\">{{ u.name }}{{ u.nope }}</p><p *appPlain=\"let a\">{{ a.length }}{{ a.nope }}</p>",
+            vec!["2339 nope", "2339 nope"],
+        ),
+        // No such member of the context.
+        ("<p *appLet=\"count; let i = nope\">{{ i }}</p>", vec!["2339 nope"]),
+        // Directives that do not say what the variables are, or that are not known.
+        (
+            "<p *appVar=\"count as c; let d\">{{ c.any }}{{ d.any }}{{ nope }}</p><p *appVar=\"nope as c\">{{ c.any }}</p>
+             <p *cdkVirtualFor=\"let row of users; let i = index; trackBy: track\">{{ row.any }}{{ i.any }}</p>
+             <p *cdkVirtualFor=\"let row of nope as rows; templateCacheSize: 0\">{{ rows.any }}</p>
+             <p *appDerived=\"let d\">{{ d.any }}</p><p *appCell=\"let e\">{{ e.name }}</p>",
+            vec!["2339 nope", "2339 nope", "2339 nope"],
+        ),
+        // Without a value it is an empty string.
+        ("<p *appLet=\"let d\">{{ d.length }}{{ d.nope }}</p><p *appLet=\"\"></p>", vec!["2339 nope"]),
+        // What the context does not have, and an input with a transform.
+        (
+            "<p *appShow=\"count as a; flag: true; let b\">{{ a.nope }}{{ b }}</p><p *appEach=\"let c of users; by: track as d\"></p>",
+            vec!["2339 b", "2339 d", "2339 nope"],
+        ),
+        // Without the end of the value.
+        ("<p *appLet=\"find(user ?? )\"></p>", vec!["1109 )", "2554 user ??"]),
+        // A type parameter that no input is about, and one that is for strings.
+        (
+            "<p *appCells=\"let a\">{{ a.name }}</p><p *appKind=\"'a'; let b\">{{ b === 'c' }}</p><p *appLet=\"'a' as c\">{{ c === 'b' }}</p>",
+            vec!["2367 b === 'c'"],
+        ),
+        // A regular expression is a part of the value.
+        ("<p *ngIf=\"/[/,]\\/;/gi.test(hidden)\">{{ nope }}</p><p *appLet=\"count / 2 as a\">{{ a.nope }}</p>", vec!["2339 nope", "2339 nope"]),
+        // Members with the names of operators, and two names for an item.
+        (
+            "<p *appLet=\"{ in: count }.in as a\">{{ a.nope }}</p><p *ngFor=\"let a of users; let b\">{{ b.id }}{{ b.nope }}</p>",
+            vec!["2339 nope", "2339 nope"],
+        ),
+        // Only in the element. A name can be that of a member, which the value is still about.
+        ("<p *appLet=\"count as c\"></p>{{ c }}", vec!["2339 c"]),
+        (
+            "<p *appLet=\"user as user\">{{ user?.nope }}</p><p *appLet=\"count as user\">{{ user.nope }}</p>",
+            vec!["2339 nope", "2339 nope"],
+        ),
+        // Where the directive shows its template something is known about its inputs, but not after it.
+        (
+            "<p *appWhen=\"user !== null\" (click)=\"select(user)\">{{ user.id }}</p>{{ user.id }}",
+            vec!["2531 user"],
+        ),
+        (
+            "<p *appIs=\"user\" (click)=\"select(user)\">{{ user.id }}</p>{{ user.id }}",
+            vec!["2531 user"],
+        ),
+        ("<p *appVar=\"user\" (click)=\"select(user)\"></p>", vec!["2345 user"]),
+        // Expressions as Angular reads them.
+        (
+            "<p *appLet=\"count in map ? user!.id : count !== 1 as a; let b\">{{ a.nope }}{{ b.nope }}</p>
+             <p *appLet=\"{ as: count, let: 'a; let b' } as a\">{{ a.as }}{{ a.let.length }}</p>",
+            vec!["2339 nope", "2339 nope"],
+        ),
+        (
+            "<p *ngFor=\"let u of users | twice as all; index as i\">{{ all.nope }}{{ u.length }}{{ i.nope }}</p>
+             <p *ngFor=\"let u of users as all let i = index trackBy: track\">{{ all.length }}{{ all.nope }}{{ u.nope }}{{ i.nope }}</p>
+             <p *ngIf=\"user as u else a\">{{ u.id }}{{ u.nope }}</p><p *ngIf=\"user; let u; then: nope\">{{ u.nope }}</p>",
+            vec![
+                "2339 nope", "2339 nope", "2339 nope", "2339 nope", "2339 nope", "2339 nope",
+                "2339 nope", "2339 nope", "2554 users | twice",
+            ],
+        ),
+    ] {
+        let source = format!("/*|*/{template}<ng-template #a></ng-template>\n");
+        let card = format!("{CARD}{}", STRUCTURAL.split_once('\n').unwrap().1);
+        let mut found = errors(declared(&source, CLASS, &card, &strict));
+        found.sort();
+        assert_eq!(found, expected, "{template}");
+    }
+}
+
+#[test]
+fn structural_directives_without_strict_templates() {
+    // The variables have the type `any` then, and with them what is made of them.
+    let template = "<p *appLet=\"user as u; let i = index; let j = nope\">{{ u.nope }}{{ i.nope }}{{ [u.name | shout].nope }}{{ count.nope }}
+        @let a = u; {{ a.nope }}@if (a; as b) { {{ b.nope }} }@for (c of [u]; track c.nope) { {{ c.nope }} }
+        <b *ngIf=\"u as d\">{{ d.nope }}</b><b *ngFor=\"let e of [u] as f\" (click)=\"select(e.nope)\">{{ f.nope }}</b></p>
+        @let u = count; {{ u.nope }}
+        <p *appLet=\"user as u\">{{ u.nope + count.nope }}{{ select(count.nope, u.nope(1)) }}</p>";
+    let card = format!("{CARD}{}", STRUCTURAL.split_once('\n').unwrap().1);
+    let nopes = |count| vec!["2339 nope"; count];
+    for (is_strict, expected) in [(false, nopes(4)), (true, nopes(17))] {
+        let option =
+            format!("{{\"angularCompilerOptions\": {{ \"strictTemplates\": {is_strict} }}, ");
+        let config = CONFIG.replacen('{', &option, 1);
+        let mut found = errors(declared(&format!("/*|*/{template}\n"), CLASS, &card, &config));
+        found.retain(|error| error.ends_with(" nope"));
+        assert_eq!(found, expected, "{is_strict}");
+        let class = inline(&format!("/*|*/{template}"));
+        let mut found = errors(Project::new(&[
+            ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
+            ("node_modules/@angular/common/index.d.ts", COMMON),
+            ("tsconfig.json", &config),
+            ("users.ts", &class),
+            ("card.ts", &card),
+        ]));
+        found.retain(|error| error.ends_with(" nope"));
+        assert_eq!(found, expected, "{is_strict}");
+    }
+}
+
+#[test]
+fn calls_without_strict_templates() {
+    // The parameters of a method of an `any` are not known, but a variable is still not to be changed.
+    let template = "<p *appLet=\"count as a\" (click)=\"a = 1\">{{ a.toFixed('2') }}{{ select(count) }}</p>
+        <p *appLet=\"hidden as b\" (click)=\"count = b; count = hidden\">{{ b.indexOf('(', '1') }}{{ takes(b, count) }}</p>
+        <p *ngIf=\"hidden; let c; let e = ngIf\">{{ c.nope }}{{ e.nope }}</p>
+        <p *ngFor=\"let u of users; let d; let f = ngForOf\">{{ d.nope }}{{ f.nope }}</p>
+        <p *appLet=\"hidden as b\" (click)=\"count += b\">{{ takes(b.) }}</p>";
+    let class = CLASS.replace("count = 1", "count = 1; takes(a: any, b: string) {}");
+    let card = format!("{CARD}{}", STRUCTURAL.split_once('\n').unwrap().1);
+    let real = ["1003 )", "2322 count", "2345 count", "2345 count", "2554 takes", "2588 a"];
+    let of_types = [
+        "2322 count",
+        "2322 count",
+        "2339 nope",
+        "2339 nope",
+        "2339 nope",
+        "2339 nope",
+        "2345 '1'",
+        "2345 '2'",
+    ];
+    for is_strict in [false, true] {
+        let option =
+            format!("{{\"angularCompilerOptions\": {{ \"strictTemplates\": {is_strict} }}, ");
+        let config = CONFIG.replacen('{', &option, 1);
+        let mut found = errors(declared(&format!("/*|*/{template}\n"), &class, &card, &config));
+        found.sort();
+        let mut expected = real.to_vec();
+        expected.extend(if is_strict { &of_types[..] } else { &[] });
+        expected.sort_unstable();
+        assert_eq!(found, expected, "{is_strict}");
+    }
+}
+
 #[test]
 fn nested_pipes() {
     let strict =
