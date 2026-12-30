@@ -2041,6 +2041,15 @@ impl Server {
                         will_rename: Some(lsproto::FileOperationRegistrationOptions { filters: file_rename_filters() }),
                         ..Default::default()
                     }),
+                    // tsrs-only: the embedded libraries are not on disk, so the client asks for their text.
+                    text_document_content: tsrs_vfs::bundled::is_bundled(&self.default_library_path).then(|| {
+                        lsproto::TextDocumentContentOptionsOrRegistrationOptions {
+                            options: Some(lsproto::TextDocumentContentOptions {
+                                schemes: vec!["bundled".to_string()],
+                            }),
+                            ..Default::default()
+                        }
+                    }),
                     ..Default::default()
                 }),
                 semantic_tokens_provider: Some(lsproto::SemanticTokensOptionsOrRegistrationOptions {
@@ -3051,6 +3060,26 @@ impl Server {
         }
     }
 
+    // tsrs-only: the text of an embedded library file, which definitions and references can lead to.
+    #[expect(
+        clippy::unused_self,
+        reason = "Registered LSP handlers share a Server receiver so the dispatcher can call them uniformly."
+    )]
+    fn handle_text_document_content(
+        self: &Arc<Self>,
+        _ctx: &Context,
+        params: &lsproto::TextDocumentContentParams,
+        _req: &RequestMessage,
+    ) -> Result<lsproto::TextDocumentContentResponse, Error> {
+        match tsrs_vfs::bundled::embedded_file(&params.uri) {
+            Some(text) => Ok(lsproto::TextDocumentContentResult { text: text.to_string() }),
+            None => Err(Error::wrap_code(
+                ErrorCode::INVALID_PARAMS,
+                Error::new(format!("{} is not an embedded library file", params.uri)),
+            )),
+        }
+    }
+
     // server.go:2184
     #[expect(
         clippy::unused_self,
@@ -4047,6 +4076,10 @@ fn handlers() -> &'static HandlerMap {
         handlers.register_request_handler(lsproto::WORKSPACE_SYMBOL_INFO, |s, ctx, params, req| {
             s.handle_workspace_symbol(ctx, &params, req)
         });
+        handlers.register_request_handler(
+            lsproto::WORKSPACE_TEXT_DOCUMENT_CONTENT_INFO,
+            |s, ctx, params, req| s.handle_text_document_content(ctx, &params, req),
+        );
         handlers.register_request_handler(
             lsproto::COMPLETION_ITEM_RESOLVE_INFO,
             Server::handle_completion_item_resolve,

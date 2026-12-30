@@ -4016,7 +4016,7 @@ impl Json for InlineCompletionRegistrationOptions {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TextDocumentContentParams {
     // The uri of the text document.
-    uri: DocumentUri,
+    pub uri: DocumentUri,
 }
 
 impl Json for TextDocumentContentParams {
@@ -4055,7 +4055,7 @@ pub struct TextDocumentContentResult {
     // any subsequent open notifications for the text document might differ
     // from the returned content due to whitespace and line ending
     // normalizations done on the client
-    text: String,
+    pub text: String,
 }
 
 impl Json for TextDocumentContentResult {
@@ -11211,7 +11211,7 @@ impl Json for InlineCompletionOptions {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TextDocumentContentOptions {
     // The schemes for which the server provides content.
-    schemes: Vec<String>,
+    pub schemes: Vec<String>,
 }
 
 impl Json for TextDocumentContentOptions {
@@ -28147,8 +28147,8 @@ impl Json for BooleanOrSaveOptions {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TextDocumentContentOptionsOrRegistrationOptions {
-    options: Option<TextDocumentContentOptions>,
-    registration_options: Option<TextDocumentContentRegistrationOptions>,
+    pub options: Option<TextDocumentContentOptions>,
+    pub registration_options: Option<TextDocumentContentRegistrationOptions>,
 }
 
 impl Json for TextDocumentContentOptionsOrRegistrationOptions {

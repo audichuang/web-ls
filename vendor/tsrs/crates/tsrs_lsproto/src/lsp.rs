@@ -233,6 +233,13 @@ fn normalize_uri(value: &str) -> Result<String, String> {
         }
         return Ok(parsed.string());
     }
+    // tsrs-only: vscode-uri writes an empty authority as `bundled:/libs/…`, which would name a second copy of the
+    // library file.
+    if let Some(path) = value.strip_prefix("bundled:/")
+        && !path.starts_with('/')
+    {
+        return Ok(format!("bundled:///{path}"));
+    }
 
     Ok(value.to_string())
 }
