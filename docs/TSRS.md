@@ -18,6 +18,8 @@ They add:
 6. code embedded in source files, and files they refer to without importing them
 7. a successful end of `tsrs_lsp`'s server when `exit` follows `shutdown`
 8. the text of the embedded libraries for the client (`workspace/textDocumentContent`)
+9. the requests of the type hierarchy, answered by the extension
+10. `LanguageService::add_missing_imports`
 
 ## Change a patch
 

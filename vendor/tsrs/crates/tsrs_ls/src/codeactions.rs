@@ -103,6 +103,38 @@ fn code_fix_providers() -> &'static [&'static CodeFixProvider] {
 }
 
 impl LanguageService {
+    /// tsrs-only: imports for every name without one. None if there is nothing to import.
+    pub fn add_missing_imports(
+        &self,
+        ctx: &Context,
+        uri: &lsproto::DocumentUri,
+        kind: lsproto::CodeActionKind,
+    ) -> Result<Option<lsproto::CodeAction>, lsproto::Error> {
+        let (program, file) = self.get_program_and_file(uri);
+        let fix_context = CodeFixContext {
+            source_file: file,
+            span: TextRange::default(),
+            error_code: 0,
+            program,
+            ls: self,
+            diagnostic: None,
+        };
+        let provider = &*crate::codeactions_importfixes::IMPORT_FIX_PROVIDER;
+        let Some(get_all) = provider.get_all_code_actions else {
+            return Ok(None);
+        };
+        Ok(get_all(ctx, &fix_context)?.filter(|all| !all.changes.is_empty()).map(|all| {
+            let mut changes = OrderedMap::default();
+            changes.insert(uri.clone(), all.changes);
+            lsproto::CodeAction {
+                title: all.description,
+                kind: Some(kind),
+                edit: Some(lsproto::WorkspaceEdit { changes: Some(changes), ..Default::default() }),
+                ..Default::default()
+            }
+        }))
+    }
+
     // codeactions.go:80
     // ProvideCodeActions returns code actions for the given range and context
     pub fn provide_code_actions(

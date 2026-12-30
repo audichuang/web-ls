@@ -28,7 +28,7 @@ use tsrs_project::logging;
 use tsrs_vfs::FS;
 
 use crate::dynamic_queue::{DynamicQueue, new_dynamic_queue, wait_until};
-use crate::extension::{Dispatch, Extension};
+use crate::extension::{Dispatch, Extension, Restore};
 use crate::logger::{LoggerImpl, is_valid_log_verbosity, new_logger};
 use crate::lsconsts;
 use crate::lspwatcher;
@@ -113,6 +113,7 @@ pub fn new_server(opts: ServerOptions) -> Arc<Server> {
         project_progress: OnceLock::new(),
         start_watchdog: opts.set_parent_process_id,
         extension: opts.extension,
+        redirected: Mutex::default(),
         flake_logging: OnceLock::new(),
         api_sessions: Mutex::new(FxHashMap::default()),
     })
@@ -302,6 +303,8 @@ pub struct Server {
 
     start_watchdog: Option<Box<dyn Fn(i32) + Send + Sync>>,
     extension: Option<Arc<dyn Extension>>,
+    /// How to change the results of the requests the extension redirected.
+    redirected: Mutex<FxHashMap<ID, Restore>>,
 
     flake_logging: OnceLock<lsproto::DiagnosticFlakeLogLevel>,
 
@@ -1649,7 +1652,14 @@ impl Server {
     }
 
     // server.go:1133
-    fn send_response(&self, resp: ResponseMessage) -> Result<(), Error> {
+    fn send_response(&self, mut resp: ResponseMessage) -> Result<(), Error> {
+        // tsrs-only (extension.rs).
+        if let Some(id) = &resp.id
+            && self.extension.is_some()
+            && let Some(restore) = self.redirected.lock().unwrap().remove(id)
+        {
+            resp.result = resp.result.map(restore);
+        }
         self.send(resp.message())
     }
 
@@ -1669,11 +1679,20 @@ impl Server {
         shutdown: bool,
     ) -> Result<Option<AsyncWorkImpl>, Error> {
         let ctx = lsproto::with_client_capabilities(ctx, self.client_capabilities_arc());
+        let redirected;
+        let mut req = req;
 
         if let Some(extension) = &self.extension
             && self.session.get().is_some()
         {
             match extension.dispatch(&ctx, req)? {
+                Dispatch::Redirect(message, restore) => {
+                    if let (Some(id), Some(restore)) = (&message.id, restore) {
+                        self.redirected.lock().unwrap().insert(id.clone(), restore);
+                    }
+                    redirected = Arc::new(*message);
+                    req = &redirected;
+                }
                 Dispatch::Pass => {}
                 Dispatch::Handled => return Ok(None),
                 Dispatch::Edit(edit) => {
@@ -2750,6 +2769,11 @@ impl Server {
             }
         }
 
+        // tsrs-only (extension.rs).
+        if let Some(extension) = &self.extension {
+            extension.files_renamed(&renames, &mut document_changes);
+        }
+
         if send_rename_file {
             document_changes.extend(params.files.iter().map(|file| {
                 lsproto::TextDocumentEditOrCreateFileOrRenameFileOrDeleteFile {
@@ -3054,9 +3078,55 @@ impl Server {
                 provide_symbols(snapshot, programs);
             });
         }
+        // tsrs-only (extension.rs).
+        if let Some(extension) = &self.extension {
+            let symbols = resp.symbol_informations.get_or_insert_default();
+            extension.workspace_symbols(&params.query, symbols);
+        }
         match ls_err {
             Some(e) => Err(e),
             None => Ok(resp),
+        }
+    }
+
+    // tsrs-only (extension.rs), like the two below.
+    fn handle_prepare_type_hierarchy(
+        self: &Arc<Self>,
+        ctx: &Context,
+        ls: &Arc<LanguageService>,
+        params: &lsproto::TypeHierarchyPrepareParams,
+    ) -> Result<lsproto::TypeHierarchyPrepareResponse, Error> {
+        match &self.extension {
+            Some(extension) => extension.prepare_type_hierarchy(ctx, ls, params),
+            None => Ok(lsproto::TypeHierarchyPrepareResponse::default()),
+        }
+    }
+
+    fn handle_supertypes(
+        self: &Arc<Self>,
+        ctx: &Context,
+        params: &lsproto::TypeHierarchySupertypesParams,
+        _req: &RequestMessage,
+    ) -> Result<lsproto::TypeHierarchySupertypesResponse, Error> {
+        check_uri(&params.item.uri)?;
+        let ls = self.session().get_language_service(ctx, &params.item.uri)?;
+        match &self.extension {
+            Some(extension) => extension.supertypes(ctx, &ls, &params.item),
+            None => Ok(lsproto::TypeHierarchySupertypesResponse::default()),
+        }
+    }
+
+    fn handle_subtypes(
+        self: &Arc<Self>,
+        ctx: &Context,
+        params: &lsproto::TypeHierarchySubtypesParams,
+        _req: &RequestMessage,
+    ) -> Result<lsproto::TypeHierarchySubtypesResponse, Error> {
+        check_uri(&params.item.uri)?;
+        let ls = self.session().get_language_service(ctx, &params.item.uri)?;
+        match &self.extension {
+            Some(extension) => extension.subtypes(ctx, &ls, &params.item),
+            None => Ok(lsproto::TypeHierarchySubtypesResponse::default()),
         }
     }
 
@@ -4076,6 +4146,18 @@ fn handlers() -> &'static HandlerMap {
         handlers.register_request_handler(lsproto::WORKSPACE_SYMBOL_INFO, |s, ctx, params, req| {
             s.handle_workspace_symbol(ctx, &params, req)
         });
+        handlers.register_language_service_document_request_handler(
+            lsproto::TEXT_DOCUMENT_PREPARE_TYPE_HIERARCHY_INFO,
+            Server::handle_prepare_type_hierarchy,
+        );
+        handlers.register_request_handler(
+            lsproto::TYPE_HIERARCHY_SUPERTYPES_INFO,
+            |s, ctx, params, req| s.handle_supertypes(ctx, &params, req),
+        );
+        handlers.register_request_handler(
+            lsproto::TYPE_HIERARCHY_SUBTYPES_INFO,
+            |s, ctx, params, req| s.handle_subtypes(ctx, &params, req),
+        );
         handlers.register_request_handler(
             lsproto::WORKSPACE_TEXT_DOCUMENT_CONTENT_INFO,
             |s, ctx, params, req| s.handle_text_document_content(ctx, &params, req),

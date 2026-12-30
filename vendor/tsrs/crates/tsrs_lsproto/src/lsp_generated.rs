@@ -2759,10 +2759,10 @@ impl Json for MonikerRegistrationOptions {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TypeHierarchyPrepareParams {
     // The text document.
-    text_document: TextDocumentIdentifier,
+    pub text_document: TextDocumentIdentifier,
 
     // The position inside the text document.
-    position: Position,
+    pub position: Position,
 
     // An optional token that a server can use to report work done progress.
     work_done_token: Option<IntegerOrString>,
@@ -2823,28 +2823,28 @@ impl Json for TypeHierarchyPrepareParams {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TypeHierarchyItem {
     // The name of this item.
-    name: String,
+    pub name: String,
 
     // The kind of this item.
-    kind: SymbolKind,
+    pub kind: SymbolKind,
 
     // Tags for this item.
     tags: Option<Vec<SymbolTag>>,
 
     // More detail for this item, e.g. the signature of a function.
-    detail: Option<String>,
+    pub detail: Option<String>,
 
     // The resource identifier of this item.
-    uri: DocumentUri,
+    pub uri: DocumentUri,
 
     // The range enclosing this symbol not including leading/trailing whitespace
     // but everything else, e.g. comments and code.
-    range: Range,
+    pub range: Range,
 
     // The range that should be selected and revealed when this symbol is being
     // picked, e.g. the name of a function. Must be contained by the
     // `range`.
-    selection_range: Range,
+    pub selection_range: Range,
 
     // A data entry field that is preserved between a type hierarchy prepare and
     // supertypes or subtypes requests. It could also be used to identify the
@@ -2987,7 +2987,7 @@ pub struct TypeHierarchySupertypesParams {
     // the client.
     partial_result_token: Option<IntegerOrString>,
 
-    item: TypeHierarchyItem,
+    pub item: TypeHierarchyItem,
 }
 
 impl Json for TypeHierarchySupertypesParams {
@@ -3040,7 +3040,7 @@ pub struct TypeHierarchySubtypesParams {
     // the client.
     partial_result_token: Option<IntegerOrString>,
 
-    item: TypeHierarchyItem,
+    pub item: TypeHierarchyItem,
 }
 
 impl Json for TypeHierarchySubtypesParams {
@@ -27770,9 +27770,9 @@ impl Json for BooleanOrMonikerOptionsOrMonikerRegistrationOptions {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct BooleanOrTypeHierarchyOptionsOrTypeHierarchyRegistrationOptions {
-    boolean: Option<bool>,
-    type_hierarchy_options: Option<TypeHierarchyOptions>,
-    type_hierarchy_registration_options: Option<TypeHierarchyRegistrationOptions>,
+    pub boolean: Option<bool>,
+    pub type_hierarchy_options: Option<TypeHierarchyOptions>,
+    pub type_hierarchy_registration_options: Option<TypeHierarchyRegistrationOptions>,
 }
 
 impl Json for BooleanOrTypeHierarchyOptionsOrTypeHierarchyRegistrationOptions {
@@ -28895,7 +28895,7 @@ impl Json for MonikersOrNull {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TypeHierarchyItemsOrNull {
-    type_hierarchy_items: Option<Vec<TypeHierarchyItem>>,
+    pub type_hierarchy_items: Option<Vec<TypeHierarchyItem>>,
 }
 
 impl Json for TypeHierarchyItemsOrNull {

@@ -14,6 +14,9 @@ use tsrs_vfs::FS;
 /// Work that answers a request on a worker thread.
 pub type ExtensionWork = Box<dyn FnOnce() -> Result<Value, Error> + Send>;
 
+/// Changes the result of a redirected request before the client gets it.
+pub type Restore = Box<dyn FnOnce(Value) -> Value + Send>;
+
 /// What an extension did with a message.
 pub enum Dispatch {
     /// The server handles the message as usual. The extension may still have looked at it.
@@ -22,6 +25,8 @@ pub enum Dispatch {
     Handled,
     /// The extension answers the request with the result of this work.
     Respond(ExtensionWork),
+    /// The server handles this message instead. The extension does not see it again.
+    Redirect(Box<RequestMessage>, Option<Restore>),
     /// The request is a command that makes this edit, which the client applies.
     Edit(Box<lsproto::WorkspaceEdit>),
 }
@@ -88,6 +93,37 @@ pub trait Extension: Send + Sync {
         ls: &LanguageService,
         params: &lsproto::CompletionParams,
     ) -> Result<Option<lsproto::CompletionResponse>, Error>;
+
+    /// Adds edits to the ones that update imports for renamed files and directories: pairs of the old and new URI.
+    fn files_renamed(
+        &self,
+        renames: &[(lsproto::DocumentUri, lsproto::DocumentUri)],
+        changes: &mut Vec<lsproto::TextDocumentEditOrCreateFileOrRenameFileOrDeleteFile>,
+    );
+
+    /// Adds symbols to the language service's.
+    fn workspace_symbols(&self, query: &str, symbols: &mut Vec<lsproto::SymbolInformation>);
+
+    fn prepare_type_hierarchy(
+        &self,
+        ctx: &Context,
+        ls: &LanguageService,
+        params: &lsproto::TypeHierarchyPrepareParams,
+    ) -> Result<lsproto::TypeHierarchyPrepareResponse, Error>;
+
+    fn supertypes(
+        &self,
+        ctx: &Context,
+        ls: &LanguageService,
+        item: &lsproto::TypeHierarchyItem,
+    ) -> Result<lsproto::TypeHierarchySupertypesResponse, Error>;
+
+    fn subtypes(
+        &self,
+        ctx: &Context,
+        ls: &LanguageService,
+        item: &lsproto::TypeHierarchyItem,
+    ) -> Result<lsproto::TypeHierarchySubtypesResponse, Error>;
 
     /// Adds folding ranges to the language service's.
     fn folding_ranges(&self, uri: &lsproto::DocumentUri, ranges: &mut Vec<lsproto::FoldingRange>);
