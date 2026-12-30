@@ -1277,21 +1277,34 @@ fn strictness_by_version() {
 
 #[test]
 fn options_by_version() {
+    let private =
+        "{{ secret }}{{ this.secret }}{{ { ...secret } }}{{ box.secret }}{{ $any(this).secret }}";
+    let class = CLASS
+        .replace("count = 1", "count = 1; box!: Box; boxthis!: Box")
+        .replace("private secret = 1", "private secret = { a: 1 }")
+        .replace("@Component", "class Box { private secret = 1 }\n@Component");
     let full = CONFIG.replacen(
         '{',
         "{\"angularCompilerOptions\": { \"strictTemplates\": false, \"fullTemplateTypeCheck\": true }, ",
         1,
     );
-    for (version, expected) in [("21.2.0", vec!["2339 nope"]), ("22.0.0", vec![])] {
+    for (version, config, template, expected) in [
+        ("22.1.9", CONFIG, private, vec!["2341 secret"; 4]),
+        ("22.2.0-next.1", CONFIG, private, vec!["2341 secret"]),
+        // Another member whose name only ends like `this`.
+        ("22.2.0", CONFIG, "{{ boxthis.secret }}{{ [...this.fixed] }}", vec!["2341 secret"]),
+        ("21.2.0", &full, "@if (count) { {{ nope }} }", vec!["2339 nope"]),
+        ("22.0.0", &full, "@if (count) { {{ nope }} }", vec![]),
+    ] {
         let package = format!("{{ \"name\": \"@angular/core\", \"version\": \"{version}\" }}");
         let project = Project::new(&[
             ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
             ("node_modules/@angular/core/package.json", &package),
-            ("tsconfig.json", &full),
-            (TEMPLATE, "/*|*/@if (count) { {{ nope }} }\n"),
-            COMPONENT,
+            ("tsconfig.json", config),
+            (TEMPLATE, &format!("/*|*/{template}\n")),
+            (COMPONENT.0, &class),
         ]);
-        assert_eq!(errors(project), expected, "{version}");
+        assert_eq!(errors(project), expected, "{version} {config}");
     }
 }
 
