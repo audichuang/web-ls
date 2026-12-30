@@ -609,6 +609,40 @@ fn calls_without_strict_templates() {
 }
 
 #[test]
+fn target_of_events() {
+    let template = "<input (keyup)=\"count = $event.target.value; count = $event.target.nope; count = $event.key.nope\">
+        <p (click)=\"$event.target.value\"></p><input (document:click)=\"$event.target.value\">";
+    let source = format!("/*|*/{template}\n");
+    // Angular knows it since 20.2.
+    let core = format!(
+        "{DECLARATIONS}export declare function ɵassertType<T>(value: unknown): asserts value is T\n"
+    );
+    let strict =
+        CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
+    let run = |core: &str| {
+        let mut found = errors(Project::new(&[
+            ("node_modules/@angular/core/index.d.ts", core),
+            ("node_modules/@angular/common/index.d.ts", COMMON),
+            ("tsconfig.json", &strict),
+            (TEMPLATE, &source),
+            COMPONENT,
+        ]));
+        found.sort();
+        found
+    };
+    let of_others = ["18047 $event.target", "18047 $event.target", "2339 value", "2339 value"];
+    let mut expected = vec!["2322 count", "2339 nope", "2339 nope"];
+    expected.extend(of_others);
+    expected.sort_unstable();
+    assert_eq!(run(&core), expected);
+    let mut expected = vec!["2339 nope", "2339 nope", "2339 value"];
+    expected.extend(of_others);
+    expected.extend(["18047 $event.target", "18047 $event.target"]);
+    expected.sort_unstable();
+    assert_eq!(run(DECLARATIONS), expected);
+}
+
+#[test]
 fn nested_pipes() {
     let strict =
         CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);

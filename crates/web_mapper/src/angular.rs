@@ -25,6 +25,7 @@ declare function __VLS_truthy<T>(value: T): T extends null | undefined | false |
 type __VLS_Event<K extends string> = K extends keyof HTMLElementEventMap ? HTMLElementEventMap[K] : any;
 declare function __VLS_dom<K extends string>(tag: K): K extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[K] : any;
 declare function __VLS_each<T>(list: T): __VLS_Any<T> extends true ? any[] : NonNullable<T> extends Iterable<infer U> ? U[] : any[];
+declare function __VLS_target<K extends keyof HTMLElementTagNameMap>(target: unknown): asserts target is typeof import(\"@angular/core\") extends { ɵassertType: any } ? HTMLElementTagNameMap[K] : unknown;
 type __VLS_Common = typeof import(\"@angular/common\");
 type __VLS_Pipe<K extends string> = __VLS_Common extends { [P in K]: new (...args: any) => { transform: infer F } } ? F : any;
 declare function __VLS_pipe_after<T>(): <R>(result: R) => __VLS_Any<T> extends true ? any : R;
@@ -1359,6 +1360,11 @@ impl<'a> Writer<'a> {
             .and_then(|event| event.strip_suffix(')'))
             .or_else(|| text.strip_prefix("on-"));
         if let Some(event) = event {
+            // Without content it can only be the element itself. Angular knows that since 20.2.
+            let tag = element.tag.text(source);
+            let has_target = VOID_ELEMENTS.contains(&tag)
+                && !event.contains(':')
+                && mentions(value.text(source), "target");
             // `keyup.enter` is a `keyup` event. Other elements can have outputs with the names of events.
             let event = event.split('.').next().unwrap_or_default();
             let event = event.split(':').next_back().unwrap_or_default();
@@ -1370,6 +1376,9 @@ impl<'a> Writer<'a> {
                 format!("__VLS_Event<{}>", quoted(event))
             };
             self.code.push(&format!("(($event: {kind}) => {{\n"));
+            if has_target {
+                self.code.push(&format!("__VLS_target<{}>($event.target);\n", quoted(tag)));
+            }
             for (guard, at) in self.guards.clone() {
                 if is_hidden(&guard, &self.declared[at..]) {
                     continue;
