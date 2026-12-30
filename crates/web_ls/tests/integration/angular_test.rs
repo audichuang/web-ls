@@ -1013,12 +1013,29 @@ fn pipes_have_to_be_imported() {
         ("<p [title]=\"'a|b' | nope\"></p>/*|*/", "NgClass]", vec!["8004 nope"]),
         // What cannot be found can have it.
         ("{{ 'a' | nope }}/*|*/", "Unknown]", vec![]),
+        ("{{ 'a' | uppercase }}/*|*/", "...SHARED]", vec![]),
+        ("{{ 'a' | uppercase }}/*|*/", "/* text */ UpperCasePipe]", vec![]),
+        ("{{ 'a' | uppercase }}/*|*/", "...[UpperCasePipe]]", vec![]),
     ] {
         let source = pages(&format!("template: `{template}`"))
             .replace("Row, NgClass, UpperCasePipe]", &format!("Row, {imports}"));
         let mut found = errors(page_project(&[("page.ts", &source)]));
         found.retain(|error| error.starts_with("8004"));
         assert_eq!(found, expected, "{template} {imports}");
+    }
+    // Either module can be the one that is imported.
+    let source =
+        pages("template: `{{ 'a' | uppercase }}/*|*/`").replace("UpperCasePipe]", "Shared]");
+    let module = |exports: &str| {
+        format!(
+            "import {{ NgModule }} from '@angular/core'\n@NgModule({{ exports: [{exports}] }})\nexport class Shared {{}}\n"
+        )
+    };
+    for [first, second] in [["UpperCasePipe", "NgClass"], ["NgClass", "UpperCasePipe"]] {
+        let files = [("a.ts", &*module(first)), ("b.ts", &*module(second)), ("page.ts", &*source)];
+        let mut found = errors(page_project(&files));
+        found.retain(|error| error.starts_with("8004"));
+        assert!(found.is_empty(), "{first} {second}: {found:?}");
     }
 }
 
