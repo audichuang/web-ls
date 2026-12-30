@@ -533,6 +533,9 @@ impl<'a> Parser<'a> {
                 let end = self.find("}}").max(start.min(self.source.len()));
                 result.push(Node::Interpolation(Span::new(start.min(end), end)));
                 self.pos = (end + 2).min(self.source.len());
+            } else if rest.starts_with('{') {
+                self.pos += 1;
+                self.expansion(result);
             } else if rest.starts_with('}') && self.open.contains(&"{") {
                 return;
             } else if rest[1.min(rest.len())..].starts_with(|c: char| c.is_ascii_alphabetic())
@@ -546,6 +549,43 @@ impl<'a> Parser<'a> {
                 self.block(result);
             } else if !rest.is_empty() {
                 self.pos += 1;
+            }
+        }
+    }
+
+    /// `{value, plural, =1 {one} other {{{ value }} of them}}`, after the first brace. Its braces are not those of blocks.
+    /// Angular checks no more of the cases than their interpolations. Other text stays where it is.
+    fn expansion(&mut self, result: &mut Vec<Node>) {
+        let mut parts = self.rest().splitn(3, ',');
+        let (Some(value), Some(kind), Some(_)) = (parts.next(), parts.next(), parts.next()) else {
+            return;
+        };
+        if value.contains(['{', '}', '<'])
+            || !matches!(kind.trim(), "plural" | "select" | "selectordinal")
+        {
+            return;
+        }
+        result.push(Node::Interpolation(Span::new(self.pos, self.pos + value.len())));
+        self.pos += value.len() + kind.len() + 2;
+        let mut depth = 1;
+        while depth > 0 && self.pos < self.source.len() {
+            self.pos = self.rest().find(['{', '}']).map_or(self.source.len(), |n| self.pos + n);
+            // The brace of a case can be right before an interpolation.
+            if depth > 1 && self.rest().starts_with("{{") {
+                let start = self.pos + 2;
+                let end = self.find("}}").max(start);
+                result.push(Node::Interpolation(Span::new(start, end)));
+                self.pos = (end + 2).min(self.source.len());
+            } else if self.rest().starts_with('{') {
+                self.pos += 1;
+                if depth > 1 {
+                    self.expansion(result);
+                } else {
+                    depth += 1;
+                }
+            } else if !self.rest().is_empty() {
+                self.pos += 1;
+                depth -= 1;
             }
         }
     }
