@@ -2,7 +2,7 @@
 
 use tsrs_ls::LanguageService;
 use tsrs_lsproto::{self as lsproto, DocumentUri};
-use web_mapper::is_pipe;
+use web_mapper::{Span, is_of_context, is_pipe, uses_of_context};
 
 use crate::document::Document;
 use crate::rename::{in_inline_template, offsets};
@@ -16,6 +16,9 @@ const NOT_ASSIGNABLE: [i32; 7] = [2322, 2345, 2353, 2559, 2739, 2740, 2741];
 /// A call with too few arguments, or that no overload takes.
 const NOT_CALLED: [i32; 3] = [2554, 2555, 2769];
 
+/// An assignment to a variable of the template. It is a mistake with any type, like those in the syntax (1000 to 1999).
+const READ_ONLY: i32 = 2588;
+
 fn code(diagnostic: &lsproto::Diagnostic) -> i32 {
     diagnostic.code.as_ref().and_then(|code| code.integer).unwrap_or_default()
 }
@@ -28,11 +31,7 @@ pub fn filter(
 ) {
     let extension = uri.0.rsplit_once('.').map(|(_, extension)| extension);
     let is_file = extension == Some("html");
-    if !is_file && extension != Some("ts")
-        || !diagnostics.iter().map(code).any(|code| {
-            code == INDEX_SIGNATURE || NOT_ASSIGNABLE.contains(&code) || NOT_CALLED.contains(&code)
-        })
-    {
+    if diagnostics.is_empty() || !is_file && extension != Some("ts") {
         return;
     }
     let (_, file) = ls.get_program_and_file(uri);
@@ -44,24 +43,32 @@ pub fn filter(
         return;
     };
     let mut is_strict = None;
+    let mut uses = None;
     diagnostics.retain(|diagnostic| {
         let code = code(diagnostic);
         let is_input = NOT_ASSIGNABLE.contains(&code);
         let is_call = NOT_CALLED.contains(&code);
-        if code != INDEX_SIGNATURE && !is_input && !is_call
-            || !is_file && !in_inline_template(&document, diagnostic.range)
-        {
+        if !is_file && !in_inline_template(&document, diagnostic.range) {
             return true;
         }
-        // Without `strictTemplates` a pipe returns `any`, whatever its arguments. That a call has no parameter for what
-        // it returns is a problem of the call.
+        if code == INDEX_SIGNATURE {
+            return false;
+        }
+        if *is_strict.get_or_insert_with(|| has_strict_templates(ls)) {
+            return true;
+        }
+        // The variables of structural directives have no types then, and a pipe returns `any`, whatever its arguments.
+        // That a call has no parameter for what it returns is a problem of the call.
         let (start, end) = offsets(&document, diagnostic.range);
+        let uses = uses.get_or_insert_with(|| uses_of_context(file, &document.text));
         let is_optional = is_input && in_binding(&document, diagnostic.range)
             || (is_input || is_call)
                 && !has_too_many_arguments(diagnostic)
-                && is_pipe(&document.text[start..end]);
-        code != INDEX_SIGNATURE
-            && (!is_optional || *is_strict.get_or_insert_with(|| has_strict_templates(ls)))
+                && is_pipe(&document.text[start..end])
+            || !(1000..2000).contains(&code)
+                && code != READ_ONLY
+                && is_of_context(uses, &document.text, Span::new(start, end), is_input || is_call);
+        !is_optional
     });
 }
 
