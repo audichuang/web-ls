@@ -92,13 +92,87 @@ struct Part {
 pub fn parse(source: &str, start: usize) -> Template<'_> {
     let mut parser = Parser::new(source, start);
     let nodes = parser.parse();
-    let Parser { decoded, parts, unfinished, .. } = parser;
-    let text = if decoded.is_empty() {
-        Cow::Borrowed(source)
-    } else {
-        Cow::Owned([source, &decoded].concat())
-    };
-    Template { source, text, nodes, unfinished, parts }
+    parser.finish(nodes)
+}
+
+/// Reads expressions that are strings of a script, with what the escapes in them stand for.
+pub struct Strings<'a>(Parser<'a>);
+
+impl<'a> Strings<'a> {
+    pub fn new(source: &'a str) -> Self {
+        Strings(Parser::new(source, 0))
+    }
+
+    /// The text of the string at `span`, which is without its quotes. None with escapes that expressions do not need, such
+    /// as `\u0041`.
+    pub fn read(&mut self, span: Span) -> Option<Span> {
+        let parser = &mut self.0;
+        let text = span.text(parser.source);
+        // What is copied or replaced, and the text that this gives.
+        let mut parts = Vec::new();
+        let mut decoded = String::new();
+        let mut from = 0;
+        while let Some(at) = text[from..].find(['\\', '\r']).map(|at| from + at) {
+            let is_escape = text[at..].starts_with('\\');
+            let start = at + usize::from(is_escape);
+            let escaped = if text[start..].starts_with("\r\n") {
+                "\r\n"
+            } else {
+                &text[start..][..text[start..].chars().next().map_or(0, char::len_utf8)]
+            };
+            let replacement = match escaped {
+                // Lines in a template literal end with this, however the file has it.
+                _ if !is_escape => "\n",
+                "t" => "\t",
+                "n" => "\n",
+                "r" => "\r",
+                "\n" | "\r" | "\r\n" => "",
+                "'" | "\"" | "`" | "\\" | "$" | "/" => escaped,
+                _ => return None,
+            };
+            let end = start + escaped.len();
+            parts.extend([(from..at, None), (at..end, Some(replacement))]);
+            decoded.push_str(&text[from..at]);
+            decoded.push_str(replacement);
+            from = end;
+        }
+        parts.push((from..text.len(), None));
+        decoded.push_str(&text[from..]);
+        let mut lines = lines_in_strings(&decoded, true, false, &mut None).into_iter().peekable();
+        if parts.len() == 1 && lines.peek().is_none() {
+            return Some(span);
+        }
+        if decoded.is_empty() {
+            return Some(Span { start: span.end, end: span.end });
+        }
+        parser.decoded.push('\n');
+        let start = parser.source.len() + parser.decoded.len();
+        let mut before = 0;
+        for (range, replacement) in parts {
+            let source =
+                |start, end| Span::new(span.start as usize + start, span.start as usize + end);
+            let after = before + replacement.map_or(range.len(), str::len);
+            let mut from = range.start;
+            while let Some((line, escaped)) = lines.next_if(|&(line, _)| line < after) {
+                let (at, end) = match replacement {
+                    Some(_) => (from, range.end),
+                    None => (range.start + line - before, range.start + line - before + 1),
+                };
+                parser.add_part(source(from, at), None);
+                parser.add_part(source(at, end), Some(escaped));
+                from = end;
+            }
+            if from < range.end {
+                parser.add_part(source(from, range.end), replacement);
+            }
+            before = after;
+        }
+        Some(Span::new(start, parser.source.len() + parser.decoded.len()))
+    }
+
+    pub fn finish(self) -> Template<'a> {
+        self.0.finish(Vec::new())
+    }
 }
 
 /// The value of an attribute that is only text, with what the entities in it stand for.
@@ -216,6 +290,16 @@ impl<'a> Parser<'a> {
             parts: Vec::new(),
             unfinished: Vec::new(),
         }
+    }
+
+    fn finish(self, nodes: Vec<Node>) -> Template<'a> {
+        let Parser { source, decoded, parts, unfinished, .. } = self;
+        let text = if decoded.is_empty() {
+            Cow::Borrowed(source)
+        } else {
+            Cow::Owned([source, &decoded].concat())
+        };
+        Template { source, text, nodes, unfinished, parts }
     }
 
     fn parse(&mut self) -> Vec<Node> {

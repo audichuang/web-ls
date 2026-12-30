@@ -156,6 +156,8 @@ pub struct Members {
     pub required: Vec<String>,
     /// Whether the class can have inputs whose names are not written in it.
     pub is_open: bool,
+    /// Whether it can have outputs with other names than those here.
+    has_open_outputs: bool,
     /// Those of the class whose type is not the one that Angular checks.
     unclear: Vec<&'static str>,
     /// What inputs take that is not the type of the property, as members of a type.
@@ -478,7 +480,7 @@ pub fn classes(file: P<SourceFile>) -> impl Iterator<Item = P<SyntaxNode>> {
 }
 
 /// Names in the module and outside of it: `export { MatTable as M }`.
-fn exports(file: P<SourceFile>) -> FxHashMap<&'static str, &'static str> {
+pub fn exports(file: P<SourceFile>) -> FxHashMap<&'static str, &'static str> {
     let mut exports = FxHashMap::default();
     for &statement in file.statements().nodes() {
         if statement.kind() == SyntaxKind::ExportDeclaration
@@ -498,7 +500,7 @@ fn exports(file: P<SourceFile>) -> FxHashMap<&'static str, &'static str> {
 }
 
 /// The name that a class has outside of its module.
-fn exported(
+pub fn exported(
     class: P<SyntaxNode>,
     name: P<SyntaxNode>,
     exports: &FxHashMap<&'static str, &'static str>,
@@ -696,7 +698,31 @@ pub fn list_members(
     members.accepted.push_str(&accept_any(&only_listed));
     members.listed = only_listed;
     members.inputs.extend(inputs.into_iter().map(|(public, member, _)| (public, member)));
+    let count = members.outputs.len();
     members.outputs.extend(listed("outputs").filter_map(text).map(parts));
+    let is_all = option(options, "outputs").map(bare).is_none_or(|list| {
+        list.kind() == SyntaxKind::ArrayLiteralExpression
+            && list.elements().len() == members.outputs.len() - count
+    });
+    members.has_open_outputs |= !is_all;
+}
+
+/// The names of a class's own outputs, and its members. None if some names are written elsewhere.
+pub fn outputs(
+    file: P<SourceFile>,
+    class: P<SyntaxNode>,
+    options: Option<P<SyntaxNode>>,
+) -> Option<Vec<(String, &'static str)>> {
+    let mut members = members(file, class, None);
+    if let Some(options) = options {
+        list_members(file, class, None, options, &mut members);
+    }
+    (!members.has_open_outputs).then_some(members.outputs)
+}
+
+/// The type of what the global interfaces have about a class.
+pub fn entry(file: P<SourceFile>, class: P<SyntaxNode>, name: P<SyntaxNode>) -> String {
+    format!("{}[{}]", class_interface(class), key(file, name.text()))
 }
 
 /// The type arguments of a class's `ɵcmp` or `ɵdir`.
@@ -1126,8 +1152,32 @@ pub fn decorator(node: P<SyntaxNode>) -> Option<(&'static str, P<SyntaxNode>)> {
     if call.kind() != SyntaxKind::CallExpression {
         return None;
     }
-    let callee = call.expression().filter(|callee| callee.kind() == SyntaxKind::Identifier)?;
-    Some((callee.text(), call))
+    Some((core_name(call.expression()?)?, call))
+}
+
+/// The name in `@angular/core` of what is called: `Output` for `ng.Output`, and for `Event` after
+/// `import { Output as Event }`. A name that is not imported stays what it is, and Angular ignores one of another package.
+fn core_name(callee: P<SyntaxNode>) -> Option<&'static str> {
+    let (local, member) = match callee.kind() {
+        SyntaxKind::Identifier => (callee, None),
+        SyntaxKind::PropertyAccessExpression => (callee.expression()?, callee.name()),
+        _ => return None,
+    };
+    if local.kind() != SyntaxKind::Identifier {
+        return None;
+    }
+    let Some((module, name)) = imported(ast::get_source_file_of_node(callee)?, local.text()) else {
+        return member.is_none().then(|| local.text());
+    };
+    // `outputFromObservable` is in `@angular/core/rxjs-interop`.
+    if !module.starts_with("\"@angular/core") {
+        return None;
+    }
+    match (name, member) {
+        (Some(name), None) => Some(name),
+        (None, Some(member)) => Some(member.text()),
+        _ => None,
+    }
 }
 
 /// Whether the options of an input say that every element needs it. Not if some are written elsewhere: they can have
@@ -1167,7 +1217,7 @@ pub fn property(options: P<SyntaxNode>, name: &str) -> Option<P<SyntaxNode>> {
     properties.find(|property| property.name().and_then(name_text) == Some(name))
 }
 
-fn string_option(options: P<SyntaxNode>, name: &str) -> Option<&'static str> {
+pub fn string_option(options: P<SyntaxNode>, name: &str) -> Option<&'static str> {
     option(options, name)
         .map(bare)
         .filter(|&value| ast::is_string_literal_like(value))
@@ -1258,7 +1308,11 @@ pub fn members(file: P<SourceFile>, class: P<SyntaxNode>, class_type: Option<&st
                     }
                     result.inputs.push((public, name));
                 }
-                "Output" => result.outputs.push((public, name)),
+                "Output" => {
+                    result.has_open_outputs |=
+                        argument.is_some_and(|argument| !ast::is_string_literal_like(argument));
+                    result.outputs.push((public, name));
+                }
                 _ => {}
             }
         }
@@ -1281,22 +1335,23 @@ pub fn members(file: P<SourceFile>, class: P<SyntaxNode>, class_type: Option<&st
             callee = object;
             is_required = true;
         }
-        if callee.kind() != SyntaxKind::Identifier {
+        let Some(function) = core_name(callee) else {
             continue;
-        }
-        let is_input = matches!(callee.text(), "input" | "model");
+        };
+        let is_input = matches!(function, "input" | "model");
         // What comes before the options is the value that it starts with, or is made from.
         let has_value =
-            !is_required && matches!(callee.text(), "input" | "model" | "outputFromObservable");
+            !is_required && matches!(function, "input" | "model" | "outputFromObservable");
         let options = call.arguments().get(usize::from(has_value)).copied();
         let Some(public) = public_name(options, name) else {
             result.is_open |= is_input;
+            result.has_open_outputs |= function != "input";
             continue;
         };
         if is_required && is_input {
             result.required.push(public.to_string());
         }
-        match callee.text() {
+        match function {
             "input" => result.inputs.push((public.to_string(), name)),
             "model" => {
                 result.inputs.push((public.to_string(), name));

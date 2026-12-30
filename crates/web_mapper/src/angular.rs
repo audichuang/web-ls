@@ -6,11 +6,13 @@
 //! `user-list.html` belongs to `UserList` in `user-list.ts`, `user-list.component.html` to `UserListComponent` in
 //! `user-list.component.ts`. Otherwise every expression has the type `any`.
 
+pub mod host;
+
 use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::ops::Range;
 
-use tsrs_ast::{Kind as SyntaxKind, Node as SyntaxNode, SourceFile};
+use tsrs_ast::{Kind as SyntaxKind, Node as SyntaxNode, SourceFile, is_unterminated_literal};
 use tsrs_core::{P, ScriptKind, tspath};
 use tsrs_scanner::get_token_pos_of_node;
 use tsrs_spanmap::{Feature, Kind};
@@ -22,7 +24,7 @@ use crate::angular_selector;
 use crate::angular_types::{self, HTML_ATTRIBUTES, any_element, interface, lookup, union};
 use crate::code::{Code, Edit, Piece, Span};
 use crate::expression::{camelize, capitalize, closers, is_identifier, quoted};
-use crate::scope::free_names;
+use crate::scope::{FreeName, free_names};
 use crate::{Options, Output, with_syntax_tree};
 
 mod blocks;
@@ -164,6 +166,9 @@ pub fn inline_templates(file: P<SourceFile>) -> Vec<(&'static str, usize, Range<
 
 /// The text of a string. None with escapes, where it is not the source's, or for one that is still being written.
 fn plain_text(file: P<SourceFile>, string: P<SyntaxNode>) -> Option<Span> {
+    if is_unterminated_literal(string) {
+        return None;
+    }
     let source = file.text();
     let end = string.end().source_offset().unwrap_or_default() as usize - 1;
     let start = get_token_pos_of_node(string, file, false) as usize + 1;
@@ -402,14 +407,11 @@ fn translate(
 ) -> Output {
     let parsed = angular_html::parse(source, start);
     let mut writer = Writer::new(&parsed.text, options);
-    writer.code.push(HELPERS);
-    writer.code.push(angular_types::CLASS_HELPERS);
-    writer.code.push(angular_types::HELPERS);
     for (name, pipe) in PIPES {
         let _ =
             writeln!(writer.code.text, "declare const __VLS_pipe_{name}: __VLS_Pipe<\"{pipe}\">;");
     }
-    let helpers = writer.code.text.len();
+    let helpers = writer.helpers();
     let mut class = String::new();
     if let Some(template) = template {
         let interface = angular_types::template_interface(template);
@@ -442,30 +444,27 @@ fn translate(
     writer.view(&parsed.nodes);
     let shared = writer.shared.concat();
     writer.code.push(&format!("}}\n}}\n{shared}export {{}};\n"));
-    let Writer { code, expressions, .. } = writer;
+    finish(file_name, &parsed, writer, helpers)
+}
 
+/// Makes the names in the expressions of the generated classes those of members. The code up to `helpers` has what they
+/// can use.
+fn finish(file_name: &str, parsed: &Template, writer: Writer, helpers: usize) -> Output {
+    let Writer { code, expressions, options, .. } = writer;
     let edits = with_syntax_tree(file_name, &code.text, ".ts", ScriptKind::TS, |file| {
         let mut edits = Vec::new();
-        let body = file
-            .statements()
-            .nodes()
-            .iter()
-            .filter(|statement| statement.kind() == SyntaxKind::ClassDeclaration)
-            .find_map(|class| class.members().first().and_then(|member| member.body()));
-        let Some(body) = body else {
-            return edits;
-        };
-        free_names(body, &mut |free| {
-            let name = free.node.text();
+        let edit_of = |free: FreeName| {
             let end = free.node.end().source_offset().unwrap_or_default();
-            let start = end - (name.len() as u32).min(end);
+            let start = (get_token_pos_of_node(free.node, file, false) as u32).min(end);
+            // As it is written, which can be with escapes.
+            let name = &code.text[start as usize..end as usize];
             let index = expressions.partition_point(|expression| expression.1 < end);
             let is_written = expressions.get(index).is_some_and(|e| e.0 <= start);
             if !is_written
                 || matches!(name, "undefined" | "$any" | "$event" | "$safeNavigationMigration")
                 || name.starts_with("__VLS_")
             {
-                return;
+                return None;
             }
             // What precedes the name also maps the cursor at its start. The space keeps that off `this`, which cannot
             // be renamed.
@@ -491,22 +490,30 @@ fn translate(
                 }
                 None => pieces.push(Piece::Text(format!("this.{name}"))),
             }
-            edits.push(Edit { start, end, pieces });
-        });
-        if !options.has(Options::LITERALS) || parsed.text[start..].contains("?.") {
-            let is_written = |at: u32| {
-                let index = expressions.partition_point(|expression| expression.1 < at);
-                expressions.get(index).is_some_and(|expression| expression.0 <= at)
+            Some(Edit { start, end, pieces })
+        };
+        // Most have none of what `adapt` changes.
+        let is_adapted = !options.has(Options::LITERALS) || code.text[helpers..].contains("?.");
+        let is_written = |at: u32| {
+            let index = expressions.partition_point(|expression| expression.1 < at);
+            expressions.get(index).is_some_and(|expression| expression.0 <= at)
+        };
+        let edits_of = |node: P<SyntaxNode>| {
+            let end = node.end().source_offset().unwrap_or_default();
+            if is_written(get_token_pos_of_node(node, file, false)) && is_written(end) {
+                adapted(file, node, options, &code)
+            } else {
+                [Vec::new(), Vec::new()]
+            }
+        };
+        for class in angular_types::classes(file) {
+            let Some(body) = class.members().first().and_then(|member| member.body()) else {
+                continue;
             };
-            let edits_of = |node: P<SyntaxNode>| {
-                let end = node.end().source_offset().unwrap_or_default();
-                if is_written(get_token_pos_of_node(node, file, false)) && is_written(end) {
-                    adapted(file, node, options, &code)
-                } else {
-                    [Vec::new(), Vec::new()]
-                }
-            };
-            adapt(body, &edits_of, &mut edits);
+            free_names(body, &mut |free| edits.extend(edit_of(free)));
+            if is_adapted {
+                adapt(body, &edits_of, &mut edits);
+            }
         }
         edits
     });
@@ -695,6 +702,14 @@ impl<'a> Writer<'a> {
             misused: Vec::new(),
             found: Found::default(),
         }
+    }
+
+    /// Writes the declarations that expressions use, and returns where they end.
+    fn helpers(&mut self) -> usize {
+        self.code.push(HELPERS);
+        self.code.push(angular_types::CLASS_HELPERS);
+        self.code.push(angular_types::HELPERS);
+        self.code.text.len()
     }
 
     /// Writes `const name`.
@@ -1889,6 +1904,28 @@ impl<'a> Writer<'a> {
         self.code.push("\n__VLS_nothing;\n");
     }
 
+    /// Writes the function for an event whose `$event` is a `kind`. The target is the element `tag`, if there is one.
+    fn handler(&mut self, kind: &str, tag: Option<&str>, value: Span) {
+        self.code.push(&format!("(($event: {kind}) => {{\n"));
+        if let Some(tag) = tag {
+            let tag = quoted(&tag.to_ascii_lowercase());
+            self.code.push(&format!("__VLS_target<{tag}>($event.target);\n"));
+        }
+        for (guard, at) in self.guards.clone() {
+            if is_hidden(&guard, &self.declared[at..]) {
+                continue;
+            }
+            let start = self.code.len();
+            self.code.push(&guard);
+            self.expressions.push((start, self.code.len()));
+        }
+        self.is_handler = true;
+        self.content_with(value, false);
+        self.is_handler = false;
+        self.end(value, "}");
+        self.code.push(");\n");
+    }
+
     fn attribute(&mut self, element: &Element, name: Span, value: Span) {
         let source = self.source;
         let text = name.text(source);
@@ -1925,26 +1962,8 @@ impl<'a> Writer<'a> {
                 let name = Span::new(name.start as usize + before, name.end as usize - after);
                 self.member("__VLS_Component", name, 0);
             }
-            self.code.push(&format!(
-                "(($event: {output_type}<__VLS_Component, __VLS_Directives, {output}, {own}>) => {{\n"
-            ));
-            if has_target {
-                let tag = quoted(&tag.to_ascii_lowercase());
-                self.code.push(&format!("__VLS_target<{tag}>($event.target);\n"));
-            }
-            for (guard, at) in self.guards.clone() {
-                if is_hidden(&guard, &self.declared[at..]) {
-                    continue;
-                }
-                let start = self.code.len();
-                self.code.push(&guard);
-                self.expressions.push((start, self.code.len()));
-            }
-            self.is_handler = true;
-            self.content_with(value, false);
-            self.is_handler = false;
-            self.end(value, "}");
-            self.code.push(");\n");
+            let kind = format!("{output_type}<__VLS_Component, __VLS_Directives, {output}, {own}>");
+            self.handler(&kind, has_target.then_some(tag), value);
         } else if text.starts_with('[') || text.starts_with("bind-") {
             // An animation can be named without a state.
             if !value.text(source).trim().is_empty() || !text.starts_with("[@") {
@@ -2082,8 +2101,13 @@ fn keyword_names(text: &str, is_searched: impl Fn(&str) -> bool) -> Vec<(usize, 
     let mut pos = 0;
     while let Some(first) = text[pos..].chars().next() {
         if matches!(first, '"' | '\'' | '`') {
-            let length = text[pos + 1..].find(first).map_or(text.len() - pos, |n| n + 2);
-            pos += length;
+            let mut is_escaped = false;
+            let end = text[pos + 1..].find(|c| {
+                let is_end = c == first && !is_escaped;
+                is_escaped = c == '\\' && !is_escaped;
+                is_end
+            });
+            pos += end.map_or(text.len() - pos, |n| n + 2);
             continue;
         }
         if !is_word(first) {
