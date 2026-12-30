@@ -643,6 +643,18 @@ fn target_of_events() {
 }
 
 #[test]
+fn casts_to_any() {
+    let found = errors(project(&[
+        (
+            TEMPLATE,
+            "/*|*/{{ $any(count).nope }}{{ [$any(user).a, $any(nope)] }}<p (click)=\"select($any(count))\"></p>\n",
+        ),
+        COMPONENT,
+    ]));
+    assert_eq!(found, ["2339 nope"]);
+}
+
+#[test]
 fn nested_pipes() {
     let strict =
         CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
