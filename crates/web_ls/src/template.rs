@@ -14,6 +14,9 @@ use crate::rename::offsets;
 /// `noPropertyAccessFromIndexSignature`, which templates have no other way to satisfy.
 const INDEX_SIGNATURE: i32 = 4111;
 
+/// A property that is `private`, which templates can use since Angular 22.2 if it is one of their component.
+const PRIVATE: i32 = 2341;
+
 /// A value that does not have the type of what it is for. Some codes are for the cases with a suggestion, and the last
 /// is for arrays that are `readonly`.
 const NOT_ASSIGNABLE: [i32; 14] =
@@ -129,6 +132,21 @@ pub fn filter(
             let is_bound = document.text[start..end].contains("{{");
             return checks.inputs && (checks.attributes || is_bound);
         }
+        if code == PRIVATE && !checks.get_or_insert_with(|| Checks::of(ls)).private {
+            let before = document.text[..start].trim_end();
+            // After `...` it is a member of the component, too.
+            let object = before.strip_suffix('.').filter(|object| !object.ends_with('.'));
+            let object = object.map(|object| object.trim_end_matches('?').trim_end());
+            let is_own = object.is_none_or(|object| {
+                object.strip_suffix("this").is_some_and(|rest| {
+                    let rest = rest.strip_suffix("...").unwrap_or(rest);
+                    !rest.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
+                })
+            });
+            if is_own {
+                return false;
+            }
+        }
         if code == INDEX_SIGNATURE {
             return false;
         }
@@ -240,14 +258,15 @@ fn value_in<'a>(
 }
 
 /// The major version of the Angular that the project of a configuration file uses.
-fn angular_version(ls: &LanguageService, config: &str) -> Option<u32> {
+fn angular_version(ls: &LanguageService, config: &str) -> Option<(u32, u32)> {
     let mut directory = config;
     loop {
         directory = directory.rsplit_once('/')?.0;
         let file = format!("{directory}/node_modules/@angular/core/package.json");
         if let Some(text) = ls.read_file(&file) {
             let version = text.split_once("\"version\"")?.1.split('"').nth(1)?;
-            return version.split('.').next()?.parse().ok();
+            let mut parts = version.split('.').map_while(|part| part.parse().ok());
+            return Some((parts.next()?, parts.next()?));
         }
     }
 }
@@ -268,6 +287,8 @@ struct Checks {
     pipes: bool,
     /// What is in views of their own, such as in `<ng-template>` and `@if`.
     embedded: bool,
+    /// Members of the component that are `private`.
+    private: bool,
 }
 
 impl Checks {
@@ -290,7 +311,7 @@ impl Checks {
         };
         let version = angular_version(ls, config.config_name());
         let all = option("strictTemplates")
-            .unwrap_or_else(|| version.is_some_and(|version| version >= 22));
+            .unwrap_or_else(|| version.is_some_and(|version| version >= (22, 0)));
         let is_on = |name| option(name).unwrap_or(all);
         Self {
             inputs: is_on("strictInputTypes"),
@@ -300,8 +321,9 @@ impl Checks {
             events: is_on("strictDomEventTypes"),
             pipes: all,
             embedded: all
-                || version.is_none_or(|version| version < 22)
+                || version.is_none_or(|version| version < (22, 0))
                     && option("fullTemplateTypeCheck") == Some(true),
+            private: version.is_none_or(|version| version < (22, 2)),
         }
     }
 
