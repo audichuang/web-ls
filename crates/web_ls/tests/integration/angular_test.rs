@@ -676,6 +676,14 @@ fn names_of_elements() {
 }
 
 #[test]
+fn let_inside_elements() {
+    // It belongs to the view, not to the element.
+    let template = "<p><b>@let a = count; {{ a }}</b></p>{{ a.nope }}<p *ngIf=\"a\">@let b = a; {{ b }}</p>{{ b }}";
+    let found = errors(project(&[(TEMPLATE, &format!("/*|*/{template}\n")), COMPONENT]));
+    assert_eq!(found, ["2339 nope", "2339 b"]);
+}
+
+#[test]
 fn nested_pipes() {
     let strict =
         CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);

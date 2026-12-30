@@ -1316,7 +1316,13 @@ impl<'a> Writer<'a> {
                 self.attribute(element, name, value);
             }
         }
-        if is_view && structural.is_none() {
+        if !is_view {
+            // `@let` in an element is for the rest of the view.
+            self.code.push("}\n");
+            self.nodes(&element.children);
+            return;
+        }
+        if structural.is_none() {
             self.view(&element.children);
         } else {
             self.nodes(&element.children);
@@ -1324,9 +1330,7 @@ impl<'a> Writer<'a> {
         self.code.push(&"}\n".repeat(blocks));
         self.guards.truncate(depth);
         self.declared.truncate(declared);
-        if is_view {
-            self.context_names.truncate(count);
-        }
+        self.context_names.truncate(count);
     }
 
     /// Refers to the member of a component or directive that an attribute in brackets names.
