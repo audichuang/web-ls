@@ -17,6 +17,7 @@ use crate::angular_facts::variables;
 use crate::angular_selector::{Selector, attribute_name, is_element, parse};
 use crate::code::{Code, Span};
 use crate::expression::{is_identifier, quoted};
+use crate::vue::markup::is_native;
 use crate::{Options, Output};
 
 /// Types for the generated code of a template. None uses `keyof __VLS_Angular`: with packages it has hundreds of names,
@@ -679,6 +680,10 @@ fn compiled(file: P<SourceFile>, base: &str, code: &mut Code) -> Option<()> {
         let mut interfaces = interfaces_of(&selectors, kind == "ɵcmp");
         if !plain.is_empty() {
             interfaces.extend(exports_of("Export", &names, &plain));
+            // An event of a plain element can be an output of these.
+            if !compiled_members(*outputs).is_empty() {
+                interfaces.extend(exports_of("Plain", &["all"], &plain));
+            }
         } else if selectors.is_empty() {
             interfaces.extend(exports_of("Hosted", &names, &[]));
         }
@@ -1163,7 +1168,7 @@ fn is_closed(node: P<SyntaxNode>) -> bool {
 fn is_html(token: &str) -> bool {
     match token.strip_prefix('[') {
         Some(rest) => HTML_ATTRIBUTES.contains(&rest.split(['=', ']']).next().unwrap_or_default()),
-        None => token.starts_with('.') || !token.contains('-'),
+        None => token.starts_with('.') || is_native(token),
     }
 }
 

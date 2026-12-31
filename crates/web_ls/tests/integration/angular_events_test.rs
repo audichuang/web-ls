@@ -16,7 +16,19 @@ export class Kid { @Output() picked = new EventEmitter<number>() }
 @Component({ selector: 'app-rows', template: '' })
 export class Rows<T> { @Input() items: T[] = []; @Output() chosen = new EventEmitter<T>(); @Output() key = new EventEmitter<keyof T>() }
 ";
+/// `Form` is on every form, and `select2` is no element of HTML.
+const PACKAGE: &str = "import * as i0 from '@angular/core'
+export declare class Form {
+  sent: i0.EventEmitter<number>
+  static ɵdir: i0.ɵɵDirectiveDeclaration<Form, \"form:not([plain]), ui-form\", never, {}, { \"sent\": \"sent\"; }, never, never, true, never>
+}
+export declare class Select {
+  update: i0.EventEmitter<number>
+  static ɵcmp: i0.ɵɵComponentDeclaration<Select, \"select2, ui-select2\", never, {}, { \"update\": \"update\"; }, never, never, true, never>
+}
+";
 const PAGE: &str = "import { Component } from '@angular/core'
+import 'ui'
 @Component({ templateUrl: './page.html' })
 export class Page { key(event: KeyboardEvent) {} num(event: number) {} text(event: string) {} }
 ";
@@ -40,6 +52,10 @@ fn events_that_no_class_has() {
         ("<app-kid (picked)=\"num($event)\" (keydown)=\"key($event)\" />", ""),
         ("<app-kid (click)=\"num($event)\" />", "'PointerEvent'"),
         ("<app-kid (gone)=\"num($event)\" />", "'Event'"),
+        ("<select2 (update)=\"text($event)\"></select2>", "'number'"),
+        ("<form plain (sent)=\"num($event)\"></form>", "'Event'"),
+        // A directive for elements of HTML may not be in scope.
+        ("<form (sent)=\"num($event)\"></form>", ""),
         // The type of the output is not known without the type parameter, and with it can be `never`.
         (
             "<app-rows (key)=\"num($event)\" /><app-rows [items]=\"[]\" (chosen)=\"num($event)\" />",
@@ -51,6 +67,7 @@ fn events_that_no_class_has() {
     ] {
         let project = Project::new(&[
             ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
+            ("node_modules/ui/index.d.ts", PACKAGE),
             ("tsconfig.json", &config),
             ("parts.ts", PARTS),
             ("page.ts", PAGE),

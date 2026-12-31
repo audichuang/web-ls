@@ -36,7 +36,7 @@ use blocks::{Found, LOOP_VARIABLES, Scope};
 const HELPERS: &str = "\
 declare function $any(value: any): any;
 declare function $safeNavigationMigration<T>(value: T): T;
-type __VLS_Event<K extends string, M, E> = K extends keyof M ? M[K] : true extends __VLS_Hosting<E> ? any : Event;
+type __VLS_Event<K extends string, M, E, H> = K extends keyof M ? M[K] : true extends __VLS_Hosting<E> ? any : __VLS_Unclaimed<__VLS_Found<\"__VLS_Plain_all\", H>, K, Event>;
 type __VLS_Hosting<E, S = never> = E extends { hosts: any } ? true : E extends { parent: any; name: infer Q } ? [__VLS_Parent<E, S | Q>] extends [never] ? true : __VLS_Hosting<__VLS_Parent<E, S | Q>, S | Q> : never;
 type __VLS_Dom<K extends string> = K extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[K] : K extends keyof HTMLElementDeprecatedTagNameMap ? HTMLElementDeprecatedTagNameMap[K] : HTMLElement;
 declare function __VLS_each<T>(list: T): __VLS_Any<T> extends true ? any[] : NonNullable<T> extends Iterable<infer U> ? U[] : any[];
@@ -2125,8 +2125,10 @@ impl<'a> Writer<'a> {
             _ => "HTMLElementEventMap",
         };
         // For Angular `keyup.enter` is no `keyup`, but an event that it does not know.
-        let known =
-            format!("__VLS_Event<{}, {events}, __VLS_Component | __VLS_Directives>", quoted(name));
+        let known = format!(
+            "__VLS_Event<{}, {events}, __VLS_Component | __VLS_Directives, __VLS_Host>",
+            quoted(name)
+        );
         // An element with a name of its own can have outputs that are not known here.
         if tag.contains('-') {
             return format!("[__VLS_Component] extends [never] ? any : {known}");
