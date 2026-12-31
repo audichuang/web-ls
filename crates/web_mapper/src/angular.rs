@@ -26,6 +26,7 @@ use crate::angular_types::{self, HTML_ATTRIBUTES, any_element, interface, lookup
 use crate::code::{Code, Edit, Piece, Span};
 use crate::expression::{camelize, capitalize, closers, is_identifier, quoted};
 use crate::scope::{FreeName, free_names};
+use crate::vue::markup::is_native as is_native_tag;
 use crate::{Options, Output, with_syntax_tree};
 
 mod blocks;
@@ -1659,7 +1660,7 @@ impl<'a> Writer<'a> {
         } else if structural.is_some() {
             self.declarations(Some(element), element.bound_children());
         }
-        if tag.contains('-') {
+        if is_own_name(tag) {
             self.code.push(&format!("({{}} as {}).", lookup("Component", tag)));
             self.code.mapped("tag", element.tag, Kind::ATOM, LINK);
             self.code.push(";\n");
@@ -1856,7 +1857,7 @@ impl<'a> Writer<'a> {
         let tag = local_name(element.tag.text(source));
         let mut directives = vec![any_element(), interface("Element", tag)];
         let mut component = Vec::new();
-        let own = if tag.contains('-') { &mut component } else { &mut directives };
+        let own = if is_own_name(tag) { &mut component } else { &mut directives };
         own.push(interface("Component", tag));
         let mut native = Vec::new();
         for (name, _) in &selected {
@@ -1920,7 +1921,7 @@ impl<'a> Writer<'a> {
         let selected = selected(source, element);
         let tag = local_name(element.tag.text(source));
         let has_text = tag != "ng-content"
-            && (tag.contains('-')
+            && (is_own_name(tag)
                 || selected.iter().any(|(name, _)| !is_native(source, element, name)))
             && names().any(is_text);
         if !has_text && !names().any(|name| name.starts_with(['[', '(']) || name.starts_with("on-"))
@@ -1967,7 +1968,7 @@ impl<'a> Writer<'a> {
     ) {
         let key = name.text(self.source);
         let tag = element.tag.text(self.source);
-        if tag.contains('-') && !matches!(key, "class" | "id" | "style" | "slot" | "ngProjectAs") {
+        if is_own_name(tag) && !matches!(key, "class" | "id" | "style" | "slot" | "ngProjectAs") {
             self.member("__VLS_Component", name, 0);
         }
         let text = value.map_or("", |value| value.text(self.source));
@@ -2025,7 +2026,7 @@ impl<'a> Writer<'a> {
             return;
         }
         let tag = element.tag.text(self.source);
-        let classes = if tag.contains('-') {
+        let classes = if is_own_name(tag) {
             "__VLS_Component".to_string()
         } else {
             format!("__VLS_Found<{}, __VLS_Host>", quoted(&interface("Directive", inner)))
@@ -2149,7 +2150,7 @@ impl<'a> Writer<'a> {
             quoted(name)
         );
         // An element with a name of its own can have outputs that are not known here.
-        if tag.contains('-') {
+        if is_own_name(tag) {
             return format!("[__VLS_Component] extends [never] ? any : {known}");
         }
         known
@@ -2173,7 +2174,7 @@ impl<'a> Writer<'a> {
                 && is_void(tag)
                 && !event.contains(':')
                 && mentions(value.text(source), "target");
-            let is_custom = tag.contains('-');
+            let is_custom = is_own_name(tag);
             let own = self.event(event, tag);
             let output_type =
                 if self.options.has(Options::OUTPUTS) { "__VLS_Output" } else { "__VLS_AnyOutput" };
@@ -2229,6 +2230,12 @@ fn is_html_attribute(name: &str) -> bool {
 fn is_native(source: &str, element: &Element, name: &str) -> bool {
     is_html_attribute(name)
         && element.attributes.iter().any(|(written, _)| written.text(source) == name)
+}
+
+/// Whether an element's name is not one of HTML, so that only a component or directive tells what it has: `<app-card>` and
+/// `<markdown>`.
+fn is_own_name(tag: &str) -> bool {
+    tag.contains('-') || !is_native_tag(tag) && !is_native_tag(&tag.to_ascii_lowercase())
 }
 
 /// The name in `#name` and `ref-name`.

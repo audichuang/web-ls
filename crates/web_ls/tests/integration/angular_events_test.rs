@@ -26,7 +26,8 @@ export declare class Form {
 }
 export declare class Select {
   update: i0.EventEmitter<number>
-  static ɵcmp: i0.ɵɵComponentDeclaration<Select, \"select2, ui-select2\", never, {}, { \"update\": \"update\"; }, never, never, true, never>
+  load: i0.EventEmitter<number>
+  static ɵcmp: i0.ɵɵComponentDeclaration<Select, \"select2, ui-select2\", never, {}, { \"update\": \"update\"; \"load\": \"load\"; }, never, never, true, never>
 }
 ";
 const PAGE: &str = "import { Component } from '@angular/core'
@@ -67,6 +68,9 @@ fn events_that_no_class_has() {
         ("<p outer (chosen)=\"text($event)\"></p>", "'number'"),
         ("<p heir (chosen)=\"text($event)\"></p>", "'number'"),
         ("<p outer (picked)=\"num($event)\"></p>", "'Event'"),
+        // An output of a component comes before the event of the DOM.
+        ("<select2 (load)=\"num($event)\" />", ""),
+        ("<select2 (load)=\"text($event)\" />", "'number'"),
         // What is not found can have any.
         ("<p open (gone)=\"num($event)\"></p>", ""),
         ("<app-other (gone)=\"num($event)\" />", ""),
