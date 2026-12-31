@@ -78,5 +78,16 @@
       "difference": "src/app/features/settings/settings.component.html:69 definition of click: none instead of (library)",
       "reason": "Elements and events are declared in libraries."
     }
-  ]
+  ],
+  "vue2": [
+    {
+      "difference": "src/components/SvgIcon/index.vue:4 definition of xlink: none instead of src/components/SvgIcon/index.vue:4",
+      "reason": "The start of the attribute `xlink:href`, which nothing declares."
+    },
+    {
+      "difference": "src/views/login/index.vue:113 definition of path: (library) instead of src/views/login/index.vue:113",
+      "reason": "The declaration of the option in the router's types, rather than the place itself."
+    }
+  ],
+  "react": []
 }

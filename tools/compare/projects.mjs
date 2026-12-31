@@ -1,5 +1,22 @@
 /** Projects to compare the servers on: open source, small, and each at one commit. */
 export const PROJECTS = {
+  react: {
+    repository: "https://github.com/alan2207/bulletproof-react",
+    commit: "9506629ed003a561c6627735480cce4994244bb4",
+    // One of several applications in the repository.
+    directory: "apps/react-vite",
+    server: "typescript",
+    // It has one of another package manager.
+    lock: "--no-lockfile",
+    files: /^src\/.*\.(tsx?|css)$/,
+  },
+  // JavaScript with options.
+  vue2: {
+    repository: "https://github.com/PanJiaChen/vue-admin-template",
+    commit: "4c18a3f47bdb417ad8a25f09910f848cb574dee2",
+    lock: "--no-lockfile",
+    files: /^src\/.*\.(vue|js)$/,
+  },
   vue: {
     repository: "https://github.com/mutoe/vue3-realworld-example-app",
     commit: "741c215ef0f674f90fcb03c5493a1b3a3a7f1b03",

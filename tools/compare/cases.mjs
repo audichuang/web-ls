@@ -8,8 +8,60 @@ const astro = (markup, script = "") =>
   `---\nimport Child from "./Child.astro";\nimport { users } from "./lib";\nconst count = 1;\n${script}\n---\n\n${markup}\n`;
 const angular = (template, members = "") =>
   `import { Component, input, output, signal } from "@angular/core";\nimport { NgClass } from "@angular/common";\nimport { users, type User } from "./lib";\n\n@Component({ selector: "app-child", template: "" })\nexport class ChildComponent {\n  user = input.required<User>();\n  size = input<"small" | "large">("small");\n  select = output<User>();\n}\n\n@Component({\n  selector: "app-b",\n  imports: [NgClass, ChildComponent],\n  template: \`${template}\`,\n})\nexport class B {\n  users = users;\n  count = signal(1);\n  chosen: User | null = null;\n  pick(user: User) { this.chosen = user; }\n  ${members}\n}\n`;
+const react = (markup, body = "") =>
+  `import { useRef, useState } from "react";\nimport Child from "./Child";\nimport { users, type User } from "./lib";\n\nexport function B() {\n  const [count, setCount] = useState(1);\n  const own = useRef<HTMLInputElement>(null);\n  const pick = (user: User) => user.id;\n  ${body}\n  return <main>${markup}</main>;\n}\n`;
 
 export const CASES = {
+  react: [
+    react("<¦"),
+    react("<Ch¦"),
+    react("<di¦"),
+    react("<Child ¦ />"),
+    react("<Child user={users[0]} on¦ />"),
+    react("<Child user={¦} />"),
+    react('<Child user={users[0]} size="¦" />'),
+    react("<Child user={users[0]} onSelect={(user) => user.¦} />"),
+    react("<Child user={users[0]} {...{ ¦ }} />"),
+    react("{¦}"),
+    react("{count.¦}"),
+    react("{users.map((user) => <p key={user.¦} />)}"),
+    react("{users.map(({ ¦ }) => <p />)}"),
+    react("{count > 0 && <¦}"),
+    react("<p ¦></p>"),
+    react("<p on¦></p>"),
+    react("<p aria-¦></p>"),
+    react("<p onClick={(event) => event.¦}></p>"),
+    react("<p onClick={(event) => event.currentTarget.¦}></p>"),
+    react("<p style={{ ¦ }}></p>"),
+    react('<p style={{ display: "¦" }}></p>'),
+    react('<input type="¦" />'),
+    react("<input ref={¦} />"),
+    react("<p></¦"),
+    react("<></¦"),
+    react("", "own.current?.¦"),
+    react("", "setC¦"),
+    react("", "setCount((before) => before.¦);"),
+    react("", "useEf¦"),
+    `import { ¦ } from "react";\n`,
+    `import type { ¦ } from "./Child";\n`,
+    `import Child from "./¦";\n`,
+    `import { createContext } from "react";\nconst Own = createContext({ dark: true });\nexport const C = () => <Own.¦ />;\n`,
+    `import type { ComponentProps } from "react";\nimport Child from "./Child";\nconst a: ComponentProps<typeof Child> = { ¦ };\n`,
+  ],
+  typescript: [
+    'import { ¦ } from "./lib";\n', 'import { users } from "./¦";\n', 'import { users } from "./lib";\nusers[0].¦',
+    'import { users } from "./lib";\nusers.map((user) => user.¦)', 'import type { User } from "./lib";\nconst a: User = { ¦ };',
+    'import type { User } from "./lib";\nconst a: Pick<User, "¦"> = null!;', 'const a: "one" | "two" = "¦";', "gre¦",
+    "class A { #own = 1; add() { this.¦ } }", "abstract class A { abstract add(): void }\nclass B extends A { ¦ }",
+    'const a = { kind: "x" as "x" | "y" };\nswitch (a.kind) { case "¦" }', "enum E { One, Two }\nE.¦", "const a: Par¦",
+    "document.addEventListener(\"¦\")", "/** @¦ */\nfunction own() {}", "const a = { b: { c: 1 } };\na?.b.¦", "¦",
+  ],
+  javascript: [
+    'import { ¦ } from "./lib";\n', 'import { users } from "./lib";\nusers[0].¦', "gre¦",
+    "/** @param {{ own: number }} a */\nfunction f(a) { a.¦ }", '/** @type {"one" | "two"} */\nconst a = "¦";',
+    '/** @type {import("./lib").¦} */\nlet a;', "/** @typedef {{ own: number }} Own */\n/** @type {Ow¦} */\nlet a;",
+    "function A() { this.own = 1 }\nnew A().¦", 'const lib = require("./¦");', "¦",
+  ],
   vue: [
     vue("<¦"),
     vue("<Ch¦"),

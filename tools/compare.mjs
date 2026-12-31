@@ -5,6 +5,7 @@
 // file with `--update yes`; it only takes what the first one has a reason for.
 //
 // Needs the other servers: `npm ci --ignore-scripts --prefix tools/compare`.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -25,7 +26,9 @@ const LANGUAGES = {
   svelte: { files: ["a.svelte", "Child.svelte"], cases: CASES.svelte, file: "b.svelte" },
   astro: { files: ["a.astro", "Child.astro"], cases: CASES.astro, file: "b.astro" },
   angular: { files: ["a.component.ts", "d.component.ts", "d.component.html"], cases: CASES.ts, file: "b.component.ts" },
-  typescript: { files: ["a.ts", "a.tsx"], cases: [], file: "b.ts" },
+  react: { files: ["a.list.tsx", "Child.tsx"], cases: CASES.react, file: "b.view.tsx", service: "typescript" },
+  typescript: { files: ["a.ts"], cases: CASES.typescript, file: "b.ts" },
+  javascript: { files: ["a.counter.js", "a.page.jsx"], cases: CASES.javascript, file: "b.script.js", service: "typescript" },
   css: { files: ["a.css", "styles.css"], cases: CASES.css, file: "c.css" },
   scss: { files: ["a.scss"], cases: CASES.scss, file: "c.scss" },
   less: { files: ["a.less"], cases: CASES.less, file: "c.less" },
@@ -43,11 +46,12 @@ const shown = (uri) => {
   // Where a library is installed, and which file of it, is up to the server.
   return file.startsWith(PROJECT) && !file.includes("node_modules") ? path.relative(PROJECT, file) : "(library)";
 };
-/** The texts asked about, which can differ from the files. */
-const texts = new Map();
+/** The texts asked about, which can differ from the files. Each language has its own: they are compared at the same time. */
+const textsOf = new AsyncLocalStorage();
 function place(uri, { start }) {
   const file = shown(uri);
   if (file === "(library)") return file;
+  const texts = textsOf.getStore();
   // Some include the mark of a name: `.card`, `{#each`.
   if (!texts.has(uri)) texts.set(uri, fs.readFileSync(path.join(PROJECT, file), "utf8"));
   const line = texts.get(uri).split("\n")[start.line] ?? "";
@@ -144,6 +148,7 @@ function summary(missing) {
 async function compare(language, binary, { filter, extra, update }, accepted) {
   const { files, cases, file: caseFile, only, service = language } = LANGUAGES[language];
   const [own, other] = await Promise.all([webLs(binary, PROJECT), REFERENCES[service](PROJECT)]);
+  const texts = textsOf.getStore();
   const found = [];
   let asked = 0;
   // Without answers of the other one a comparison says nothing.
@@ -249,7 +254,8 @@ main(async () => {
     Array.from({ length: 3 }, async () => {
       for (let language; (language = queue.shift()); ) {
         requireValue(LANGUAGES[language], `unknown language ${language}`);
-        results.push([language, await compare(language, path.resolve(options.binary), options, accepted)]);
+        const answers = textsOf.run(new Map(), () => compare(language, path.resolve(options.binary), options, accepted));
+        results.push([language, await answers]);
       }
     }),
   );

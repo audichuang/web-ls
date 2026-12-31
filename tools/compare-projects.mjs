@@ -3,8 +3,8 @@
 // names lead to. Prints what only one of them reports. `tools/compare/projects.json` has the accepted differences;
 // write it with `--update yes` after looking at the output, and give each new one a reason.
 //
-// Needs `npm ci --ignore-scripts --prefix tools/compare`, `pnpm`, and the network the first time: the projects are
-// kept in `target/projects`.
+// Needs `npm ci --ignore-scripts --prefix tools/compare`, the same for `tools/compare/vue2`, `pnpm`, and the network the
+// first time: the projects are kept in `target/projects`.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -17,8 +17,9 @@ import { positionAt } from "./lib/lsp.mjs";
 const ACCEPTED = path.join(ROOT, "tools/compare/projects.json");
 const DIRECTORY = path.join(ROOT, "target/projects");
 
-function checkOut(name, { repository, commit, prepare, lock = "--frozen-lockfile" }, registry) {
+function checkOut(name, { repository, commit, directory = "", prepare, lock = "--frozen-lockfile" }, registry) {
   const root = path.join(DIRECTORY, name);
+  const project = path.join(root, directory);
   const run = (command, ...argv) => execFileSync(command, argv, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
   if (!fs.existsSync(path.join(root, ".git"))) {
     fs.mkdirSync(root, { recursive: true });
@@ -35,14 +36,14 @@ function checkOut(name, { repository, commit, prepare, lock = "--frozen-lockfile
     run("git", "fetch", "--quiet", "--depth", "1", "origin", commit);
     run("git", "checkout", "--quiet", "--force", "FETCH_HEAD");
   }
-  const done = path.join(root, "node_modules/.compared");
+  const done = path.join(project, "node_modules/.compared");
   if (!fs.existsSync(done) || fs.readFileSync(done, "utf8") !== commit) {
     const from = registry ? ["--registry", registry] : [];
-    run("pnpm", "install", "--ignore-scripts", lock, "--config.manage-package-manager-versions=false", ...from);
-    if (prepare) run(path.join(root, "node_modules/.bin", prepare[0]), ...prepare.slice(1));
+    run("pnpm", "--dir", project, "install", "--ignore-scripts", lock, "--config.manage-package-manager-versions=false", ...from);
+    if (prepare) run(path.join(project, "node_modules/.bin", prepare[0]), ...prepare.slice(1));
     fs.writeFileSync(done, commit);
   }
-  return root;
+  return project;
 }
 
 /** Up to `count` names spread over the text, outside of comments and strings as far as a line tells. */
@@ -59,9 +60,9 @@ function names(text, count) {
 }
 
 async function compare(language, root, binary, { names: count }) {
-  const { files: wanted } = PROJECTS[language];
+  const { files: wanted, server = language } = PROJECTS[language];
   const files = execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8" }).split("\n").filter((file) => wanted.test(file));
-  const [own, other] = await Promise.all([webLs(binary, root), REFERENCES[language](root)]);
+  const [own, other] = await Promise.all([webLs(binary, root), REFERENCES[server](root)]);
   const found = [];
   const totals = { files: files.length, problems: 0, definitions: 0, answered: 0 };
   const targets = (answers) => {
@@ -89,7 +90,7 @@ async function compare(language, root, binary, { names: count }) {
         }),
       );
       totals.problems += problems[1].size;
-      const isMarkup = /\.(vue|svelte|astro|html)$/.test(file);
+      const isMarkup = /\.(vue|svelte|astro|html|tsx)$/.test(file);
       for (const [line, message] of problems[0]) if (!problems[1].has(line)) found.push(`${file}:${line} only web-ls: ${message}`);
       for (const [line, message] of problems[1]) if (!problems[0].has(line)) found.push(`${file}:${line} only the other: ${message}`);
       await Promise.all(
@@ -102,8 +103,8 @@ async function compare(language, root, binary, { names: count }) {
           const isSame = [...b].some((target) => a.has(target)) || b.size === 0;
           // Libraries declare the elements of HTML; to go there helps nobody.
           const isElement = isMarkup && b.has("(library)") && a.size === 0 && /<\/?$/.test(text.slice(0, match.index)) && /^[a-z]/.test(match[0]);
-          // The other one goes from `<script>` to itself.
-          const isItself = b.has(`${file}:${position.line + 1}`) && a.size === 0 && /^(script|style)$/.test(match[0]);
+          // The other one goes from `<script>` and `export default` to itself.
+          const isItself = b.has(`${file}:${position.line + 1}`) && /^(script|style|export|default)$/.test(match[0]);
           if (!isSame && !isElement && !isItself) found.push(`${file}:${position.line + 1} definition of ${match[0]}: ${[...a].join(", ") || "none"} instead of ${[...b].join(", ")}`);
         }),
       );

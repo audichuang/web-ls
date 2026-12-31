@@ -31,6 +31,7 @@ jobs:
           key: compare-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'vendor/**') }}
       - run: cargo build --locked -p web_cli
       - run: npm ci --ignore-scripts --prefix tools/compare
+      - run: npm ci --ignore-scripts --prefix tools/compare/vue2
       - run: node tools/compare.mjs
       - if: always()
         run: |

@@ -45,6 +45,7 @@ export class Servers {
     const uri = params.textDocument.uri;
     const answers = await Promise.all(
       this.clients.map(async (client) => {
+        if (method === "diagnostic" && client.diagnose && !/\.(vue|html)$/.test(uri)) return { items: await client.diagnose(uri) };
         if (method === "diagnostic" && !client.capabilities.diagnosticProvider) {
           for (let waited = 0; waited < 8000 && !client.published.has(uri); waited += 100) await wait(100);
           // Some send the problems of the syntax first.
@@ -77,6 +78,24 @@ async function vtsls(root, plugins = []) {
     timeout: 60000,
   });
   await client.initialize(root, settings);
+  // It publishes nothing for a file without problems, so they are asked for.
+  client.diagnose = async (uri) => {
+    if (!/\.[jt]sx?$/.test(uri)) return [];
+    const answers = ["syntacticDiagnosticsSync", "semanticDiagnosticsSync"].map(async (command) => {
+      const { result, error } = await client.request("workspace/executeCommand", {
+        command: "typescript.tsserverRequest",
+        arguments: [command, { file: fileURLToPath(uri) }],
+      });
+      if (!result?.body) throw new Error(`vtsls: ${command}: ${error?.message ?? result?.message ?? "no answer"}`);
+      return result.body;
+    });
+    const position = ({ line, offset }) => ({ line: line - 1, character: offset - 1 });
+    return (await Promise.all(answers)).flat().map(({ start, end, text, category }) => ({
+      range: { start: position(start), end: position(end) },
+      message: text,
+      severity: category === "error" ? 1 : 3,
+    }));
+  };
   return client;
 }
 
@@ -187,6 +206,13 @@ export const REFERENCES = {
         }),
     });
     return new Servers([vue, typescript]);
+  },
+  /** Later versions do not know Vue 2. This one has TypeScript in it. */
+  async vue2(root) {
+    const modules = path.join(HERE, "vue2/node_modules");
+    const argv = [process.execPath, path.join(modules, "@vue/language-server/bin/vue-language-server.js"), "--stdio"];
+    const options = { typescript: { tsdk: path.join(modules, "typescript/lib") }, vue: { hybridMode: false } };
+    return new Servers([await client("vue2", argv, root, { options })]);
   },
   async svelte(root) {
     return new Servers([await client("svelte", [...bin("svelte-language-server/bin/server.js"), "--stdio"], root)]);

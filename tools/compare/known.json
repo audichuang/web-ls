@@ -36,7 +36,7 @@
     "reason": "A path is changed by moving the file."
   },
   {
-    "question": "(typescript|angular) .* (rename|documentHighlight) (ul|li)(#\\d)?",
+    "question": "(typescript|react|javascript|angular) .* (rename|documentHighlight) (ul|li|p|i|b|h2|div|main|button|Provider)(#\\d)?",
     "reason": "The TypeScript compiler's language service does not rename tags of JSX; editing them together works."
   },
   {
@@ -110,7 +110,7 @@
     "reason": "Listeners in the form before version 5 are offered after `on:`; attributes are offered whatever directive was started."
   },
   {
-    "question": "angular .* rename (users|User|input|output|required|emit|length)(#\\d)?",
+    "question": "angular .* rename (users|User|input|output|required|emit|length|filter|includes|value)(#\\d)?",
     "reason": "An imported name gets an alias, as the TypeScript compiler's language service does it by default, and names of libraries are not renamed."
   },
   {
@@ -176,5 +176,36 @@
   {
     "question": "angular completion template: `<p></¦`,",
     "reason": "Only the open tag can be closed there."
+  },
+  {
+    "question": "(react|javascript) .* definition (export|default)(#\\d)?",
+    "reason": "A keyword; it leads to what is exported."
+  },
+  {
+    "question": "(react|javascript) .* documentSymbol",
+    "fact": "default",
+    "reason": "`export default Child` declares nothing."
+  },
+  {
+    "question": "(typescript|react|javascript) completion .*",
+    "fact": "(CSPViolationReportBody|Report|ReportBody)",
+    "reason": "Types that a later version of the libraries does not have."
+  },
+  {
+    "question": "react completion .*<¦.*",
+    "fact": "[a-z]\\w*",
+    "reason": "Keywords and functions that are no components."
+  },
+  {
+    "question": "javascript completion new A\\(\\)\\.¦",
+    "reason": "TypeScript 7 does not take functions for classes."
+  },
+  {
+    "question": "react completion .*<></¦.*",
+    "reason": "Only the name of an element can go there."
+  },
+  {
+    "question": "javascript .* (hover|definition|references|documentHighlight|rename) param(#\\d)?",
+    "reason": "The tag itself is no name; the one after it is."
   }
 ]

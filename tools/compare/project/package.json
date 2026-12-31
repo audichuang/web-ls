@@ -5,6 +5,7 @@
     "@angular/common": "*",
     "@angular/core": "*",
     "astro": "*",
+    "react": "*",
     "svelte": "*",
     "vue": "*"
   },
