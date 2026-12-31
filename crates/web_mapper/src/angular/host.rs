@@ -345,6 +345,72 @@ fn hosts(file: P<SourceFile>) -> Option<(Vec<Host>, Template<'static>)> {
     (!hosts.is_empty()).then(|| (hosts, strings.finish()))
 }
 
+/// The names of the properties that the bindings of each class set, where they are and with their brackets.
+pub fn properties(file: P<SourceFile>) -> Vec<(&'static str, Vec<(Span, &'static str)>)> {
+    let source = file.text();
+    if file.is_declaration_file() || !has_bindings(source) {
+        return Vec::new();
+    }
+    let mut result = Vec::new();
+    for class in angular_types::classes(file) {
+        let mut decorators =
+            class.modifier_nodes().iter().filter_map(|&n| angular_types::decorator(n));
+        let call = decorators.find(|(name, _)| matches!(*name, "Component" | "Directive"));
+        let (Some((_, call)), Some(name)) = (call, class.name()) else {
+            continue;
+        };
+        let mut names = Vec::new();
+        let mut add = |node: P<SyntaxNode>, open: &str, close: &str| {
+            let mut span = span_of(file, node);
+            if ast::is_string_literal_like(node) {
+                span = Span { start: span.start + 1, end: span.end - 1 };
+            }
+            // One with an escape is not what the script has there.
+            let name = Some(node.text()).filter(|name| *name == span.text(source));
+            let name = name.and_then(|name| name.strip_prefix(open)?.strip_suffix(close));
+            names.extend(name.filter(|name| is_property(name)).map(|name| (span, name)));
+        };
+        if let Some(&options) = call.arguments().first() {
+            // Which elements it is on is not known.
+            if angular_types::property(options, "selector").is_some()
+                && angular_types::string_option(options, "selector").is_none()
+            {
+                continue;
+            }
+            let host = angular_types::option(options, "host");
+            let host = host.filter(|host| host.kind() == SyntaxKind::ObjectLiteralExpression);
+            for property in host.iter().flat_map(|host| host.properties()) {
+                if let Some(name) =
+                    property.name().filter(|&name| ast::is_string_literal_like(name))
+                    && property.initializer().is_some_and(ast::is_string_literal_like)
+                {
+                    add(name, "[", "]");
+                }
+            }
+        }
+        for member in class.members() {
+            let decorators = member.modifier_nodes().iter();
+            for (decorator, call) in decorators.filter_map(|&node| angular_types::decorator(node)) {
+                if decorator != "HostBinding" || member.kind() != SyntaxKind::PropertyDeclaration {
+                    continue;
+                }
+                let name = call.arguments().first().copied().or(member.name());
+                let is_name = |node: &P<SyntaxNode>| {
+                    node.kind() == SyntaxKind::Identifier && call.arguments().is_empty()
+                        || ast::is_string_literal_like(*node)
+                };
+                if let Some(name) = name.filter(is_name) {
+                    add(name, "", "");
+                }
+            }
+        }
+        if !names.is_empty() {
+            result.push((name.text(), names));
+        }
+    }
+    result
+}
+
 /// The bindings in `host: { ... }`. Like Angular, only those whose name and value are strings.
 fn literal(
     file: P<SourceFile>,

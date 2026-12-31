@@ -173,7 +173,7 @@ fn types_without_strict_templates() {
         // The rest is checked.
         ("'(a)': 'text(1)'", ""),
         ("'(a)': 'take({ id: text(1) })'", ""),
-        ("'[a]': 'missing'", ""),
+        ("'[title]': 'missing'", ""),
     ] {
         let found = |options| errors(project(&source(binding), "22.4.0", options));
         let loose = found(r#"{"strictTemplates":false}"#);
@@ -193,7 +193,7 @@ fn type_parameters_of_the_class() {
             "{IMPORT}/*|*/@Directive({{ host: {{ {bindings} }} }})\nexport class Menu<T extends {{ a: 1 }}> {{\n  item!: T\n  same(value: T) {{ return value }}\n  text(value: string) {{}}\n}}\n"
         )
     };
-    let bindings = source("'[a]': 'item.nope + missing', '(b)': 'text(same(item)); text()'");
+    let bindings = source("'[title]': 'item.nope + missing', '(b)': 'text(same(item)); text()'");
     let found = |options| {
         let mut found = errors(project(&bindings, "22.4.0", options));
         found.sort();
@@ -201,7 +201,7 @@ fn type_parameters_of_the_class() {
     };
     assert_eq!(found(STRICT), ["2339 missing", "2339 nope", "2345 same(item)", "2554 text"]);
     // They are `any`, what has another type is not.
-    let source = source("'[a]': 'text(item)', '(b)': 'text(1)'");
+    let source = source("'[title]': 'text(item)', '(b)': 'text(1)'");
     let loose = r#"{"strictTemplates":true,"strictContextGenerics":false}"#;
     assert_eq!(errors(project(&source, "22.4.0", loose)), ["2345 1"]);
     assert_eq!(found(r#"{"strictTemplates":false}"#), ["2339 missing", "2554 text"]);
@@ -351,7 +351,7 @@ fn syntax_without_the_check() {
     // Angular reads the strings of `host` in any case.
     let members = "@HostListener('click', ['1 + ']) half(value: any) {}";
     let off = r#"{"typeCheckHostBindings":false}"#;
-    assert_eq!(problems("'[id]': '1 +', '[a]': ''", members, "22.4.0", off), ["1109 "]);
+    assert_eq!(problems("'[id]': '1 +', '[title]': ''", members, "22.4.0", off), ["1109 "]);
 }
 
 #[test]
@@ -491,4 +491,46 @@ fn definition_completion_and_rename() {
         assert_eq!(project.apply(edit), [("menu.ts".to_string(), expected)], "{marked}");
         project.close();
     }
+}
+
+/// All of it is what `ngc` reports.
+#[test]
+fn properties_that_the_element_does_not_have() {
+    let module = |text: &str| {
+        format!(
+            "import {{ Component, Directive, HostBinding }} from '@angular/core'\n/*|*/{text}\n"
+        )
+    };
+    for (class, expected) in [
+        (
+            "@Directive({ selector: 'button[a], input[a]', host: { '[disabled]': '1', '[valu]': '1', '[attr.x]': '1', '[class.x]': '1', '[readonly]': '1', '[tabindex]': '1', '[aria-label]': '1', '[style]': '1' } })
+export class A { @HostBinding('checked') c = 1; @HostBinding() hidden = true; @HostBinding() nope = 1; @HostBinding('class.y') y = 1 }",
+            &["8002 [readonly]", "8002 [valu]", "8002 checked", "8002 nope"][..],
+        ),
+        (
+            "@Component({ selector: 'x-b', template: '', host: { '[id]': '1', '[foo]': '1' } }) export class B {}",
+            &["8002 [foo]"],
+        ),
+        (
+            "@Directive({ host: { '[innerHtml]': '1', '[value]': '1' } }) export class C {}",
+            &["8002 [value]"],
+        ),
+        (
+            "@Directive({ selector: ':not(a)[z]', host: { '[href]': '1' } }) export class D {}",
+            &["8002 [href]"],
+        ),
+        // It can be on any element.
+        ("@Directive({ selector: name(), host: { '[value]': '1' } }) export class E {}", &[]),
+        (
+            "@Directive({ selector: 'p', standalone: false, host: { '[value]': '1' } }) export class F {}",
+            &[],
+        ),
+    ] {
+        let mut found = errors(project(&module(class), "22.4.0", STRICT));
+        found.retain(|error| error.starts_with("8002"));
+        found.sort();
+        assert_eq!(found, expected, "{class}");
+    }
+    let old = "@Directive({ host: { '[value]': '1' } }) export class A {}";
+    assert_eq!(errors(project(&module(old), "20.3.0", STRICT)), [""; 0]);
 }

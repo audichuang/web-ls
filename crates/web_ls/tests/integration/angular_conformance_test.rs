@@ -191,26 +191,6 @@ type Known = (&'static str, &'static [&'static str]);
 /// Why cases are not like Angular yet, and what differs in each. This has to change with what is fixed.
 const KNOWN: &[(&str, &[Known])] = &[
     (
-        "Whether the element has what a host binding sets is not checked",
-        &[
-            ("should validate host bidings against the schema", &["no 6:11-16 NG8002 [foo]"]),
-            (
-                "host bindings > should infer the element name from the selector",
-                &["no 7:11-16 NG8002 [foo]"],
-            ),
-            (
-                "host bindings > should report if one tag name supports a property, but another one does not",
-                &["no 7:11-18 NG8002 [value]"],
-            ),
-            ("should check @HostBinding decorator with no arguments", &["no 6:18-21 NG8002 foo"]),
-            (
-                "should check @HostBinding decorator with a string argument",
-                &["no 6:17-20 NG8002 foo"],
-            ),
-            ("should check host bindings on a directive", &["no 14:17-20 NG8002 foo"]),
-        ],
-    ),
-    (
         "An input or output that host directives give several names is not reported",
         &[
             (

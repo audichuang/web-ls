@@ -16,8 +16,8 @@ use tsrs_ls::LanguageService;
 use tsrs_lsproto::{self as lsproto, DocumentUri};
 use web_mapper::{
     AngularClass, AngularFacts, AngularGroup, AngularItem, AngularSchemas, AngularSelector,
-    Options, Span, TemplateElement, TemplateNames, angular_facts_of, inline_templates,
-    template_names,
+    Options, Span, TemplateElement, TemplateNames, angular_facts_of, host_properties,
+    inline_templates, is_element, template_names,
 };
 
 use crate::Workspace;
@@ -760,14 +760,7 @@ fn check(
     }
     for &span in &element.bound {
         let name = span.text(source);
-        let property = match name {
-            "for" => "htmlFor",
-            "formaction" => "formAction",
-            "innerHtml" => "innerHTML",
-            "readonly" => "readOnly",
-            "tabindex" => "tabIndex",
-            _ => name,
-        };
+        let property = property_of(name);
         let is_input = classes.iter().any(|class| {
             class.members.is_open || class.members.inputs.iter().any(|(public, _)| public == name)
         });
@@ -789,7 +782,86 @@ fn check(
     }
 }
 
+/// The property that Angular sets for a name.
+fn property_of(name: &str) -> &str {
+    match name {
+        "for" => "htmlFor",
+        "formaction" => "formAction",
+        "innerHtml" => "innerHTML",
+        "readonly" => "readOnly",
+        "tabindex" => "tabIndex",
+        _ => name,
+    }
+}
+
 impl Workspace {
+    /// The properties that the bindings of host elements set in a script, but the elements do not have.
+    pub(crate) fn unknown_host_names(
+        &self,
+        ls: &LanguageService,
+        uri: &DocumentUri,
+        document: impl FnOnce() -> Option<Document>,
+    ) -> Vec<lsproto::Diagnostic> {
+        let (program, file) = ls.get_program_and_file(uri);
+        let hosts = if Options(file.parse_options().mapper_options).has(Options::HOST) {
+            host_properties(file)
+        } else {
+            Vec::new()
+        };
+        if hosts.is_empty() {
+            return Vec::new();
+        }
+        let mut known = FxHashMap::default();
+        let mut dom = Dom { program, file: OnceCell::new(), known: &mut known };
+        let reader = self.angular_reader(program);
+        let facts = reader.facts(file);
+        let mut problems = Vec::new();
+        // A project can be without these types.
+        let has_dom = dom.has("div", "");
+        for (class, names) in hosts.iter().filter(|_| has_dom) {
+            let own = facts.classes.iter().find(|own| own.name == *class);
+            let Some(own) = own.filter(|own| !own.schemas.is_any) else {
+                continue;
+            };
+            // The schemas of a module would count for one that it declares.
+            let is_standalone = own.is_standalone.unwrap_or_else(|| {
+                let core = reader.module(file, "@angular/core");
+                core.is_some_and(|core| is_standalone_by_default(core.text()))
+            });
+            if !is_standalone {
+                continue;
+            }
+            let tokens = own.selectors.iter().flat_map(|own| &own.tokens);
+            let mut tags: Vec<&str> = tokens.map(|t| &**t).filter(|t| is_element(t)).collect();
+            if tags.is_empty() {
+                tags.push(if own.is_component { "ng-component" } else { "ng-directive" });
+            }
+            for &(span, name) in names {
+                let property = property_of(name);
+                let is_missing = |tag: &&&str| {
+                    let is_allowed =
+                        tag.contains(':') || own.schemas.is_custom && tag.contains('-');
+                    !is_allowed && !dom.has(tag, property)
+                };
+                if !OLD_PROPERTIES.contains(&name)
+                    && let Some(tag) = tags.iter().find(is_missing)
+                {
+                    let text = format!(
+                        "Can't bind to '{property}' since it isn't a known property of '{tag}'."
+                    );
+                    problems.push((span, 8002, text));
+                }
+            }
+        }
+        let Some(document) = (!problems.is_empty()).then(document).flatten() else {
+            return Vec::new();
+        };
+        let problems = problems
+            .into_iter()
+            .map(|(span, code, text)| crate::template::diagnostic(&document, span, code, text));
+        problems.collect()
+    }
+
     pub(crate) fn angular_reader(&self, program: &'static Program) -> Reader<'_> {
         Reader {
             program,

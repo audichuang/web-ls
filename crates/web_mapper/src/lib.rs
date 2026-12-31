@@ -32,7 +32,9 @@ use tsrs_core::arena::Region;
 use tsrs_core::{Locale, P, ScriptKind, TextRange, tspath};
 use tsrs_spanmap::{Feature, Kind};
 
-pub use angular::host::{expressions as host_expressions, shorthands as host_shorthands};
+pub use angular::host::{
+    expressions as host_expressions, properties as host_properties, shorthands as host_shorthands,
+};
 pub use angular::{
     Problem, TemplateElement, TemplateNames, inline_templates, problems, template_names,
 };
@@ -40,7 +42,7 @@ pub use angular_facts::{
     AngularClass, AngularFacts, AngularGroup, AngularHost, AngularItem, AngularSchemas,
     facts as angular_facts_of, imports_of as angular_imports_of,
 };
-pub use angular_selector::Selector as AngularSelector;
+pub use angular_selector::{Selector as AngularSelector, is_element};
 use code::Piece;
 pub use code::{Code, Span};
 pub use options::Options;

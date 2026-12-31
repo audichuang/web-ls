@@ -366,12 +366,15 @@ fn bound_name(source: &str, attribute: Span, value: Option<Span>) -> Option<Span
         return None;
     };
     let span = Span { start: attribute.start + brackets, end: attribute.end - brackets };
-    let name = span.text(source);
-    let is_plain = name.starts_with(|c: char| c.is_ascii_alphabetic())
+    is_property(span.text(source)).then_some(span)
+}
+
+/// Whether a name that is bound to can only be that of a property.
+fn is_property(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphabetic())
         && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '$'))
         && !["aria-", "data-", "on"].iter().any(|prefix| name.starts_with(prefix))
-        && !matches!(name, "class" | "style");
-    is_plain.then_some(span)
+        && !matches!(name, "class" | "style")
 }
 
 /// The name in `(name)` and `on-name`. None if Angular takes any such name: `my-event`, `keydown.enter`, `window:load`, and
