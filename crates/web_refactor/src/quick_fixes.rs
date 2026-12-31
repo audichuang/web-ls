@@ -111,6 +111,7 @@ impl Problem<'_> {
                 fixes.extend(self.declare_property());
             }
             2377 => fixes.extend(self.call_super()),
+            2322 | 2345 | 2739 | 2740 | 2741 => fixes.extend(self.add_properties()),
             2304 | 2552 => fixes.extend(self.declare_function()),
             2801 => {
                 fixes.push(("Add 'await'".to_string(), vec![Edit::insert(self.start, "await ")]));

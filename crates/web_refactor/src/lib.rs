@@ -11,6 +11,7 @@ mod members;
 mod modules;
 mod move_to_file;
 mod narrowing;
+mod properties;
 mod quick_fixes;
 mod signature;
 mod types;
