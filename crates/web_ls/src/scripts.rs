@@ -8,6 +8,7 @@ use tsrs_lsproto::{self as lsproto, DocumentUri, Json, Method, RequestMessage, V
 use web_syntax::markup::{self, Language};
 use web_syntax::{PositionEncoding, Span};
 
+use crate::Workspace;
 use crate::check;
 use crate::document::Document;
 
@@ -77,6 +78,12 @@ fn blank_part(part: &str, encoding: PositionEncoding, result: &mut String, after
 pub fn uri_of(uri: &DocumentUri) -> DocumentUri {
     let (directory, name) = uri.0.rsplit_once('/').unwrap_or(("", &uri.0));
     DocumentUri(format!("{directory}/.{name}.js"))
+}
+
+/// Whether it is the path of the scripts of an HTML file.
+pub fn is_of_html(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or_default();
+    name.starts_with('.') && (name.ends_with(".html.js") || name.ends_with(".htm.js"))
 }
 
 /// Tells the server the text of the scripts: the first time by opening the document.
@@ -196,7 +203,12 @@ fn replace(value: &mut Value, from: &str, to: &str) {
 }
 
 /// The answer about the scripts as one about the HTML file.
-pub fn restore(document: &Document, method: Method, mut result: Value) -> Value {
+pub fn restore(
+    workspace: &Workspace,
+    document: &Document,
+    method: Method,
+    mut result: Value,
+) -> Value {
     let uri = document.uri();
     replace(&mut result, &uri_of(&uri).0, &uri.0);
     let scripts = contents(&document.text);
@@ -225,7 +237,7 @@ pub fn restore(document: &Document, method: Method, mut result: Value) -> Value 
             }
             _ => false,
         });
-        items.extend(check::diagnostics(document).iter().map(Json::to_json));
+        items.extend(check::diagnostics(workspace, document).iter().map(Json::to_json));
         report.insert("items".to_string(), Value::Array(items));
     }
     // Code outside of the scripts, such as an import at the start of the file, would be in the HTML.

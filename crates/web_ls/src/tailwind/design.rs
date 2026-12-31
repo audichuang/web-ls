@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::iter;
 use std::ops::Bound;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use tsrs_core::{json, tspath};
@@ -11,6 +11,7 @@ use tsrs_lsproto::Value;
 use web_index::Index;
 use web_syntax::css::{self, Dialect, NodeKind, Stylesheet};
 
+use super::canonical::{Names, plain_rule};
 use super::table::table;
 
 /// How deep stylesheets can import each other.
@@ -115,6 +116,8 @@ impl Theme {
 /// A utility that a stylesheet defines.
 pub struct Own {
     pub declarations: Box<str>,
+    /// Empty if the class sets more than plain properties.
+    pub sets: Box<str>,
 }
 
 pub struct Design {
@@ -127,8 +130,16 @@ pub struct Design {
     /// Classes that are not generated: `@source not inline("…")`.
     pub blocked: FxHashSet<Box<str>>,
     pub prefix: Option<Box<str>>,
-    /// Whether the stylesheet that loads Tailwind was found. Without it the colors are not known.
+    /// Whether the stylesheet that loads Tailwind was found. Without it nothing can be said against a class.
     pub is_certain: bool,
+    /// Whether the version of the project makes the same classes as the table.
+    pub is_current: bool,
+    /// Whether the project has scripts, which can add to the theme.
+    pub has_scripts: bool,
+    /// The better ways to write classes, for the ones asked about.
+    pub canonical: Mutex<FxHashMap<Box<str>, Option<Arc<str>>>>,
+    /// The classes that set a property, for the properties asked about.
+    pub names: Mutex<FxHashMap<Box<str>, Arc<Names>>>,
 }
 
 impl Design {
@@ -231,11 +242,14 @@ impl Reader<'_> {
                             && node.name.text(&text) != "@slot"
                     });
                     let rule = rule.unwrap_or(if is_condition { "@" } else { "" });
-                    self.design.variants.insert(name.into(), rule.trim().into());
+                    self.design.variants.insert(name.into(), plain_rule(rule).into());
                 }
                 "@tailwind" if matches!(prelude, "base" | "components" | "preflight") => {
                     self.is_old = true;
                 }
+                // What a script changes in the theme is not known.
+                "@config" => (self.design.is_current, self.design.has_scripts) = (false, true),
+                "@plugin" => self.design.has_scripts = true,
                 "@source" => {
                     let blocked = prelude
                         .strip_prefix("not")
@@ -322,6 +336,8 @@ impl Reader<'_> {
     fn utility(&mut self, sheet: &Stylesheet, text: &str, block: usize) {
         let name = sheet.nodes[block].value.text(text).trim();
         let mut declarations = String::new();
+        let mut sets = Vec::new();
+        let mut is_plain = true;
         for node in sheet.nodes.iter().filter(|node| node.parent == Some(block as u32)) {
             if node.kind == NodeKind::Declaration {
                 let (name, value) = (node.name.text(text), node.value.text(text).trim());
@@ -331,7 +347,9 @@ impl Reader<'_> {
                 declarations.push_str(name);
                 declarations.push_str(": ");
                 declarations.push_str(value);
+                sets.push(name);
             } else {
+                is_plain = false;
                 // Shown as it is written, on one line.
                 if !declarations.is_empty() {
                     declarations.push_str("; ");
@@ -344,7 +362,8 @@ impl Reader<'_> {
         if super::value::is_deep(&declarations) {
             return;
         }
-        let own = Own { declarations: declarations.into() };
+        let sets = if is_plain { sets.join(",") } else { String::new() };
+        let own = Own { declarations: declarations.into(), sets: sets.into() };
         match name.strip_suffix("-*") {
             Some(root) => self.design.families.insert(root.into(), own),
             None => self.design.utilities.insert(name.into(), own),
@@ -376,11 +395,20 @@ fn style_of(manifest: &str, path: &str) -> Option<String> {
     exported.or_else(|| if path.is_empty() { manifest.get("style").and_then(target) } else { None })
 }
 
-/// Whether a package has Tailwind before version 4, whose theme is a script.
-fn has_old_version(index: &Index, package: &str) -> bool {
+/// Major and minor.
+fn version(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.split('.').map(str::parse);
+    Some((parts.next()?.ok()?, parts.next()?.ok()?))
+}
+
+/// Tailwind before version 4, whose theme is a script.
+struct Old;
+
+/// The version that is installed for a package, if there is one.
+fn installed_version(index: &Index, package: &str) -> Result<Option<(u32, u32)>, Old> {
     let manifest = index.text(&tspath::combine_paths(package, &["package.json"]));
     let Some(Ok(Value::Object(fields))) = manifest.map(|text| json::unmarshal(&text)) else {
-        return false;
+        return Ok(None);
     };
     let range =
         ["dependencies", "devDependencies"].iter().find_map(|field| match fields.get(field)? {
@@ -395,27 +423,30 @@ fn has_old_version(index: &Index, package: &str) -> bool {
         .and_then(|range| range.split('.').next())
         .is_some_and(|major| matches!(major, "1" | "2" | "3"))
     {
-        return true;
+        return Err(Old);
     }
     let mut directory = package.to_string();
-    loop {
+    let installed = loop {
         let file = tspath::combine_paths(&directory, &["node_modules/tailwindcss/package.json"]);
         if let Some(text) = index.text(&file) {
-            let Ok(Value::Object(fields)) = json::unmarshal(&text) else {
-                return false;
+            break match json::unmarshal(&text) {
+                Ok(Value::Object(fields)) => match fields.get("version") {
+                    Some(Value::String(text)) => version(text),
+                    _ => None,
+                },
+                _ => None,
             };
-            let Some(Value::String(version)) = fields.get("version") else {
-                return false;
-            };
-            let major = version.split('.').next().and_then(|major| major.parse::<u32>().ok());
-            return major.is_some_and(|major| major < 4);
         }
         let parent = tspath::get_directory_path(&directory);
         if parent == directory {
-            return false;
+            break None;
         }
         directory = parent;
+    };
+    if installed.is_some_and(|(major, _)| major < 4) {
+        return Err(Old);
     }
+    Ok(installed)
 }
 
 /// What a stylesheet imports, as it is written.
@@ -474,6 +505,7 @@ fn entries(index: &Index, directory: &str, loaders: Vec<Arc<str>>) -> Vec<Entry>
 
 /// What the stylesheets of a package make: each one that loads Tailwind is for what it imports and the files around it.
 pub struct Package {
+    installed: Option<(u32, u32)>,
     /// The stylesheets that load Tailwind, themselves or with what they import, and that no other imports. If there is
     /// none, all that have to do with Tailwind.
     files: Vec<Entry>,
@@ -485,9 +517,7 @@ pub struct Package {
 impl Package {
     /// None if it has version 3 of Tailwind.
     pub fn read(index: &Index, directory: &str) -> Option<Package> {
-        if has_old_version(index, directory) {
-            return None;
-        }
+        let installed = installed_version(index, directory).ok()?;
         let loads = |path: &Arc<str>| {
             let names = imports(index, path);
             names.iter().any(|name| name == "tailwindcss" || name.starts_with("tailwindcss/"))
@@ -503,7 +533,7 @@ impl Package {
         files.sort_by_cached_key(|(path, _)| (path.matches('/').count(), Arc::clone(path)));
         let count = if loads_tailwind { files.len() } else { 1 };
         let designs = iter::repeat_with(OnceLock::new).take(count).collect();
-        Some(Package { files, loads_tailwind, designs })
+        Some(Package { installed, files, loads_tailwind, designs })
     }
 
     /// What is made for a file, and whether that is known. Of several stylesheets it is the one in the nearest
@@ -534,6 +564,7 @@ impl Package {
     }
 
     fn make(&self, index: &Index, main: Option<&Arc<str>>) -> Option<Design> {
+        let installed = self.installed;
         let mut reader = Reader {
             index,
             design: Design {
@@ -544,6 +575,11 @@ impl Package {
                 blocked: FxHashSet::default(),
                 prefix: None,
                 is_certain: false,
+                has_scripts: false,
+                is_current: installed
+                    .is_none_or(|installed| Some(installed) >= version(table().version)),
+                canonical: Mutex::default(),
+                names: Mutex::default(),
             },
             seen: FxHashSet::default(),
             is_old: false,

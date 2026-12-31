@@ -7,6 +7,7 @@ use web_syntax::Span;
 use web_syntax::css::{self, Dialect, WordKind};
 use web_syntax::markup::{self, Language};
 
+use crate::Workspace;
 use crate::color::NAMED;
 use crate::data;
 use crate::document::Document;
@@ -58,9 +59,31 @@ pub struct Problem {
     pub span: Span,
     pub severity: DiagnosticSeverity,
     pub message: String,
-    source: &'static str,
-    /// What to write in place of a range, with the title of the fix.
-    fixes: Vec<(String, Span, String)>,
+    pub source: &'static str,
+    pub code: Option<&'static str>,
+    /// Other places that have to do with it, with what is there.
+    pub related: Vec<(String, Span)>,
+    /// Each with its title and what to write in place of ranges.
+    pub fixes: Vec<(String, Vec<(Span, String)>)>,
+}
+
+impl Problem {
+    pub fn new(
+        span: Span,
+        severity: DiagnosticSeverity,
+        message: String,
+        source: &'static str,
+    ) -> Problem {
+        Problem {
+            span,
+            severity,
+            message,
+            source,
+            code: None,
+            related: Vec::new(),
+            fixes: Vec::new(),
+        }
+    }
 }
 
 fn has_word(list: &str, word: &str) -> bool {
@@ -120,14 +143,15 @@ impl Check<'_> {
         let span = span.shifted(self.offset);
         let fixes = similar(&lower, names)
             .into_iter()
-            .map(|other| (format!("Change to '{sigil}{other}'"), span, format!("{sigil}{other}")))
+            .map(|other| {
+                (format!("Change to '{sigil}{other}'"), vec![(span, format!("{sigil}{other}"))])
+            })
             .collect();
+        let message = format!("Unknown {what} '{name}'.");
+        let source = language_id(self.dialect);
         self.found.push(Problem {
-            span,
-            severity: DiagnosticSeverity::WARNING,
-            message: format!("Unknown {what} '{name}'."),
-            source: language_id(self.dialect),
             fixes,
+            ..Problem::new(span, DiagnosticSeverity::WARNING, message, source)
         });
     }
 
@@ -138,19 +162,20 @@ impl Check<'_> {
             let fixes = match error.message {
                 "';' expected." => {
                     let end = Span { start: span.end, end: span.end };
-                    vec![("Add ';'".to_string(), end, ";".to_string())]
+                    vec![("Add ';'".to_string(), vec![(end, ";".to_string())])]
                 }
                 "'important' expected." => {
-                    vec![("Change to 'important'".to_string(), span, "important".to_string())]
+                    vec![(
+                        "Change to 'important'".to_string(),
+                        vec![(span, "important".to_string())],
+                    )]
                 }
                 _ => Vec::new(),
             };
+            let source = language_id(self.dialect);
             self.found.push(Problem {
-                span,
-                severity: DiagnosticSeverity::ERROR,
-                message: error.message.to_string(),
-                source: language_id(self.dialect),
                 fixes,
+                ..Problem::new(span, DiagnosticSeverity::ERROR, error.message.to_string(), source)
             });
         }
         for word in &checked.words {
@@ -200,13 +225,12 @@ impl Check<'_> {
                 if !matches!(digits.len(), 3 | 4 | 6 | 8)
                     || !digits.bytes().all(|b| b.is_ascii_hexdigit())
                 {
-                    self.found.push(Problem {
-                        span: span.shifted(self.offset),
-                        severity: DiagnosticSeverity::ERROR,
-                        message: "A color has 3, 4, 6 or 8 hexadecimal digits.".to_string(),
-                        source: language_id(self.dialect),
-                        fixes: Vec::new(),
-                    });
+                    self.found.push(Problem::new(
+                        span.shifted(self.offset),
+                        DiagnosticSeverity::ERROR,
+                        "A color has 3, 4, 6 or 8 hexadecimal digits.".to_string(),
+                        language_id(self.dialect),
+                    ));
                 }
             }
             WordKind::Keyword { property } if !is_private => {
@@ -240,19 +264,18 @@ impl Check<'_> {
                     self.unknown(span, if is_color { "color" } else { "value" }, names.into_iter());
                 }
             }
-            WordKind::EmptyRule => self.found.push(Problem {
-                span: span.shifted(self.offset),
-                severity: DiagnosticSeverity::HINT,
-                message: "The rule is empty.".to_string(),
-                source: language_id(self.dialect),
-                fixes: Vec::new(),
-            }),
+            WordKind::EmptyRule => self.found.push(Problem::new(
+                span.shifted(self.offset),
+                DiagnosticSeverity::HINT,
+                "The rule is empty.".to_string(),
+                language_id(self.dialect),
+            )),
             _ => {}
         }
     }
 }
 
-pub fn problems(document: &Document) -> Vec<Problem> {
+fn problems(document: &Document) -> Vec<Problem> {
     let mut found = Vec::new();
     let text = &*document.text;
     let mut check = |source: &str, offset: u32, dialect: Dialect, is_attribute: bool| {
@@ -294,13 +317,7 @@ pub fn problems(document: &Document) -> Vec<Problem> {
 
 fn tags(text: &str, tree: &markup::Tree, found: &mut Vec<Problem>) {
     let mut add = |span: Span, message: String| {
-        found.push(Problem {
-            span,
-            severity: DiagnosticSeverity::WARNING,
-            message,
-            source: "html",
-            fixes: Vec::new(),
-        });
+        found.push(Problem::new(span, DiagnosticSeverity::WARNING, message, "html"));
     };
     for element in &tree.elements {
         let tag = element.tag.text(text);
@@ -318,15 +335,35 @@ fn tags(text: &str, tree: &markup::Tree, found: &mut Vec<Problem>) {
     }
 }
 
-pub fn diagnostics(document: &Document) -> Vec<lsproto::Diagnostic> {
-    problems(document).iter().map(|problem| to_diagnostic(document, problem)).collect()
+fn all_problems(workspace: &Workspace, document: &Document) -> Vec<Problem> {
+    let mut found = problems(document);
+    found.extend(workspace.utility_problems(document));
+    found
+}
+
+pub fn diagnostics(workspace: &Workspace, document: &Document) -> Vec<lsproto::Diagnostic> {
+    let problems = all_problems(workspace, document);
+    problems.iter().map(|problem| to_diagnostic(document, problem)).collect()
 }
 
 fn to_diagnostic(document: &Document, problem: &Problem) -> lsproto::Diagnostic {
     lsproto::Diagnostic {
         range: document.range(problem.span),
         severity: Some(problem.severity),
+        code: problem.code.map(|code| lsproto::IntegerOrString {
+            string: Some(code.to_string()),
+            ..Default::default()
+        }),
         source: Some(problem.source.to_string()),
+        related_information: (!problem.related.is_empty()).then(|| {
+            let places = problem.related.iter().map(|(message, span)| {
+                lsproto::DiagnosticRelatedInformation {
+                    location: document.location(*span),
+                    message: message.clone(),
+                }
+            });
+            places.collect()
+        }),
         message: lsproto::StringOrMarkupContent {
             string: Some(problem.message.clone()),
             ..Default::default()
@@ -337,6 +374,7 @@ fn to_diagnostic(document: &Document, problem: &Problem) -> lsproto::Diagnostic 
 
 /// The fixes for the problems in the range.
 pub fn fixes(
+    workspace: &Workspace,
     document: &Document,
     range: lsproto::Range,
     only: Option<&[CodeActionKind]>,
@@ -347,16 +385,19 @@ pub fn fixes(
     }
     let (start, end) = (document.offset(range.start), document.offset(range.end));
     let mut actions = Vec::new();
-    for problem in problems(document) {
+    for problem in all_problems(workspace, document) {
         if problem.span.start > end || problem.span.end < start {
             continue;
         }
         let diagnostic = to_diagnostic(document, &problem);
         let count = problem.fixes.len();
-        for (title, span, new_text) in problem.fixes {
-            let edit = lsproto::TextEdit { range: document.range(span), new_text };
+        for (title, edits) in problem.fixes {
+            let edits = edits.into_iter().map(|(span, new_text)| lsproto::TextEdit {
+                range: document.range(span),
+                new_text,
+            });
             let mut changes = OrderedMap::default();
-            changes.insert(document.uri(), vec![edit]);
+            changes.insert(document.uri(), edits.collect());
             actions.push(lsproto::CommandOrCodeAction {
                 code_action: Some(lsproto::CodeAction {
                     title,

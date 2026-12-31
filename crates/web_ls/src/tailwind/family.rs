@@ -1,5 +1,7 @@
 //! `@utility tab-*`: classes that a stylesheet defines for all values of some kind.
 
+use std::borrow::Cow;
+
 use super::class::{
     Generated, Value, color_of, is_integer, is_quarter, theme_value, without_functions,
 };
@@ -166,9 +168,22 @@ pub fn generate(
     }
     // A ratio is not a number with a modifier too.
     found.retain(|(_, uses_value, is_ratio)| !has_ratio || !uses_value || *is_ratio);
+    let names = |(text, ..): &(String, bool, bool)| {
+        text.split_once(':').map_or_else(String::new, |(name, _)| name.to_string())
+    };
+    let sets = if own.sets.is_empty() {
+        String::new()
+    } else {
+        found.iter().map(names).collect::<Vec<_>>().join(",")
+    };
     let texts: Vec<String> = found.into_iter().map(|(text, ..)| text).collect();
     let declarations = texts.join("; ");
-    Some(Generated { color: color_of(&declarations, design), declarations, source: None })
+    Some(Generated {
+        color: color_of(&declarations, design),
+        declarations,
+        sets: Cow::Owned(sets),
+        source: None,
+    })
 }
 
 /// The names that completion offers for `--value(` or `--modifier(`.

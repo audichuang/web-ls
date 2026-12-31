@@ -1,11 +1,15 @@
-//! The utility classes of Tailwind CSS: where a document has them and what they generate.
+//! The utility classes of Tailwind CSS: where a document has them, what they generate and what is wrong with them.
 //!
-//! `lists` finds the classes and `class` says what one is. Completion, hover and colors all ask these two.
+//! `lists` finds the classes and `class` says what one is. Completion, hover, colors and problems all ask these two.
 
+mod canonical;
 mod class;
 mod design;
+mod expression;
 mod family;
 pub mod lists;
+mod problems;
+mod rules;
 mod table;
 mod theme_path;
 pub mod value;
@@ -23,6 +27,9 @@ use self::table::table;
 use crate::Workspace;
 use crate::color::Rgba;
 use crate::document::Document;
+
+/// Who the diagnostics are from: the name that Tailwind's own have.
+const SOURCE: &str = "tailwindcss";
 
 /// The steps of the spacing scale that completion offers.
 const SPACING_STEPS: &str = "0 0.5 1 1.5 2 2.5 3 3.5 4 5 6 7 8 9 10 11 12 14 16 20 24 28 32 36 40 44 48 52 56 60 64 72 80 96";
@@ -171,7 +178,7 @@ fn complete(typed: &str, design: &Design) -> Vec<Utility> {
         let name_of = |modifier: String| format!("{plain}/{modifier}");
         let has_opacity = class::generate(&name_of("50".to_string()), design)
             .and_then(|found| found.source)
-            .is_some_and(|utility| utility.has_flag('o'));
+            .is_some_and(|source| source.utility.has_flag('o'));
         let names: Vec<String> =
             if has_opacity { steps.map(name_of).collect() } else { heights.map(name_of).collect() };
         for name in names.into_iter().filter(|name| name.starts_with(class)) {
@@ -289,7 +296,7 @@ impl Workspace {
         Some(self.tailwind_package(path)?.design(&self.index, path)?.0)
     }
 
-    /// The same, if all of its stylesheets are known: for what a name from the theme stands for.
+    /// The same, if all of its stylesheets are known: for what is said against a class.
     fn certain_design(&self, path: &str) -> Option<Arc<Design>> {
         self.tailwind_package(path)?;
         self.index.wait_until_scanned();
