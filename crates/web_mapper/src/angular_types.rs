@@ -487,7 +487,7 @@ pub fn is_name(text: &str) -> bool {
 }
 
 /// The name and call of `@name(...)`.
-fn decorator(node: P<SyntaxNode>) -> Option<(&'static str, P<SyntaxNode>)> {
+pub fn decorator(node: P<SyntaxNode>) -> Option<(&'static str, P<SyntaxNode>)> {
     if node.kind() != SyntaxKind::Decorator {
         return None;
     }
@@ -499,7 +499,7 @@ fn decorator(node: P<SyntaxNode>) -> Option<(&'static str, P<SyntaxNode>)> {
     Some((callee.text(), call))
 }
 
-fn option(options: P<SyntaxNode>, name: &str) -> Option<P<SyntaxNode>> {
+pub fn option(options: P<SyntaxNode>, name: &str) -> Option<P<SyntaxNode>> {
     if options.kind() != SyntaxKind::ObjectLiteralExpression {
         return None;
     }
@@ -515,7 +515,7 @@ fn option(options: P<SyntaxNode>, name: &str) -> Option<P<SyntaxNode>> {
         .find_map(|property| property.initializer())
 }
 
-fn string_option(options: P<SyntaxNode>, name: &str) -> Option<&'static str> {
+pub fn string_option(options: P<SyntaxNode>, name: &str) -> Option<&'static str> {
     option(options, name).filter(|&value| ast::is_string_literal_like(value)).map(|v| v.text())
 }
 

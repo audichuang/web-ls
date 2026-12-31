@@ -24,6 +24,7 @@ use crate::expression::{camelize, capitalize, is_identifier, quoted};
 use crate::scope::free_names;
 use crate::{Output, with_syntax_tree};
 use markup::Generator;
+pub use markup::is_native;
 use script::{Blocks, Script};
 use template::Element;
 

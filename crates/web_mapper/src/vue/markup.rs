@@ -739,7 +739,7 @@ impl<'a> Generator<'a> {
 }
 
 /// The elements of HTML and SVG that can be written in a template.
-fn is_native(tag: &str) -> bool {
+pub fn is_native(tag: &str) -> bool {
     const ELEMENTS: &str = " a abbr address area article aside audio b base bdi bdo blockquote body br button canvas \
 caption cite code col colgroup data datalist dd del details dfn dialog div dl dt em embed fieldset figcaption figure \
 footer form h1 h2 h3 h4 h5 h6 head header hgroup hr html i iframe img input ins kbd label legend li link main map mark \
