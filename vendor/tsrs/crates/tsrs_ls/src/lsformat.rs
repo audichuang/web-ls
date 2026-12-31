@@ -297,8 +297,17 @@ impl LanguageService {
         Ok(lsproto::TextEditsOrNull { text_edits: Some(edits) })
     }
 
+    // tsrs-only: what the functions below need for a file that is not in the program. None if formatting is off.
+    pub fn format_settings(
+        &self,
+        options: lsproto::FormattingOptions,
+    ) -> Option<FormatCodeSettings> {
+        (!self.user_preferences().enable_formatting.is_false())
+            .then(|| lsutil::from_ls_format_options(&self.format_options(), options))
+    }
+
     // format.go:210 (Go's ctx carries the settings: format::FormatContext)
-    fn get_formatting_edits_for_range(
+    pub fn get_formatting_edits_for_range(
         _ctx: &Context,
         file: P<SourceFile>,
         options: &FormatCodeSettings,
@@ -318,7 +327,7 @@ impl LanguageService {
     }
 
     // format.go:220
-    fn get_formatting_edits_for_document(
+    pub fn get_formatting_edits_for_document(
         _ctx: &Context,
         file: P<SourceFile>,
         options: &FormatCodeSettings,
@@ -332,7 +341,7 @@ impl LanguageService {
     }
 
     // format.go:229
-    fn get_formatting_edits_after_keystroke(
+    pub fn get_formatting_edits_after_keystroke(
         _ctx: &Context,
         file: P<SourceFile>,
         options: &FormatCodeSettings,

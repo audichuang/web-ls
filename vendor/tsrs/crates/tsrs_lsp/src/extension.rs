@@ -1,7 +1,7 @@
 //! The seam other languages plug into (tsrs-only, no Go counterpart).
 //!
 //! An extension owns documents the TypeScript project system does not handle (`dispatch`), and can add to the answers
-//! for the ones it does (`code_actions`, `definition`, `hover`, `completion`). Without one, the server only checks an
+//! for the ones it does (`code_actions`, `definition`, `hover`, `completion`, `formatting`). Without one, the server only checks an
 //! `Option` per message.
 
 use std::sync::Arc;
@@ -31,6 +31,15 @@ pub enum Dispatch {
     Redirect(Box<RequestMessage>, Option<Restore>),
     /// The request is a command that makes this edit, which the client applies.
     Edit(Box<lsproto::WorkspaceEdit>),
+}
+
+/// What to format.
+#[derive(Clone, Copy)]
+pub enum Formatting<'a> {
+    Document,
+    Range(lsproto::Range),
+    /// After typing this at the position.
+    Typed(lsproto::Position, &'a str),
 }
 
 pub trait Extension: Send + Sync {
@@ -95,6 +104,16 @@ pub trait Extension: Send + Sync {
         ls: &LanguageService,
         params: &lsproto::CompletionParams,
     ) -> Result<Option<lsproto::CompletionResponse>, Error>;
+
+    /// Answers instead of the language service when it returns `Some`.
+    fn formatting(
+        &self,
+        ctx: &Context,
+        ls: &LanguageService,
+        uri: &lsproto::DocumentUri,
+        options: lsproto::FormattingOptions,
+        what: Formatting,
+    ) -> Option<Vec<lsproto::TextEdit>>;
 
     /// Adds edits to the ones that update imports for renamed files and directories: pairs of the old and new URI.
     fn files_renamed(

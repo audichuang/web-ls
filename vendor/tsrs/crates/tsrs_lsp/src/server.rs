@@ -28,7 +28,7 @@ use tsrs_project::logging;
 use tsrs_vfs::FS;
 
 use crate::dynamic_queue::{DynamicQueue, new_dynamic_queue, wait_until};
-use crate::extension::{Dispatch, Extension, Restore};
+use crate::extension::{Dispatch, Extension, Formatting, Restore};
 use crate::logger::{LoggerImpl, is_valid_log_verbosity, new_logger};
 use crate::lsconsts;
 use crate::lspwatcher;
@@ -2983,30 +2983,44 @@ impl Server {
     }
 
     // server.go:2129
-    #[expect(
-        clippy::unused_self,
-        reason = "Registered LSP handlers share a Server receiver so the dispatcher can call them uniformly."
-    )]
     fn handle_document_format(
         self: &Arc<Self>,
         ctx: &Context,
         ls: &Arc<LanguageService>,
         params: &lsproto::DocumentFormattingParams,
     ) -> Result<lsproto::DocumentFormattingResponse, Error> {
+        if let Some(extension) = &self.extension
+            && let Some(edits) = extension.formatting(
+                ctx,
+                ls,
+                &params.text_document.uri,
+                params.options,
+                Formatting::Document,
+            )
+        {
+            return Ok(lsproto::TextEditsOrNull { text_edits: Some(edits) });
+        }
         ls.provide_format_document(ctx, &params.text_document.uri, params.options)
     }
 
     // server.go:2137
-    #[expect(
-        clippy::unused_self,
-        reason = "Registered LSP handlers share a Server receiver so the dispatcher can call them uniformly."
-    )]
     fn handle_document_range_format(
         self: &Arc<Self>,
         ctx: &Context,
         ls: &Arc<LanguageService>,
         params: &lsproto::DocumentRangeFormattingParams,
     ) -> Result<lsproto::DocumentRangeFormattingResponse, Error> {
+        if let Some(extension) = &self.extension
+            && let Some(edits) = extension.formatting(
+                ctx,
+                ls,
+                &params.text_document.uri,
+                params.options,
+                Formatting::Range(params.range),
+            )
+        {
+            return Ok(lsproto::TextEditsOrNull { text_edits: Some(edits) });
+        }
         ls.provide_format_document_range(
             ctx,
             &params.text_document.uri,
@@ -3016,16 +3030,23 @@ impl Server {
     }
 
     // server.go:2146
-    #[expect(
-        clippy::unused_self,
-        reason = "Registered LSP handlers share a Server receiver so the dispatcher can call them uniformly."
-    )]
     fn handle_document_on_type_format(
         self: &Arc<Self>,
         ctx: &Context,
         ls: &Arc<LanguageService>,
         params: &lsproto::DocumentOnTypeFormattingParams,
     ) -> Result<lsproto::DocumentOnTypeFormattingResponse, Error> {
+        if let Some(extension) = &self.extension
+            && let Some(edits) = extension.formatting(
+                ctx,
+                ls,
+                &params.text_document.uri,
+                params.options,
+                Formatting::Typed(params.position, &params.ch),
+            )
+        {
+            return Ok(lsproto::TextEditsOrNull { text_edits: Some(edits) });
+        }
         ls.provide_format_document_on_type(
             ctx,
             &params.text_document.uri,
