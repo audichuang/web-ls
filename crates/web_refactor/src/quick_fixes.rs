@@ -2,7 +2,7 @@
 
 use tsrs_ast::{self as ast, Kind, Node, NodeFlags};
 use tsrs_core::{P, TextRange};
-use tsrs_lsproto::{self as lsproto, CodeActionKind};
+use tsrs_lsproto::{self as lsproto, CodeActionKind, Error};
 use tsrs_spanmap::Feature;
 
 use crate::extract_function::printed_type;
@@ -16,14 +16,17 @@ use crate::{
 /// A fix's title and edits.
 type Fix = (String, Vec<Edit>);
 
-struct Problem<'a> {
-    selection: &'a Selection<'a>,
-    start: u32,
+pub struct Problem<'a> {
+    pub selection: &'a Selection<'a>,
+    pub start: u32,
     end: u32,
     message: &'a str,
 }
 
-pub fn quick_fixes(selection: &Selection, diagnostics: &[lsproto::Diagnostic]) -> Vec<Refactoring> {
+pub fn quick_fixes(
+    selection: &Selection,
+    diagnostics: &[lsproto::Diagnostic],
+) -> Result<Vec<Refactoring>, Error> {
     let mut result = Vec::new();
     for diagnostic in diagnostics {
         if diagnostic.source.as_ref().is_some_and(|source| source != "ts") {
@@ -52,13 +55,19 @@ pub fn quick_fixes(selection: &Selection, diagnostics: &[lsproto::Diagnostic]) -
         if diagnostic.severity == Some(lsproto::DiagnosticSeverity::ERROR) && code != 2578 {
             fixes.extend(problem.suppress());
         }
-        result.extend(fixes.into_iter().map(|(title, edits)| {
-            let mut fix = Refactoring::new(title, CodeActionKind::QUICK_FIX, edits);
+        let larger = match code {
+            2515 | 2650 | 2653 | 2654 | 2655 | 2656 => problem.implement_abstract()?,
+            _ => None,
+        };
+        let fixes = fixes
+            .into_iter()
+            .map(|(title, edits)| Refactoring::new(title, CodeActionKind::QUICK_FIX, edits));
+        result.extend(larger.into_iter().chain(fixes).map(|mut fix| {
             fix.diagnostic = Some(diagnostic.clone());
             fix
         }));
     }
-    result
+    Ok(result)
 }
 
 impl Problem<'_> {

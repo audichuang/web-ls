@@ -155,3 +155,68 @@ fn lint_reports_and_fixes() {
     project.close();
     assert!(fixed.iter().any(|text| text.contains("  await f();")), "{fixed:?}");
 }
+
+/// Checks the fixes for the problems of a file, and that none is left out where `expected` has none.
+fn assert_fixes(cases: &[(&str, &str, Option<&str>)]) {
+    for &(title, source, expected) in cases {
+        let marked = format!("/*|*/{source}");
+        let array = "interface Array<T> { length: number; [index: number]: T }\n";
+        let module = "export interface Item { id: number }\nexport abstract class Base {\n  abstract load(item: Item): Item;\n}\n";
+        assert_eq!(
+            fix(&[("a.ts", &marked), ("m.ts", module), ("lib.d.ts", array)], title).as_deref(),
+            expected,
+            "{title}: {source}"
+        );
+    }
+}
+
+#[test]
+fn implements_abstract_members() {
+    const TITLE: &str = "Implement inherited abstract class";
+    assert_fixes(&[
+        (
+            TITLE,
+            "abstract class A { abstract set a({ b }: { b: number }); }\nclass B extends A {\n}\n",
+            Some(
+                "abstract class A { abstract set a({ b }: { b: number }); }\nclass B extends A {\n    set a(value: { b: number; }) {\n        throw new Error(\"Method not implemented.\");\n    }\n}\n",
+            ),
+        ),
+        (
+            TITLE,
+            "abstract class A { abstract run(): this; }\nclass B extends A {\n}\n",
+            Some(
+                "abstract class A { abstract run(): this; }\nclass B extends A {\n    run(): this {\n        throw new Error(\"Method not implemented.\");\n    }\n}\n",
+            ),
+        ),
+        (
+            TITLE,
+            "const key = 'run' as const;\nabstract class A { abstract run(): void; abstract stop(): void; }\nclass B extends A {\n  [key]() {}\n}\n",
+            Some(
+                "const key = 'run' as const;\nabstract class A { abstract run(): void; abstract stop(): void; }\nclass B extends A {\n  stop(): void {\n      throw new Error(\"Method not implemented.\");\n  }\n  [key]() {}\n}\n",
+            ),
+        ),
+        (
+            TITLE,
+            "abstract class A {\n  abstract a(b: string): number;\n  protected abstract c: string;\n  abstract get d(): number;\n  e() {}\n}\nclass B extends A {\n}\n",
+            Some(
+                "abstract class A {\n  abstract a(b: string): number;\n  protected abstract c: string;\n  abstract get d(): number;\n  e() {}\n}\nclass B extends A {\n    a(b: string): number {\n        throw new Error(\"Method not implemented.\");\n    }\n    protected c: string;\n    get d(): number {\n        throw new Error(\"Method not implemented.\");\n    }\n}\n",
+            ),
+        ),
+        // What the class has stays, and the arguments of the base are put in.
+        (
+            TITLE,
+            "abstract class A<T> {\n  abstract a(b: T): T;\n  abstract c(): void;\n}\nconst b = class extends A<number> {\n  c() {}\n};\n",
+            Some(
+                "abstract class A<T> {\n  abstract a(b: T): T;\n  abstract c(): void;\n}\nconst b = class extends A<number> {\n  a(b: number): number {\n      throw new Error(\"Method not implemented.\");\n  }\n  c() {}\n};\n",
+            ),
+        ),
+        // Types get their imports.
+        (
+            TITLE,
+            "import { Base } from './m';\nexport class B extends Base {\n}\n",
+            Some(
+                "import { Base, Item } from './m';\nexport class B extends Base {\n    load(item: Item): Item {\n        throw new Error('Method not implemented.');\n    }\n}\n",
+            ),
+        ),
+    ]);
+}
