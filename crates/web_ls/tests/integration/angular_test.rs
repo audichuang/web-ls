@@ -2288,7 +2288,7 @@ fn names_of_other_components() {
     project.close();
 }
 
-const LIBRARY: &str = "export declare class NgClass { set ngClass(value: any); static ɵdir: i0.ɵɵDirectiveDeclaration<NgClass, \"[ngClass]\", never, { \"ngClass\": { \"alias\": \"ngClass\"; \"required\": false; }; }, {}, never, never, true, never>; }
+pub const LIBRARY: &str = "export declare class NgClass { set ngClass(value: any); static ɵdir: i0.ɵɵDirectiveDeclaration<NgClass, \"[ngClass]\", never, { \"ngClass\": { \"alias\": \"ngClass\"; \"required\": false; }; }, {}, never, never, true, never>; }
 export declare class UpperCasePipe { transform(value: string): string; static ɵpipe: i0.ɵɵPipeDeclaration<UpperCasePipe, \"uppercase\", true>; }
 ";
 /// Since Angular 19, which has `linkedSignal`, components are standalone if they do not say so.
@@ -2296,8 +2296,8 @@ const LATEST_CORE: &str = "export declare function Component(options: any): (tar
 export declare function NgModule(options: any): (target: any) => any
 export declare const linkedSignal: any
 ";
-const PACKAGE: &str = r#"{ "dependencies": { "@angular/core": "1", "@angular/common": "1" } }"#;
-const VERSION: &str = r#"{ "name": "@angular/core", "version": "21.0.0" }"#;
+pub const PACKAGE: &str = r#"{ "dependencies": { "@angular/core": "1", "@angular/common": "1" } }"#;
+pub const VERSION: &str = r#"{ "name": "@angular/core", "version": "21.0.0" }"#;
 
 /// Two components in a file; the second uses the first. The template of the second is `page.html` or in the file.
 pub fn pages(template: &str) -> String {
@@ -2413,14 +2413,20 @@ fn pipes_have_to_be_imported() {
 fn definitions_and_references_of_what_templates_use() {
     let page = pages("templateUrl: './page.html'");
     for (template, expected) in [
-        ("<p [ng/*|*/Class]=\"1\"></p>", "node_modules/@angular/common/index.d.ts:1:NgClass"),
-        ("{{ 'a' | upper/*|*/case }}", "node_modules/@angular/common/index.d.ts:2:UpperCasePipe"),
-        ("<app-/*|*/row />", "page.ts:4:Row"),
+        (
+            "<p [ng/*|*/Class]=\"1\"></p>",
+            &[
+                "node_modules/@angular/common/index.d.ts:1:NgClass",
+                "node_modules/@angular/common/index.d.ts:1:ngClass",
+            ][..],
+        ),
+        ("{{ 'a' | upper/*|*/case }}", &["node_modules/@angular/common/index.d.ts:2:transform"]),
+        ("<app-/*|*/row />", &["page.ts:4:Row"]),
     ] {
         let project = page_project(&[("page.html", template), ("page.ts", &page)]);
         let response: lsproto::DefinitionResponse =
             project.typed(Method::TEXT_DOCUMENT_DEFINITION, "");
-        assert_eq!(project.show(response.locations), [expected], "{template}");
+        assert_eq!(project.show(response.locations), expected, "{template}");
         project.close();
     }
     let marked = page.replace("class Row", "class R/*|*/ow");

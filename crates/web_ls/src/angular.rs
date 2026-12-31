@@ -1,6 +1,8 @@
 //! The components, directives and modules of Angular: those of the project from their decorators, those of packages
 //! from the declarations the Angular compiler writes into their types.
 
+mod members;
+
 use std::sync::{Arc, Mutex};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -10,7 +12,7 @@ use tsrs_core::tspath;
 use tsrs_ls::lsconv::file_name_to_document_uri;
 use tsrs_lsproto as lsproto;
 use web_index::is_plain_script;
-use web_mapper::{AngularItem, AngularSelector};
+use web_mapper::{AngularItem, AngularSelector, UsedNames, used_names};
 use web_syntax::Span;
 use web_syntax::markup::{self, Language};
 
@@ -18,6 +20,8 @@ use crate::Workspace;
 use crate::document::Document;
 use crate::imports::imports;
 use crate::project::{dependencies, package_of};
+
+pub use members::Target;
 
 /// The command of an item that also edits another file.
 pub const EDIT_COMMAND: &str = "web-ls.edit";
@@ -43,7 +47,6 @@ pub struct Declaration {
     /// The same with all that Angular looks at.
     pub matched_by: Vec<AngularSelector>,
     pub inputs: Vec<String>,
-    pub outputs: Vec<String>,
     /// Whether it renders the element it is on as a template: `*name`.
     pub is_structural: bool,
     /// Whether a component can import it without a module. None if the version of Angular decides.
@@ -59,10 +62,31 @@ pub struct Declaration {
     export: Exported,
     /// The class that it extends.
     parent: Vec<Link>,
-    /// The names of the inputs of its host directives.
-    host_inputs: Vec<String>,
+    /// Its own inputs and outputs, with the names of the members.
+    members: Vec<Member>,
+    /// Its host directives, with what elements can use of each and the names that this has there.
+    hosts: Vec<(Vec<Link>, Vec<Member>)>,
     /// Whether it can have inputs that are not known here.
     is_open: bool,
+}
+
+/// An input or output.
+struct Member {
+    /// Its name in templates.
+    public: String,
+    name: String,
+    is_output: bool,
+}
+
+fn members_of(inputs: &[(String, String)], outputs: &[(String, String)]) -> Vec<Member> {
+    let member = |is_output| {
+        move |(public, name): &(String, String)| Member {
+            public: public.clone(),
+            name: name.clone(),
+            is_output,
+        }
+    };
+    inputs.iter().map(member(false)).chain(outputs.iter().map(member(true))).collect()
 }
 
 /// How the file that declares a class exports it.
@@ -267,18 +291,20 @@ impl Facts {
             let declaration = Arc::new(Declaration {
                 export: exported(&class.name),
                 parent: links(path, class.parent.as_slice()),
-                host_inputs: class
+                members: members_of(&class.inputs, &class.outputs),
+                hosts: class
                     .hosts
-                    .into_iter()
-                    .flat_map(|host| host.inputs)
-                    .map(|(public, _)| public)
+                    .iter()
+                    .map(|host| {
+                        let class = links(path, std::slice::from_ref(&host.class));
+                        (class, members_of(&host.inputs, &host.outputs))
+                    })
                     .collect(),
                 is_open: class.is_open,
                 class: class.name,
                 selectors,
                 matched_by: class.selectors,
                 inputs: class.inputs.into_iter().map(|(public, _)| public).collect(),
-                outputs: class.outputs,
                 is_structural: class.is_structural,
                 is_standalone: class.is_standalone,
                 is_component: class.is_component,
@@ -456,7 +482,8 @@ impl<'a> Entries<'a> {
             }
             // Its selector says enough if its inputs cannot be read.
             let is_named = || own.matched_by.iter().any(|one| one.tokens.contains(&token));
-            if own.inputs.iter().chain(&own.host_inputs).any(|input| input == name)
+            let of_hosts = own.hosts.iter().flat_map(|(_, members)| members);
+            if own.members.iter().chain(of_hosts).any(|one| !one.is_output && one.public == name)
                 || own.is_open && is_named()
             {
                 return true;
@@ -519,6 +546,14 @@ impl<'a> Entries<'a> {
                 };
                 class == way.class && own.origin().1 == way.file
             })
+    }
+
+    fn find_own(&self, declaration: &Arc<Declaration>) -> Option<&'a Arc<Declaration>> {
+        let named = self.by_name.get(&*declaration.class)?;
+        named.iter().find_map(|entry| match entry {
+            Entry::Declaration(own) if Arc::ptr_eq(own, declaration) => Some(*own),
+            _ => None,
+        })
     }
 
     /// What a list has, with what is in lists that are constants.
@@ -740,79 +775,21 @@ impl Workspace {
         offset: u32,
         program: Option<&'static Program>,
     ) -> Scope {
-        let template = &*document.path;
-        let component =
-            format!("{}.ts", template.trim_end_matches(".html").trim_end_matches(".ts"));
-        // A script can have several components; the template is in the decorator before the class.
-        let class = document.inline.as_ref().and_then(|(_, script)| {
-            let decorator = "@Component(";
-            let start = script[..offset as usize].rfind(decorator)? + decorator.len();
-            let object = balanced(&script[start..])?;
-            Some(class_after(&script[start + object.len()..]))
-        });
         let scripts = self.scripts();
-        let installed = self.installed(template);
-        let all = || scripts.iter().chain(std::iter::once(&installed.facts));
-        let is_own = |declaration: &&Arc<Declaration>| {
-            matches!(&declaration.origin, Origin::File(path) if **path == *component)
-                && declaration.pipe.is_none()
-                && class.is_none_or(|class| class == declaration.class)
-        };
-        // A template file belongs to the component that names it, wherever that is.
-        let owner = program
-            .filter(|_| document.inline.is_none())
-            .and_then(|program| self.angular_reader(program).owner(template, &mut None));
-        let mut declarations = scripts.iter().flat_map(|facts| &facts.declarations);
-        let own = if let Some((file, class)) = owner {
-            declarations.find(|own| *own.file == *file.file_name() && own.class == class).cloned()
-        } else {
-            let named = if document.inline.is_none() { self.component_of(template) } else { None };
-            named.or_else(|| declarations.find(is_own).cloned())
-        };
-        let Some(own) = own else {
+        let installed = self.installed(&document.path);
+        let all = All::new(&scripts, &installed);
+        let Some(visible) = self.visible(&all, document, offset, program) else {
             return Scope::default();
         };
-        let Origin::File(component) = &own.origin else {
-            return Scope::default();
-        };
-        let entries = Entries::new(all());
-        let declares = |module: &&Arc<Module>| {
-            let mut declared = entries.all_of(&module.declarations).into_iter();
-            declared
-                .any(|entry| matches!(entry, Entry::Declaration(found) if Arc::ptr_eq(found, &own)))
-        };
-        let by_default = installed.is_standalone.unwrap_or(true);
-        let is_standalone = own.is_standalone.unwrap_or(by_default);
-        let modules = scripts.iter().flat_map(|facts| &facts.modules);
-        let owners: Vec<&Arc<Module>> = modules
-            .filter(|module| !is_standalone && module.is_module && declares(module))
-            .collect();
-        let mut queue: Vec<&Link> = match owners.first() {
-            Some(module) => module.declarations.iter().chain(&module.imports).collect(),
-            None => own.imports.iter().collect(),
-        };
-        let mut seen: FxHashSet<usize> = FxHashSet::default();
-        while let Some(link) = queue.pop() {
-            for entry in entries.find(link) {
-                match entry {
-                    Entry::Declaration(found) => {
-                        seen.insert(Arc::as_ptr(found).addr());
-                    }
-                    Entry::Module(found) => {
-                        if seen.insert(Arc::as_ptr(found).addr()) {
-                            queue.extend(&found.exports);
-                        }
-                    }
-                }
-            }
-        }
-
+        let Visible { own, owners, seen, .. } = visible;
+        let by_default = all.is_standalone();
         let mut scope = Scope { is_standalone: by_default, ..Default::default() };
-        scope.facts = all().cloned().collect();
-        scope.own = (component.clone(), own.class.clone());
+        scope.facts = all.facts().cloned().collect();
+        scope.own = (own.file.clone(), own.class.clone());
         scope.owners = owners.iter().map(|own| (own.file.clone(), own.name.clone())).collect();
-        for module in all().flat_map(|facts| &facts.modules).filter(|module| module.is_module) {
-            for entry in entries.all_of(&module.exports) {
+        for module in all.facts().flat_map(|facts| &facts.modules).filter(|module| module.is_module)
+        {
+            for entry in all.entries.all_of(&module.exports) {
                 let address = match entry {
                     Entry::Declaration(found) => Arc::as_ptr(found).addr(),
                     Entry::Module(found) => Arc::as_ptr(found).addr(),
@@ -820,8 +797,8 @@ impl Workspace {
                 scope.exporters.entry(address).or_default().push(Arc::clone(module));
             }
         }
-        let can_import = is_standalone || !owners.is_empty();
-        for declaration in all().flat_map(|facts| &facts.declarations) {
+        let can_import = own.is_standalone.unwrap_or(by_default) || !owners.is_empty();
+        for declaration in all.facts().flat_map(|facts| &facts.declarations) {
             let address = Arc::as_ptr(declaration).addr();
             if seen.contains(&address) {
                 scope.available.push(Arc::clone(declaration));
@@ -835,276 +812,145 @@ impl Workspace {
         }
         scope
     }
-}
 
-/// What the components of a document can use. All but scripts have one component.
-struct Scopes<'a> {
-    workspace: &'a Workspace,
-    document: &'a Document,
-    known: FxHashMap<Option<u32>, Scope>,
-}
-
-impl<'a> Scopes<'a> {
-    fn new(workspace: &'a Workspace, document: &'a Document) -> Self {
-        Scopes { workspace, document, known: FxHashMap::default() }
-    }
-
-    fn at(&mut self, offset: u32) -> &Scope {
-        let inline = self.document.inline.as_ref();
-        let template = inline.and_then(|(inline, _)| inline.at(offset)).map(|part| part.start);
-        self.known
-            .entry(template)
-            .or_insert_with(|| self.workspace.angular_scope(self.document, offset, None))
-    }
-}
-
-/// The names of the pipes in the expressions of a template.
-fn pipes(document: &Document) -> Vec<Span> {
-    let text = &*document.text;
-    let mut expressions = Vec::new();
-    let mut pos = 0;
-    while let Some(open) = text[pos..].find("{{").map(|at| pos + at + 2) {
-        let end = text[open..].find("}}").map_or(text.len(), |at| open + at);
-        expressions.push(Span::new(open, end));
-        pos = end;
-    }
-    let tree = markup::parse(text, Language::Html);
-    for attribute in tree.elements.iter().flat_map(|element| &element.attributes) {
-        if attribute.name.text(text).starts_with(['[', '*'])
-            && let Some(value) = attribute.value
-        {
-            expressions.push(value);
-        }
-    }
-    let mut found = Vec::new();
-    for expression in expressions {
-        let bytes = expression.text(text).as_bytes();
-        let start = expression.start as usize;
-        let mut quote = None;
-        let mut i = 0;
-        while i < bytes.len() {
-            match (quote, bytes[i]) {
-                (Some(_), b'\\') => i += 1,
-                (Some(own), byte) if own == byte => quote = None,
-                (None, byte @ (b'"' | b'\'' | b'`')) => quote = Some(byte),
-                (None, b'|') if bytes.get(i + 1) == Some(&b'|') => i += 1,
-                (None, b'|') => {
-                    let rest = &text[start + i + 1..expression.end as usize];
-                    let name = identifier(rest.trim_start());
-                    let at = start + i + 1 + (rest.len() - rest.trim_start().len());
-                    if !name.is_empty() {
-                        found.push(Span::new(at, at + name.len()));
+    /// What the component of a template can use. None if there is no such component in the project.
+    fn visible<'a>(
+        &self,
+        all: &All<'a>,
+        document: &Document,
+        offset: u32,
+        program: Option<&'static Program>,
+    ) -> Option<Visible<'a>> {
+        let template = &*document.path;
+        let component =
+            format!("{}.ts", template.trim_end_matches(".html").trim_end_matches(".ts"));
+        // A script can have several components; the template is in the decorator before the class.
+        let class = document.inline.as_ref().and_then(|(_, script)| {
+            let decorator = "@Component(";
+            let start = script[..offset as usize].rfind(decorator)? + decorator.len();
+            let object = balanced(&script[start..])?;
+            Some(class_after(&script[start + object.len()..]))
+        });
+        let is_own = |declaration: &&Arc<Declaration>| {
+            matches!(&declaration.origin, Origin::File(path) if **path == *component)
+                && declaration.pipe.is_none()
+                && class.is_none_or(|class| class == declaration.class)
+        };
+        // A template file belongs to the component that names it, wherever that is.
+        let owner = program
+            .filter(|_| document.inline.is_none())
+            .and_then(|program| self.angular_reader(program).owner(template, &mut None));
+        let mut declarations = all.scripts.iter().flat_map(|facts| &facts.declarations);
+        let own = if let Some((file, class)) = owner {
+            declarations.find(|own| *own.file == *file.file_name() && own.class == class).cloned()
+        } else {
+            let named = if document.inline.is_none() { self.component_of(template) } else { None };
+            // The names lead there faster than all that there is.
+            let by_class = class.and_then(|class| all.entries.by_name.get(class));
+            let mut of_class = by_class.into_iter().flatten().filter_map(|entry| match entry {
+                Entry::Declaration(own) => Some(*own),
+                Entry::Module(_) => None,
+            });
+            named.or_else(|| match class {
+                Some(_) => of_class.find(is_own).cloned(),
+                None => declarations.find(is_own).cloned(),
+            })
+        };
+        let own = own.filter(|own| matches!(own.origin, Origin::File(_)))?;
+        let declares = |module: &&Arc<Module>| {
+            let mut declared = all.entries.all_of(&module.declarations).into_iter();
+            declared
+                .any(|entry| matches!(entry, Entry::Declaration(found) if Arc::ptr_eq(found, &own)))
+        };
+        let is_standalone = own.is_standalone.unwrap_or(all.is_standalone());
+        let modules = all.scripts.iter().flat_map(|facts| &facts.modules);
+        let owners: Vec<&Arc<Module>> = modules
+            .filter(|module| !is_standalone && module.is_module && declares(module))
+            .collect();
+        let mut queue: Vec<&Link> = match owners.first() {
+            Some(module) => module.declarations.iter().chain(&module.imports).collect(),
+            None => own.imports.iter().collect(),
+        };
+        let mut seen: FxHashSet<usize> = FxHashSet::default();
+        let mut declarations = Vec::new();
+        while let Some(link) = queue.pop() {
+            for entry in all.entries.find(link) {
+                match entry {
+                    Entry::Declaration(found) => {
+                        if seen.insert(Arc::as_ptr(found).addr()) {
+                            declarations.push(*found);
+                        }
+                    }
+                    Entry::Module(found) => {
+                        if seen.insert(Arc::as_ptr(found).addr()) {
+                            queue.extend(&found.exports);
+                        }
                     }
                 }
-                _ => {}
             }
-            i += 1;
         }
+        // In the order of the imports: the last of them came first.
+        declarations.reverse();
+        // A template can use the component that it is of.
+        if is_standalone
+            && let Some(own) = all.entries.find_own(&own)
+            && seen.insert(Arc::as_ptr(own).addr())
+        {
+            declarations.push(own);
+        }
+        Some(Visible { own, owners, declarations, seen })
     }
-    found
+}
+
+/// What the scripts of a project and the packages that a directory can use declare.
+struct All<'a> {
+    scripts: &'a [Arc<Facts>],
+    installed: &'a Installed,
+    entries: Entries<'a>,
+}
+
+impl<'a> All<'a> {
+    fn new(scripts: &'a [Arc<Facts>], installed: &'a Installed) -> Self {
+        let entries = Entries::new(scripts.iter().chain(std::iter::once(&installed.facts)));
+        All { scripts, installed, entries }
+    }
+
+    fn facts(&self) -> impl Iterator<Item = &'a Arc<Facts>> {
+        self.scripts.iter().chain(std::iter::once(&self.installed.facts))
+    }
+
+    /// Whether components are if they do not say so.
+    fn is_standalone(&self) -> bool {
+        self.installed.is_standalone.unwrap_or(true)
+    }
+}
+
+/// The component of a template and what it can use.
+struct Visible<'a> {
+    own: Arc<Declaration>,
+    /// The modules that declare it.
+    owners: Vec<&'a Arc<Module>>,
+    declarations: Vec<&'a Arc<Declaration>>,
+    /// The addresses of these and of the modules that lead there.
+    seen: FxHashSet<usize>,
+}
+
+/// What the names in a template are. Of a script, each template is read on its own.
+fn names(document: &Document) -> UsedNames {
+    let text = &*document.text;
+    let Some((inline, _)) = &document.inline else {
+        return used_names(text, 0);
+    };
+    let mut names = UsedNames::default();
+    for part in &inline.templates {
+        let own = used_names(&text[..part.end as usize], part.start as usize);
+        names.hosts.extend(own.hosts);
+        names.pipes.extend(own.pipes);
+    }
+    names
 }
 
 impl Workspace {
-    /// The class of the pipe at the offset.
-    pub(crate) fn pipe_definition(
-        &self,
-        document: &Document,
-        offset: u32,
-    ) -> Option<lsproto::Location> {
-        if document.language != Some(Language::Html) || !self.is_angular(document) {
-            return None;
-        }
-        let name = pipes(document).into_iter().find(|name| name.touches(offset))?;
-        let scope = self.angular_scope(document, offset, None);
-        let declaration = scope
-            .available
-            .iter()
-            .chain(&scope.importable)
-            .find(|own| own.pipe.as_deref() == Some(name.text(&document.text)))?;
-        self.class_location(declaration)
-    }
-
-    /// The class in a package that an element or an attribute of a template is for: `<router-outlet>`, `[ngClass]`.
-    /// Those of the project are the language service's to find.
-    pub(crate) fn library_definition(
-        &self,
-        document: &Document,
-        offset: u32,
-    ) -> Option<lsproto::Location> {
-        if document.language != Some(Language::Html) || !self.is_angular(document) {
-            return None;
-        }
-        let text = &*document.text;
-        let bare = |name: Span| -> &str {
-            let name = name.text(text).trim_matches(['[', ']', '(', ')', '*']);
-            name.split('.').next().unwrap_or_default()
-        };
-        let tree = markup::parse(text, Language::Html);
-        let element = tree.elements.iter().find(|element| {
-            element.open.touches(offset) || element.close.is_some_and(|close| close.touches(offset))
-        })?;
-        let is_tag =
-            element.tag.touches(offset) || element.close.is_some_and(|close| close.touches(offset));
-        let attribute =
-            element.attributes.iter().map(|own| own.name).find(|own| own.touches(offset));
-        let tag = element.tag.text(text);
-        let names: Vec<&str> = element.attributes.iter().map(|own| bare(own.name)).collect();
-        let is_on_element = |own: &Declaration| {
-            own.selectors.iter().any(|selector| {
-                selector.tag.as_deref().is_none_or(|own| own == tag)
-                    && selector.attributes.iter().all(|own| names.contains(&own.as_str()))
-            })
-        };
-        if !is_tag && attribute.is_none() || is_tag && !tag.contains('-') {
-            return None;
-        }
-        let scope = self.angular_scope(document, offset, None);
-        let mut packaged =
-            scope.available.iter().filter(|own| matches!(own.origin, Origin::Package(_)));
-        let found = match attribute.map(bare) {
-            Some(name) if !is_tag => {
-                let on_element: Vec<_> = packaged.filter(|own| is_on_element(own)).collect();
-                let is_selector = |own: &&&Arc<Declaration>| {
-                    own.selectors
-                        .iter()
-                        .any(|selector| selector.attributes.iter().any(|a| a == name))
-                };
-                let is_member = |own: &&&Arc<Declaration>| {
-                    own.inputs.iter().chain(&own.outputs).any(|a| a == name)
-                };
-                on_element
-                    .iter()
-                    .find(is_selector)
-                    .or_else(|| on_element.iter().find(is_member))
-                    .copied()
-            }
-            _ => packaged.find(|own| {
-                own.selectors.iter().any(|selector| selector.tag.as_deref() == Some(tag))
-            }),
-        }?;
-        self.class_location(found)
-    }
-
-    fn class_location(&self, declaration: &Declaration) -> Option<lsproto::Location> {
-        let text = self.index.text(&declaration.file)?;
-        let class = format!("class {}", declaration.class);
-        let at = text.match_indices(&class).map(|(at, _)| at).find(|at| {
-            !text[at + class.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
-        })? + "class ".len();
-        let file = self.other_document(&declaration.file, text);
-        Some(file.location(Span::new(at, at + declaration.class.len())))
-    }
-
-    /// The component, directive or pipe that the element or the name at the offset of a template is for, and its class.
-    pub(crate) fn template_target(
-        &self,
-        document: &Document,
-        offset: u32,
-    ) -> Option<(Arc<Declaration>, lsproto::Location)> {
-        let text = &*document.text;
-        let is_pipe = pipes(document).into_iter().find(|name| name.touches(offset));
-        let tree = markup::parse(text, Language::Html);
-        let is_tag = tree.elements.iter().find(|element| {
-            element.tag.touches(offset) || element.close.is_some_and(|close| close.touches(offset))
-        });
-        let is_wanted = |own: &&Arc<Declaration>| match (is_pipe, is_tag) {
-            (Some(name), _) => own.pipe.as_deref() == Some(name.text(text)),
-            (None, Some(element)) => {
-                let tag = element.tag.text(text);
-                own.selectors.iter().any(|selector| selector.tag.as_deref() == Some(tag))
-            }
-            _ => false,
-        };
-        if is_pipe.is_none() && is_tag.is_none_or(|element| !element.tag.text(text).contains('-')) {
-            return None;
-        }
-        let scope = self.angular_scope(document, offset, None);
-        let declaration = scope.available.iter().find(is_wanted)?;
-        Some((Arc::clone(declaration), self.class_location(declaration)?))
-    }
-
-    /// The component, directive or pipe that the word at the offset of a script names: its class, or an import of it.
-    pub(crate) fn script_target(
-        &self,
-        path: &str,
-        text: &str,
-        word: &str,
-    ) -> Option<Arc<Declaration>> {
-        if !word.starts_with(|c: char| c.is_ascii_uppercase()) {
-            return None;
-        }
-        let is_imported = imports(text).iter().any(|(name, _)| *name == word);
-        self.scripts()
-            .iter()
-            .flat_map(|facts| &facts.declarations)
-            .find(|own| own.class == word && (*own.file == *path || is_imported))
-            .cloned()
-    }
-
-    /// Where templates use the component, directive or pipe.
-    pub(crate) fn template_uses(&self, declaration: &Declaration) -> Vec<lsproto::Location> {
-        let mut names: Vec<&str> = declaration.pipe.as_deref().into_iter().collect();
-        for selector in &declaration.selectors {
-            names.extend(selector.tag.as_deref().filter(|tag| tag.contains('-')));
-            if selector.tag.as_deref().is_none_or(|tag| !tag.contains('-')) {
-                names.extend(selector.attributes.first().map(String::as_str));
-            }
-        }
-        let is_used = |text: &str| {
-            names
-                .iter()
-                .any(|name| memchr::memmem::find(text.as_bytes(), name.as_bytes()).is_some())
-        };
-        let mut found = Vec::new();
-        let templates = self.index.files_with_extension(".html");
-        let templates = templates.iter().filter_map(|path| {
-            let text = self.index.text(path).filter(|text| is_used(text))?;
-            self.document_with_text(path, text).filter(|document| self.is_angular(document))
-        });
-        let scripts = self.scripts();
-        let inline = scripts
-            .iter()
-            .flat_map(|facts| &facts.declarations)
-            .filter(|own| own.is_component)
-            .map(|own| &*own.file)
-            .collect::<std::collections::BTreeSet<&str>>()
-            .into_iter()
-            .filter_map(|path| {
-                let text = self.index.text(path).filter(|text| is_used(text))?;
-                self.inline_document(path, text)
-            });
-        for document in templates.chain(inline) {
-            let text = &*document.text;
-            let mut uses: Vec<Span> = Vec::new();
-            if declaration.pipe.is_some() {
-                uses.extend(
-                    pipes(&document).iter().filter(|name| names.contains(&name.text(text))),
-                );
-            } else {
-                for element in &markup::parse(text, Language::Html).elements {
-                    if names.contains(&element.tag.text(text)) {
-                        uses.push(element.tag);
-                        uses.extend(element.close);
-                        continue;
-                    }
-                    let is_name = |span: &Span| {
-                        names.contains(&span.text(text).trim_matches(['[', ']', '(', ')', '*']))
-                    };
-                    uses.extend(element.attributes.iter().map(|own| own.name).find(is_name));
-                }
-            }
-            let mut scopes = Scopes::new(self, &document);
-            uses.retain(|span| {
-                let available = &scopes.at(span.start).available;
-                available
-                    .iter()
-                    .any(|own| own.class == declaration.class && own.file == declaration.file)
-            });
-            found.extend(uses.into_iter().map(|span| document.location(span)));
-        }
-        found
-    }
-
     /// The template or the styles that a path in the decorator of a component names.
     pub(crate) fn component_file(
         &self,

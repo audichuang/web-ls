@@ -430,15 +430,21 @@ fn imports_of_the_component() {
     let script =
         pages("templateUrl: './views/other.html'").replace("default class Page", "class Whatever");
     for (template, expected) in [
-        ("<p [ng/*|*/Class]=\"1\"></p>", "node_modules/@angular/common/index.d.ts:1:NgClass"),
-        ("{{ 'a' | upper/*|*/case }}", "node_modules/@angular/common/index.d.ts:2:UpperCasePipe"),
-        ("<app-/*|*/row />", "page.ts:4:Row"),
+        (
+            "<p [ng/*|*/Class]=\"1\"></p>",
+            &[
+                "node_modules/@angular/common/index.d.ts:1:NgClass",
+                "node_modules/@angular/common/index.d.ts:1:ngClass",
+            ][..],
+        ),
+        ("{{ 'a' | upper/*|*/case }}", &["node_modules/@angular/common/index.d.ts:2:transform"]),
+        ("<app-/*|*/row />", &["page.ts:4:Row"]),
     ] {
         let project = page_project(&[(VIEW, template), ("page.ts", &script)]);
         assert_eq!(current_errors(&project), NOTHING, "{template}");
         let response: lsproto::DefinitionResponse =
             project.typed(Method::TEXT_DOCUMENT_DEFINITION, "");
-        assert_eq!(project.show(response.locations), [expected], "{template}");
+        assert_eq!(project.show(response.locations), expected, "{template}");
         project.close();
     }
     let marked = script.replace("class Row", "class R/*|*/ow");
