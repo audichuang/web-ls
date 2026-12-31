@@ -538,6 +538,12 @@ impl Checker {
         self.get_base_constructor_type_of_class(t)
     }
 
+    /// The constructors that the `extends` element `base` of a class can mean, with its type arguments applied.
+    pub fn get_base_constructors(&mut self, base: P<Node>) -> Vec<P<Signature>> {
+        let t = self.get_type_at_location(base.expression().unwrap());
+        self.get_instantiated_constructors_for_type_arguments(t, base.type_arguments(), base)
+    }
+
     // exports.go:338
     pub fn get_member_override_modifier_status_exported(
         &mut self,
