@@ -26,6 +26,8 @@ They add:
 13. the parameter that a `@param` names, if the function is the value of a variable or property
 14. auto-imports of `export { a as b }`, where the file has another `b`, and in JavaScript of what a file exports both by
    name and as the default
+15. an end of `tsrs_lsp`'s server within seconds of the end of its input, a signal or `exit`, also if work goes on that does
+   not look at its context
 
 ## Change a patch
 
