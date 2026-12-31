@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// A fix's title and edits.
-type Fix = (String, Vec<Edit>);
+pub type Fix = (String, Vec<Edit>);
 
 pub struct Problem<'a> {
     pub selection: &'a Selection<'a>,
@@ -106,6 +106,7 @@ impl Problem<'_> {
                 vec![Edit::delete(self.lines())],
             )),
             2339 => fixes.extend(self.declare_property()),
+            2377 => fixes.extend(self.call_super()),
             2304 | 2552 => fixes.extend(self.declare_function()),
             2801 => {
                 fixes.push(("Add 'await'".to_string(), vec![Edit::insert(self.start, "await ")]));
@@ -115,7 +116,7 @@ impl Problem<'_> {
         fixes
     }
 
-    fn text(&self) -> &'static str {
+    pub fn text(&self) -> &'static str {
         self.selection.file.text()
     }
 

@@ -220,3 +220,66 @@ fn implements_abstract_members() {
         ),
     ]);
 }
+
+#[test]
+fn adds_super_call() {
+    const TITLE: &str = "Add missing 'super()' call";
+    assert_fixes(&[
+        (
+            TITLE,
+            "class A<T> { constructor(a: T[]) {} }\nclass B extends A<string> {\n  constructor(a: string[]) {\n  }\n}\n",
+            Some(
+                "class A<T> { constructor(a: T[]) {} }\nclass B extends A<string> {\n  constructor(a: string[]) {\n    super(a);\n  }\n}\n",
+            ),
+        ),
+        (
+            TITLE,
+            "class A<T> { constructor(a: T); constructor(); constructor(a?: T) {} }\nclass B extends A<string> {\n  constructor(a: number) {\n  }\n}\n",
+            Some(
+                "class A<T> { constructor(a: T); constructor(); constructor(a?: T) {} }\nclass B extends A<string> {\n  constructor(a: number) {\n    super();\n  }\n}\n",
+            ),
+        ),
+        (
+            TITLE,
+            "class A<T> { constructor(a: T) {} }\nclass B extends A<string> {\n  constructor(a: string) {\n  }\n}\n",
+            Some(
+                "class A<T> { constructor(a: T) {} }\nclass B extends A<string> {\n  constructor(a: string) {\n    super(a);\n  }\n}\n",
+            ),
+        ),
+        (TITLE, "class A {}\nclass B extends A { constructor() {", None),
+        (
+            TITLE,
+            "class A {}\nclass B extends A {\n  constructor() {}\n}\n",
+            Some("class A {}\nclass B extends A {\n  constructor() {\n    super();\n  }\n}\n"),
+        ),
+        (
+            TITLE,
+            "class A {}\nclass B extends A {\n  a: number;\n  constructor() {\n    // First.\n    this.a = 1;\n  }\n}\n",
+            Some(
+                "class A {}\nclass B extends A {\n  a: number;\n  constructor() {\n    super();\n    // First.\n    this.a = 1;\n  }\n}\n",
+            ),
+        ),
+        (
+            TITLE,
+            "class A {}\nclass B extends A { a: number; constructor() { this.a = 1; } }\n",
+            Some(
+                "class A {}\nclass B extends A { a: number; constructor() { super(); this.a = 1; } }\n",
+            ),
+        ),
+        // What the base needs is passed on if the constructor has it.
+        (
+            TITLE,
+            "class A { constructor(a: string, b?: number) {} }\nclass B extends A {\n  constructor(c: number, a: string) {\n  }\n}\n",
+            Some(
+                "class A { constructor(a: string, b?: number) {} }\nclass B extends A {\n  constructor(c: number, a: string) {\n    super(a);\n  }\n}\n",
+            ),
+        ),
+        (
+            TITLE,
+            "class A { constructor(a: string) {} }\nclass B extends A {\n  constructor(a: number) {\n  }\n}\n",
+            Some(
+                "class A { constructor(a: string) {} }\nclass B extends A {\n  constructor(a: number) {\n    super();\n  }\n}\n",
+            ),
+        ),
+    ]);
+}
