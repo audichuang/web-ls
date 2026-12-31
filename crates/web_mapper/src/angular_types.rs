@@ -180,7 +180,7 @@ pub struct Members {
     /// Whether the class can have inputs whose names are not written in it.
     pub is_open: bool,
     /// Whether it can have outputs with other names than those here.
-    has_open_outputs: bool,
+    pub has_open_outputs: bool,
     /// Those of the class whose type is not the one that Angular checks.
     unclear: Vec<&'static str>,
     /// What inputs take that is not the type of the property, as members of a type.

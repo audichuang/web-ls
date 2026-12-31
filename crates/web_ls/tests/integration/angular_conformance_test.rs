@@ -316,42 +316,6 @@ const KNOWN: &[(&str, &[Known])] = &[
         ],
     ),
     (
-        "Unknown properties of `<ng-template>` are not reported",
-        &[
-            (
-                "legacy schema checking with the DOM schema > strictNgTemplateTypes > should check for unknown properties on an ng-template",
-                &["no 5:27-36 NG8002 [foo]=\"1\""],
-            ),
-            (
-                "legacy schema checking with the DOM schema > strictNgTemplateTypes > should report standard DOM properties on ng-template",
-                &["no 5:27-43 NG8002 [id]=\"\\'my-id\\'\""],
-            ),
-            (
-                "legacy schema checking with the DOM schema > strictNgTemplateTypes > should report unknown properties on ng-template even when CUSTOM_ELEMENTS_SCHEMA is present",
-                &["no 6:27-36 NG8002 [foo]=\"1\""],
-            ),
-            (
-                "legacy schema checking with the DOM schema > strictNgTemplateTypes > should check nested ng-template schema in template bodies with deep schema checks",
-                &["no 5:40-49 NG8002 [foo]=\"1\""],
-            ),
-            (
-                "legacy schema checking with the DOM schema > strictNgTemplateTypes > should check unclaimed inputs on nested ng-template matching a directive with deep schema checks",
-                &["no 8:46-55 NG8002 [foo]=\"1\""],
-            ),
-            (
-                "legacy schema checking with the DOM schema > strictNgTemplateTypes > should report unclaimed properties on an ng-template that matches a directive",
-                &["no 10:37-46 NG8002 [bar]=\"2\""],
-            ),
-        ],
-    ),
-    (
-        "An unknown element that a directive matches is not reported",
-        &[(
-            "legacy schema checking with the DOM schema > should report unknown element error when matched only by an attribute directive",
-            &["no 14:14-48 NG8001 <tn-uploader [formControl]=\"ctrl\">"],
-        )],
-    ),
-    (
         "Elements with a namespace are not looked up",
         &[(
             "legacy schema checking with the DOM schema > should check for unknown elements inside an SVG foreignObject",
@@ -403,31 +367,6 @@ const KNOWN: &[(&str, &[Known])] = &[
             (
                 "ngtsc @defer block > block-specific deferredImports type checking > should report separate diagnostics for multiple deferred directives on the same element",
                 &["no 15:7-22 NG8013 <div dirA dirB>", "no 15:7-22 NG8013 <div dirA dirB>"],
-            ),
-        ],
-    ),
-    (
-        "Unknown events are not reported",
-        &[
-            (
-                "strictUnclaimedEventNames > should report events matching neither an output nor a native DOM event",
-                &["no 20:27-37 NG8030 someOutptu"],
-            ),
-            (
-                "strictUnclaimedEventNames > should report unclaimed camelCase events on elements with matched directives",
-                &["no 20:29-36 NG8030 myEvent"],
-            ),
-            (
-                "strictUnclaimedEventNames > should report output typos on components even when using CUSTOM_ELEMENTS_SCHEMA",
-                &["no 20:27-37 NG8030 someOutptu"],
-            ),
-            (
-                "strictUnclaimedEventNames > should report the internal property name of an aliased output",
-                &["no 20:27-39 NG8030 internalProp"],
-            ),
-            (
-                "strictUnclaimedEventNames > should report camelCase bubbling custom events listened to via event delegation",
-                &["no 20:29-38 NG8030 cardSwipe"],
             ),
         ],
     ),
@@ -518,11 +457,30 @@ const KNOWN: &[(&str, &[Known])] = &[
         )],
     ),
     (
+        "What is in views is not looked at with `annotateForClosureCompiler` alone",
+        &[
+            (
+                "legacy schema checking with the DOM schema > strictNgTemplateTypes > should check nested ng-template schema in template bodies with deep schema checks",
+                &["no 5:40-49 NG8002 [foo]=\"1\""],
+            ),
+            (
+                "legacy schema checking with the DOM schema > strictNgTemplateTypes > should check unclaimed inputs on nested ng-template matching a directive with deep schema checks",
+                &["no 8:46-55 NG8002 [foo]=\"1\""],
+            ),
+        ],
+    ),
+    (
         "A template with escapes in its string is not checked",
-        &[(
-            "template literals > should check template literals with escaped characters",
-            &["no 5:33-37 2345 k(na"],
-        )],
+        &[
+            (
+                "template literals > should check template literals with escaped characters",
+                &["no 5:33-37 2345 k(na"],
+            ),
+            (
+                "legacy schema checking with the DOM schema > strictNgTemplateTypes > should report standard DOM properties on ng-template",
+                &["no 5:27-43 NG8002 [id]=\"\\'my-id\\'\""],
+            ),
+        ],
     ),
     (
         "A template that is not written in the decorator is not checked",

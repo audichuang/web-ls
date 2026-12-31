@@ -41,6 +41,8 @@ pub struct AngularClass {
     /// The names in templates, and those of the members.
     pub inputs: Vec<(String, String)>,
     pub outputs: Vec<String>,
+    /// Whether it can have outputs that are not known here.
+    pub has_open_outputs: bool,
     /// Those of the inputs that every element needs.
     pub required: Vec<String>,
     pub is_pipe: bool,
@@ -68,11 +70,12 @@ pub struct AngularClass {
     pub constant: Option<AngularItem>,
 }
 
-/// A host directive with the names that elements have for its inputs, and its own.
+/// A host directive with the names that elements have for its inputs and outputs, and its own.
 #[derive(PartialEq, Eq)]
 pub struct AngularHost {
     pub class: AngularItem,
     pub inputs: Vec<(String, String)>,
+    pub outputs: Vec<(String, String)>,
 }
 
 /// The names that are allowed although nothing declares them.
@@ -568,11 +571,15 @@ fn hosts(file: P<SourceFile>, options: P<SyntaxNode>) -> Option<Vec<AngularHost>
             return None;
         };
         let is_written = !is_object || is_plain(item);
-        let inputs = match property(item, "inputs") {
-            Some(_) => strings(option(item, "inputs")?)?,
-            None => is_written.then(Vec::new)?,
+        let names = |name| match property(item, name) {
+            Some(_) => strings(option(item, name)?),
+            None => is_written.then(Vec::new),
         };
-        Some(AngularHost { class: class.clone(), inputs })
+        Some(AngularHost {
+            class: class.clone(),
+            inputs: names("inputs")?,
+            outputs: names("outputs")?,
+        })
     });
     hosts.collect()
 }
@@ -636,6 +643,7 @@ fn add_decorated(file: P<SourceFile>, class: P<SyntaxNode>, facts: &mut AngularF
                     is_open: members.is_open || !is_known || hosts.is_none(),
                     exported,
                     inputs: public(members.inputs),
+                    has_open_outputs: members.has_open_outputs,
                     outputs: members.outputs.into_iter().map(|own| own.0).collect(),
                     required: members.required,
                     is_component,
@@ -732,9 +740,13 @@ fn compiled_host(file: P<SourceFile>, item: P<SyntaxNode>) -> AngularHost {
         let member = members.iter().find(|own| own.name().and_then(name_text) == Some(name));
         member?.type_node()
     };
-    let inputs = find("inputs").map_or_else(Vec::new, compiled_members);
+    let names = |name| {
+        let members = find(name).map_or_else(Vec::new, compiled_members).into_iter();
+        members.map(|own| (own.public, own.member.to_string())).collect()
+    };
     AngularHost {
         class: items(file, find("directive")).pop().unwrap_or(AngularItem::Unknown),
-        inputs: inputs.into_iter().map(|own| (own.public, own.member.to_string())).collect(),
+        inputs: names("inputs"),
+        outputs: names("outputs"),
     }
 }

@@ -15,8 +15,9 @@ use tsrs_core::{CompilerOptions, P};
 use tsrs_ls::LanguageService;
 use tsrs_lsproto::{self as lsproto, DocumentUri};
 use web_mapper::{
-    AngularClass, AngularFacts, AngularGroup, AngularItem, AngularSchemas, AngularSelector, Span,
-    TemplateElement, TemplateNames, angular_facts_of, inline_templates, template_names,
+    AngularClass, AngularFacts, AngularGroup, AngularItem, AngularSchemas, AngularSelector,
+    Options, Span, TemplateElement, TemplateNames, angular_facts_of, inline_templates,
+    template_names,
 };
 
 use crate::Workspace;
@@ -122,14 +123,17 @@ struct Usable {
 struct Members {
     /// The names in templates, and those in the class.
     inputs: Vec<(String, String)>,
+    /// The names in templates, and whether each is that of a host directive.
+    outputs: Vec<(String, bool)>,
     /// Those that elements need, with "component Card".
     required: Vec<(String, String)>,
     /// The names in `exportAs`, and whether each is that of a host directive.
     exported: Vec<(String, bool)>,
     /// Whether there can be other names in `exportAs`.
     has_other_exports: bool,
-    /// Whether there can be others.
+    /// Whether there can be other inputs, and other outputs.
     is_open: bool,
+    has_other_outputs: bool,
 }
 
 /// A class or a group in the facts of a file.
@@ -355,6 +359,8 @@ impl Reader<'_> {
         let of = name(class);
         let mut result = Members {
             inputs: class.inputs.clone(),
+            outputs: class.outputs.iter().map(|name| (name.clone(), false)).collect(),
+            has_other_outputs: class.has_open_outputs,
             required: class.required.iter().map(|name| (name.clone(), of.clone())).collect(),
             exported: class.exported.iter().flatten().map(|name| (name.clone(), false)).collect(),
             has_other_exports: class.exported.is_none(),
@@ -363,6 +369,7 @@ impl Reader<'_> {
         let key = (place.file.addr(), place.at);
         if around.contains(&key) {
             result.is_open = true;
+            result.has_other_outputs = true;
             return result;
         }
         around.push(key);
@@ -370,12 +377,16 @@ impl Reader<'_> {
         for host in hosts {
             let Some(Found::Class(directive)) = self.find(place.file, &host.class, 0) else {
                 result.is_open = true;
+                result.has_other_outputs = true;
                 result.has_other_exports = true;
                 continue;
             };
             let is_around = around.contains(&(directive.file.addr(), directive.at));
             let members = self.members(&directive, around, hosted);
             result.is_open |= members.is_open && !is_around;
+            result.has_other_outputs |= members.has_other_outputs && !is_around;
+            result.outputs.extend(members.outputs.into_iter().filter(|(_, is_host)| *is_host));
+            result.outputs.extend(host.outputs.iter().map(|(public, _)| (public.clone(), true)));
             result.has_other_exports |= members.has_other_exports;
             result.exported.extend(members.exported.into_iter().map(|(name, _)| (name, true)));
             // What the host directives of that one have can be used here in any case. Those inputs have no member.
@@ -418,10 +429,13 @@ impl Reader<'_> {
                     (public, own)
                 }));
                 result.is_open |= inherited.is_open;
+                result.has_other_outputs |= inherited.has_other_outputs;
+                result.outputs.append(&mut inherited.outputs);
                 result.has_other_exports |= inherited.has_other_exports;
             }
             Some(_) => {
                 result.is_open = true;
+                result.has_other_outputs = true;
                 result.has_other_exports = true;
             }
         }
@@ -597,6 +611,20 @@ impl Dom<'_> {
         interface.kind() != SyntaxKind::Identifier || self.has_member(interface.text(), name)
     }
 
+    /// Whether an element, the window or the document has such an event, or did in an older browser.
+    fn has_event(&self, name: &str) -> bool {
+        let maps = [
+            "HTMLElementEventMap",
+            "WindowEventMap",
+            "DocumentEventMap",
+            "HTMLVideoElementEventMap",
+            "SVGSVGElementEventMap",
+        ];
+        name.starts_with("webkit")
+            || name.starts_with("moz")
+            || maps.iter().any(|map| self.has_member(map, name))
+    }
+
     /// Whether there is such an element, with the property if that is not empty.
     fn has(&mut self, tag: &str, property: &str) -> bool {
         let key = (tag.to_string(), property.to_string());
@@ -626,7 +654,7 @@ fn check(
     element: &TemplateElement,
     scope: &Scope,
     dom: &mut Dom,
-    has_one_component: bool,
+    options: Options,
     problems: &mut Vec<(Span, i32, String)>,
 ) {
     let tag = element.tag.text(source);
@@ -640,11 +668,14 @@ fn check(
     let is_match =
         |usable: &&Usable| usable.selectors.iter().any(|own| own.is_match(&element.tokens));
     let classes: Vec<&Usable> = scope.classes.iter().filter(is_match).collect();
-    if classes.is_empty()
-        && !is_angular
-        && !is_allowed
-        && !OLD_ELEMENTS.contains(&tag)
-        && !dom.has(tag, "")
+    // Several can be on it, a component or not.
+    let is_known = if options.has(Options::UNKNOWN_ELEMENTS) {
+        let has_tag = |own: &AngularSelector| own.tokens.iter().any(|token| token == tag);
+        classes.iter().any(|class| class.name.is_some() || class.selectors.iter().any(has_tag))
+    } else {
+        !classes.is_empty()
+    };
+    if !is_known && !is_angular && !is_allowed && !OLD_ELEMENTS.contains(&tag) && !dom.has(tag, "")
     {
         problems.push((element.tag, 8001, format!("'{tag}' is not a known element.")));
     }
@@ -652,7 +683,7 @@ fn check(
         return;
     }
     let components: Vec<_> = classes.iter().filter_map(|class| class.name.as_ref()).collect();
-    if has_one_component && components.len() > 1 && tag != "ng-template" {
+    if options.has(Options::ONE_COMPONENT) && components.len() > 1 && tag != "ng-template" {
         let names: Vec<String> = components.iter().map(|name| format!("'{name}'")).collect();
         let names = names.join(", ");
         let text = format!("Multiple components match node with tagname {tag}: {names}.");
@@ -683,8 +714,29 @@ fn check(
             problems.push((element.tag, 8008, text));
         }
     }
-    // Before Angular 22.4 it does not look at the inputs of templates.
-    if is_allowed || tag == "ng-template" || OLD_ELEMENTS.contains(&tag) {
+    // For Angular, one that can have such an event without a directive says so with a schema.
+    let is_event_known = scope.schemas.is_any
+        || scope.has_other_classes
+        || scope.schemas.is_custom && components.is_empty()
+        || classes.is_empty()
+        || is_angular
+        || !options.has(Options::UNKNOWN_EVENTS);
+    for &span in element.events.iter().filter(|_| !is_event_known) {
+        let name = span.text(source);
+        let is_output = classes.iter().any(|class| {
+            let Members { outputs, has_other_outputs, .. } = &class.members;
+            *has_other_outputs || outputs.iter().any(|(public, _)| public == name)
+        });
+        if !is_output && !dom.has_event(&name.to_ascii_lowercase()) {
+            let text = format!(
+                "Event '{name}' is not emitted by any directive applied to '{tag}' and it isn't a known native DOM event."
+            );
+            problems.push((span, 8030, text));
+        }
+    }
+    let is_template = tag == "ng-template";
+    if is_allowed || is_template && !options.has(Options::TEMPLATES) || OLD_ELEMENTS.contains(&tag)
+    {
         return;
     }
     for &span in &element.bound {
@@ -700,6 +752,15 @@ fn check(
         let is_input = classes.iter().any(|class| {
             class.members.is_open || class.members.inputs.iter().any(|(public, _)| public == name)
         });
+        // A directive for `[name]` can be without such an input, but only here.
+        let attribute = format!("[{name}]");
+        let is_selected = || {
+            let mut selectors = classes.iter().flat_map(|class| &class.selectors);
+            selectors.any(|own| own.tokens.contains(&attribute))
+        };
+        if is_template && is_selected() {
+            continue;
+        }
         if is_input || OLD_PROPERTIES.contains(&name) || !is_angular && dom.has(tag, property) {
             continue;
         }
@@ -768,7 +829,7 @@ impl Workspace {
         let has_dom = dom.has("div", "");
         let mut problems = Vec::new();
         for ((owner, class), names) in owners.into_iter().zip(templates) {
-            let TemplateNames { elements, pipes, has_one_component, .. } = names;
+            let TemplateNames { elements, pipes, options, .. } = names;
             let scope = scopes.entry((owner.file_name().to_string(), class)).or_insert_with_key(
                 |(_, class)| {
                     let mut reader = reader();
@@ -790,7 +851,7 @@ impl Workspace {
             };
             for element in elements.iter().filter(|_| has_dom) {
                 let text = &document.text;
-                check(text, element, scope, &mut dom, has_one_component, &mut problems);
+                check(text, element, scope, &mut dom, options, &mut problems);
             }
             for name in pipes {
                 let text = name.text(&document.text);

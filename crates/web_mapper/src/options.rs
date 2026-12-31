@@ -48,6 +48,13 @@ impl Options {
     /// Two components on one element are a mistake.
     pub const ONE_COMPONENT: Options = Options(1 << 15);
 
+    /// `<ng-template>` only has the inputs of its directives.
+    pub const TEMPLATES: Options = Options(1 << 16);
+    /// A directive on an element that is not known does not make it known.
+    pub const UNKNOWN_ELEMENTS: Options = Options(1 << 17);
+    /// An event that no directive of the element and no element has is a mistake.
+    pub const UNKNOWN_EVENTS: Options = Options(1 << 18);
+
     pub fn has(self, option: Options) -> bool {
         self.0 & option.0 != 0
     }
@@ -64,6 +71,9 @@ impl Options {
             || version.is_none_or(|version| version < (22, 0, 0))
                 && option("fullTemplateTypeCheck") == Some(true);
         let or_strict = |name| option(name).unwrap_or(is_strict);
+        // `strictTemplates` does not turn these on.
+        let is_new = version.is_none_or(|version| version >= (22, 3, 0));
+        let is_on = |name| is_new && option(name) == Some(true);
         let all = [
             (Self::INPUTS, or_strict("strictInputTypes")),
             (Self::NULLS, or_strict("strictNullInputTypes")),
@@ -85,6 +95,9 @@ impl Options {
             ),
             (Self::WHOLE_CHAINS, version.is_none_or(|version| version >= (22, 1, 2))),
             (Self::ONE_COMPONENT, version.is_none_or(|version| version >= (22, 0, 0))),
+            (Self::TEMPLATES, is_on("strictNgTemplateTypes")),
+            (Self::UNKNOWN_ELEMENTS, is_on("strictUnknownElements")),
+            (Self::UNKNOWN_EVENTS, is_on("strictUnclaimedEventNames")),
         ];
         Options(all.iter().filter(|(_, is_on)| *is_on).fold(0, |bits, (option, _)| bits | option.0))
     }

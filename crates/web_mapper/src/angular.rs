@@ -234,8 +234,7 @@ pub struct TemplateNames {
     pub elements: Vec<TemplateElement>,
     /// The names of pipes.
     pub pipes: Vec<Span>,
-    /// Whether Angular reports an element with several components.
-    pub has_one_component: bool,
+    pub options: Options,
     /// The names after `*`, and what selectors see of the template that each makes of its element. Nothing reports them,
     /// so these are all, whatever is checked.
     pub structural: Vec<(Span, Vec<String>)>,
@@ -247,6 +246,8 @@ pub struct TemplateElement {
     pub tokens: Vec<String>,
     /// The names of properties that are bound. Not those that are always right, or only in some versions of Angular.
     pub bound: Vec<Span>,
+    /// The names of events that can only be outputs or a mistake.
+    pub events: Vec<Span>,
     /// The values of `#name="exported"`, and the names in them.
     pub references: Vec<(Span, String)>,
     /// Whether it is in an element with `ngNonBindable`, where nothing is bound.
@@ -263,13 +264,8 @@ pub fn template_names(file: P<SourceFile>, source: &str) -> Vec<TemplateNames> {
         let (own, others) = pipes.iter().partition(|pipe| pipe.end as usize <= end);
         pipes = others;
         let options = Options(file.parse_options().mapper_options);
-        let has_one_component = options.has(Options::ONE_COMPONENT);
-        let mut names = TemplateNames {
-            elements: Vec::new(),
-            pipes: own,
-            has_one_component,
-            structural: Vec::new(),
-        };
+        let mut names =
+            TemplateNames { elements: Vec::new(), pipes: own, options, structural: Vec::new() };
         add_elements(&template.text, &template.nodes, false, &mut names);
         for (value, _) in names.elements.iter_mut().flat_map(|element| &mut element.references) {
             *value = template.to_source(*value);
@@ -322,6 +318,7 @@ fn add_elements(source: &str, nodes: &[Node], is_text: bool, result: &mut Templa
                 let bound = element.attributes.iter().filter(|_| !is_text);
                 // Names are never decoded, so their places are those in the file.
                 let bound = bound.filter_map(|&(name, value)| bound_name(source, name, value));
+                let names = element.attributes.iter().filter(|_| !is_text);
                 let references = element.attributes.iter().filter_map(|&(name, value)| {
                     reference_name(name.text(source))?;
                     let exported = exported_name(source, value)?;
@@ -332,6 +329,7 @@ fn add_elements(source: &str, nodes: &[Node], is_text: bool, result: &mut Templa
                     tag: element.tag,
                     tokens: tokens(source, element, &selected(source, element)),
                     bound: bound.collect(),
+                    events: names.filter_map(|&(name, _)| event_name(source, name)).collect(),
                     references: references.collect(),
                     is_text,
                 });
@@ -374,6 +372,23 @@ fn bound_name(source: &str, attribute: Span, value: Option<Span>) -> Option<Span
         && !["aria-", "data-", "on"].iter().any(|prefix| name.starts_with(prefix))
         && !matches!(name, "class" | "style");
     is_plain.then_some(span)
+}
+
+/// The name in `(name)` and `on-name`. None if Angular takes any such name: `my-event`, `keydown.enter`, `window:load`, and
+/// one without capital letters.
+fn event_name(source: &str, attribute: Span) -> Option<Span> {
+    let text = attribute.text(source);
+    let (before, after) = if text.starts_with('(') && text.ends_with(')') {
+        (1, 1)
+    } else {
+        text.starts_with("on-").then_some((3, 0))?
+    };
+    let span = Span { start: attribute.start + before, end: attribute.end - after };
+    let name = span.text(source);
+    let is_candidate = name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '$' | '_'))
+        && name.contains(|c: char| c.is_ascii_uppercase());
+    is_candidate.then_some(span)
 }
 
 /// The templates in a file that is one or a module.
