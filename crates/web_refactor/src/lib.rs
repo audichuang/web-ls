@@ -369,6 +369,19 @@ pub(crate) fn after_modifiers(node: P<Node>, file: P<SourceFile>) -> u32 {
     }
 }
 
+/// The range between the braces of a node. None while one is missing.
+pub(crate) fn inside_braces(node: P<Node>, file: P<SourceFile>) -> Option<(u32, u32)> {
+    let (start, end) = (start_of(node, file), end_of(node));
+    let is_complete = file.text()[start as usize..end as usize].strip_prefix('{')?.ends_with('}');
+    // It could be the brace of the last child.
+    let mut is_inner = false;
+    node.for_each_child(&mut |child| {
+        is_inner |= end_of(child) >= end;
+        is_inner
+    });
+    (is_complete && !is_inner).then_some((start + 1, end - 1))
+}
+
 /// The file's indentation step: that of its first indented line, or two spaces.
 pub(crate) fn indentation_unit(text: &str) -> &str {
     for line in text.lines() {
