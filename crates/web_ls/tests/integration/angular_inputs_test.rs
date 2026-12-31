@@ -136,3 +136,30 @@ export class Mark { @Input() appMark = 1 }
     let template = "<app-kid [num]=\"text\" [size]=\"text\" /><p [appMark]=\"text\"></p>";
     assert_eq!(with(kid, template), ["2345 text", "2345 text", "2345 text"]);
 }
+
+#[test]
+fn an_input_of_several_directives() {
+    let kid = "import { Directive, Input } from '@angular/core'
+@Directive({ selector: '[one]' })
+export class One { @Input() off = true; @Input() size: string | number = 1; @Input() own = 1; @Input() any: any }
+@Directive({ selector: '[two]' })
+export class Two {
+  @Input() get off(): boolean { return true }
+  set off(value: boolean | string) {}
+  @Input() size: string | boolean = ''; @Input() own = ''; @Input() any = 1
+}
+";
+    for (template, expected) in [
+        ("<p one two [off]=\"flag\" [size]=\"text\" [any]=\"flag\"></p>", vec![]),
+        // Angular checks each of them.
+        (
+            "<p one two off [size]=\"one\"></p><p one two [size]=\"flag\"></p>",
+            vec!["1360 off", "2345 one", "2345 flag"],
+        ),
+        ("<p two off></p>", vec![]),
+        // No value would do, so one of them may not be in scope.
+        ("<p one two [own]=\"one\"></p><p one two [own]=\"flag\"></p>", vec!["2345 flag"]),
+    ] {
+        assert_eq!(with(kid, template), expected, "{template}");
+    }
+}

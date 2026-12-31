@@ -23,8 +23,8 @@ use crate::{Options, Output};
 /// and the checker would build that union again after every edit. `T` is one of the global interfaces, or `any` for an
 /// unknown selector. `C` and `D` are the classes whose selectors match an element, of those that `__VLS_Found` gets the
 /// interfaces of, known or not: the component that its name leads to, and the others. `H` is what the element has, see
-/// `angular_selector`. Which directives are in scope is not known. So the type of a component's input decides, then that
-/// of any of the directives, and an event of the DOM that is also the output of a directive can be either. `E` are classes,
+/// `angular_selector`. Which directives are in scope is not known. So the type of a component's input decides, then
+/// those of the directives, each of which a value has to fit (`__VLS_Every`), unless no value would, and an event of the DOM that is also the output of a directive can be either. `E` are classes,
 /// too, those for a structural directive: the variables have types if all of them say which, and one that narrows is enough.
 /// `__VLS_Held` is what has the input `K` as a member, if a value is assigned to that and it has the same name.
 /// `__VLS_Of` has the member that a class, or the nearest of those it extends, has for the public name `K`. A class is
@@ -57,7 +57,8 @@ type __VLS_Found<N extends string, H> = __VLS_Match<__VLS_Each<__VLS_On<N>>, H>;
 type __VLS_InputOf<E, K extends string> = E extends { type: any } ? __VLS_Taken<E, __VLS_Instance<E>, __VLS_Known<E, __VLS_Of<E, \"inputs\", K>>, __VLS_InstanceOf<E>> : never;
 type __VLS_Known<E, M> = E extends { computed: any } ? E extends { made: any } ? M : Exclude<M, __VLS_Computed<E>> : M;
 type __VLS_Computed<E, S = never> = E extends { inputs: infer M; name: infer Q } ? (E extends { computed: infer U } ? U : never) | Exclude<__VLS_Computed<__VLS_Parent<E, S | Q>, S | Q>, M[keyof M]> : never;
-type __VLS_Input<C, D, K extends string> = __VLS_Or<__VLS_InputOf<C, K>, __VLS_Or<__VLS_InputOf<D, K>, any>>;
+type __VLS_Input<C, D, K extends string> = __VLS_Or<__VLS_InputOf<C, K>, __VLS_Every<__VLS_Or<__VLS_InputOf<D, K>, any>, D, K>>;
+type __VLS_Every<V, D, K extends string> = __VLS_Any<V> extends true ? any : (D extends unknown ? [__VLS_InputOf<D, K>] extends [never] ? never : (value: __VLS_InputOf<D, K>) => void : never) extends (value: infer W) => void ? __VLS_Or<W, V> : V;
 type __VLS_TwoWay<C, D, K extends string> = __VLS_Input<C, D, K> | import(\"@angular/core\").Signal<__VLS_Input<C, D, K>>;
 type __VLS_Emitted<V> = __VLS_Any<V> extends true ? any : V extends { emit(value?: infer E): void } ? [E] extends [undefined] ? V extends import(\"@angular/core\").EventEmitter<infer F> ? F : E : E : V extends { subscribe(next: (value: infer E) => void): any } ? E : any;
 type __VLS_Given<E, I, M> = M extends __VLS_Unclear<E> ? never : M extends keyof I ? __VLS_Emitted<I[M]> : any;
