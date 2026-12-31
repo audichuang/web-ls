@@ -38,7 +38,7 @@ pub const HELPERS: &str = "\
 declare global { interface __VLS_Angular {} }
 declare function __VLS_make<E>(): __VLS_One<E extends { make: infer F } ? F : never>;
 type __VLS_One<F> = [F] extends [never] ? (inputs: any) => any : (F extends unknown ? (f: F) => void : never) extends (f: infer G) => void ? [F] extends [G] ? F : (inputs: any) => any : never;
-declare function __VLS_unset<E>(): E extends { make: any } ? { [P in __VLS_Names<E>]: any } : {};
+declare function __VLS_unset<E>(): __VLS_Or<E extends { make: any } ? { [P in __VLS_Names<E>]: any } : never, {}>;
 type __VLS_Typed<E, I> = __VLS_Any<I> extends true ? E : E extends { make: any } ? E & { made: I } : E;
 type __VLS_Instance<E> = E extends { made: infer I } ? I : __VLS_InstanceOf<E>;
 type __VLS_Lookup<K extends string> = __VLS_Angular extends { [P in K]: infer V } ? V : any;
@@ -81,6 +81,8 @@ declare const __VLS_shown: boolean;
 
 /// Those that the file with the classes needs, too: `make` of a generic class takes `__VLS_Inputs`, what the inputs that
 /// its entry `E` knows have in its instance `I`. One that is only `listed` tells type parameters, but takes anything.
+/// So do an input that is not known and an attribute that is no input: the checker writes the message of a problem in the
+/// call after every edit, though it is not shown, and infers again.
 pub const CLASS_HELPERS: &str = "\
 type __VLS_Any<T> = 0 extends 1 & T ? true : false;
 type __VLS_InstanceOf<E> = __VLS_Any<E> extends true ? any : E extends { type: abstract new (...args: any) => infer I } ? I : any;
@@ -96,7 +98,7 @@ type __VLS_Taken<E, I, M, A> = M extends string ? E extends { accepted: { [P in 
 type __VLS_Kept<A, V> = __VLS_Any<A> extends true ? V : [A] extends [import(\"@angular/core\").InputSignalWithTransform<any, any>] ? __VLS_Accepted<V> : V;
 type __VLS_Names<E, S = never> = E extends { inputs: infer M; name: infer Q } ? keyof M | __VLS_Names<__VLS_Parent<E, S | Q>, S | Q> : never;
 type __VLS_Told<E, I, M, A> = E extends { listed: infer L } ? M extends L & keyof I & keyof A ? __VLS_Kept<A[M], I[M]> : __VLS_Taken<E, I, M, A> : __VLS_Taken<E, I, M, A>;
-type __VLS_Inputs<E, I> = { [P in __VLS_Names<E> & string]: __VLS_Told<E, I, __VLS_Of<E, \"inputs\", P>, __VLS_InstanceOf<E>> };
+type __VLS_Inputs<E, I> = { [P in __VLS_Names<E> & string]: [__VLS_Told<E, any, __VLS_Of<E, \"inputs\", P>, any>] extends [never] ? any : __VLS_Told<E, I, __VLS_Of<E, \"inputs\", P>, __VLS_InstanceOf<E>> } & { [name: string]: any };
 ";
 
 /// The type a template has for a selector. A name that is not declared would be slower: the checker compares it to every

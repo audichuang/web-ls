@@ -41,6 +41,12 @@ implementation does not do either.
   name. With all of these listed in `__VLS_Angular`, too, every edit took longer, whatever the template: 1.8 ms in
   ng-matero, 5 ms in openMF web-app. Instead, the file of a class that extends one of another file declares that name
   again, empty, so that it always exists.
+- No problems in the calls that infer the type parameters of Angular classes, though they are never shown. The checker
+  still writes the message, with the whole types in it, and infers again: 29M to 31M instructions after each edit. In 337
+  of the 990 templates of openMF web-app a correct call had one, because of an attribute that is no input
+  (`mat-table`), an input that a subclass has under another name, or a class without type parameters on the same element.
+  The parameter takes all of these now. An edit of such a template takes 15% to 23% fewer instructions, but the mean of
+  40 templates of that project only 5% (108M to 102M), and no time difference could be told from the noise.
 
 Checking the inputs and outputs of packages, before and after: the median of an edit in ms, in three alternating rounds
 on a shared Linux server, for up to 40 templates of each project, and the memory after them.
@@ -84,3 +90,11 @@ The same for selectors of more than one part and inherited inputs and outputs, i
   `$attrs` and the like are no longer completed from a part of the name.
 - Looking at the next base class of an Angular class only if the first has no such input, in the types: no faster. Nor
   is an interface of its own for the list of classes.
+- No call that infers type parameters for `<ng-container>` and `<ng-template>`: only a tenth of the calls.
+- The rest of the time of an Angular template has no single cause. Of the types, the lookup of names takes the most, a
+  fifth of the checks of a large template. The helper types are in the file of each template. Sharing them would save
+  about 5M instructions of an edit.
+- `any` for unknown inputs as an argument of the recursive helper types (`__VLS_Taken`): the checker does not come to an
+  end when it computes the variances of their aliases, and the server overflows its stack. As the default of a condition
+  on the type of the input, it delays the inference and gives false problems. So `__VLS_Inputs` asks first, without the
+  type parameters.

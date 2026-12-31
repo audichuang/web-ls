@@ -1763,6 +1763,8 @@ export class Keys<T extends {{ id: number }}, K = string> {{
 }}
 @Component({{ selector: 'app-more', template: '' }})
 export class More<U> extends Rows<U> {{ @Input() other?: U; @Output() others = new EventEmitter<U>() }}
+@Component({{ selector: 'app-meters', template: '' }})
+export class Meters<T> {{ items = input<{{ value: T }}[]>(undefined!); value = input<T>(undefined!) }}
 @Component({{ selector: 'app-tabs', template: '' }})
 export class Tabs<T extends string> {{ @Input() tab!: T; @Input() tabs: T[] = []; @Output() chosen = new EventEmitter<T>() }}
 @Component({{ selector: 'app-field', template: '' }})
@@ -1851,7 +1853,8 @@ export class OnlyPipe<T> {{ transform(items: T[], by: (item: T) => boolean): T[]
         ("<app-rows [by]=\"isUser\" (chosen)=\"text($event)\" />", vec!["2345 $event"]),
         // Two inputs, of the class and of one that it extends, and what comes out of that.
         ("<app-more [items]=\"[{ id: 1 }]\" [other]=\"users[0]\" (chosen)=\"text($event)\" />", vec!["2345 $event", "2741 { id: 1 }"]),
-        ("<app-more [items]=\"users\" (chosen)=\"select($event)\" />", vec![]),
+        ("<app-more [items]=\"users\" (chosen)=\"select($event)\" /><app-more [items]=\"users\" [other]=\"user\" />", vec![]),
+        ("<app-meters [items]=\"[{ value: count }]\" [value]=\"loose ? count : undefined\" />", vec![]),
         // Strings stay what they are if the parameter is for strings. Without brackets they tell it, too.
         ("<app-tabs tab=\"a\" (chosen)=\"count = $event\" />", vec!["2322 count"]),
         ("<app-tabs [tab]=\"'a'\" [tabs]=\"['a', 'b']\" (chosen)=\"text($event)\" />", vec![]),
@@ -2428,4 +2431,42 @@ fn outline_of_control_flow() {
         names,
         ["@for (user of users)", "let user", "p", "#field", "@empty", "i", "@let total"]
     );
+}
+
+/// Problems in the calls that infer type parameters are not shown, but the checker still writes their messages, after each
+/// edit. So correct templates should have none.
+#[test]
+fn inference_has_no_problems() {
+    let card = format!(
+        "{CARD}
+@Directive({{ selector: '[appTable]' }})
+export class Table<T> {{ @Input() source: T[] = []; @Input() by?: (item: T) => unknown }}
+@Directive({{ selector: '[appSort]' }})
+export class Sort {{ @Input() start?: string }}
+@Directive({{ selector: '[baseRow]' }})
+export class BaseRow<T> {{ @Input('baseRowColumns') columns: string[] = []; @Input('baseRowWhen') when?: (item: T) => boolean }}
+@Directive({{ selector: '[row]' }})
+export class Row<T> extends BaseRow<T> {{ @Input('rowColumns') columns: string[] = []; @Input('rowWhen') when?: (item: T) => boolean }}
+"
+    );
+    // A selector that is no input, a class without parameters on the same element, and inputs that got other names.
+    let template = "<p appTable [source]=\"users\"></p><p appTable appSort [source]=\"users\"></p>
+        <p *row=\"let u; columns: ['a']\"></p>";
+    let path = format!("/p/{TEMPLATE}");
+    let options = web_mapper::Options(u32::MAX);
+    let code = web_mapper::generate(&path, template, options).expect("a template has code").code;
+    let source = format!("/*|*/{}\nexport {{}};\n", code.text);
+    assert_eq!(source.matches("= __VLS_make<").count(), 3);
+    let config =
+        CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
+    let found = errors(Project::new(&[
+        ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
+        ("node_modules/@angular/common/index.d.ts", COMMON),
+        ("tsconfig.json", &config),
+        ("card.component.ts", &card),
+        (TEMPLATE, template),
+        COMPONENT,
+        ("generated.ts", &source),
+    ]));
+    assert!(found.is_empty(), "{found:?}");
 }
