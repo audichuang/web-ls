@@ -38,12 +38,13 @@ pub use angular::{
 };
 pub use angular_facts::{
     AngularClass, AngularFacts, AngularGroup, AngularHost, AngularItem, AngularSchemas,
-    facts as angular_facts_of,
+    facts as angular_facts_of, imports_of as angular_imports_of,
 };
 pub use angular_selector::Selector as AngularSelector;
 use code::Piece;
 pub use code::{Code, Span};
 pub use options::Options;
+pub use scope::declared_names;
 
 /// A translated component.
 pub struct Output {

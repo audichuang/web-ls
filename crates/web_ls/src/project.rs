@@ -98,7 +98,7 @@ impl Libraries {
 }
 
 /// `@scope/name/part` is of `@scope/name`; a relative path is all there is.
-fn package_of(specifier: &str) -> &str {
+pub fn package_of(specifier: &str) -> &str {
     let slashes = match specifier.chars().next() {
         Some('.') => return specifier,
         Some('@') => 1,
@@ -116,12 +116,6 @@ fn is_component_name(name: &str) -> bool {
 impl Project<'_> {
     pub fn interface(&self, position: lsproto::Position) -> Option<Interface> {
         component::interface(self.ctx, self.ls, self.uri, position)
-    }
-
-    /// The text of a file of the program, with the edits that are not saved.
-    pub fn text(&self, path: &str) -> Option<&'static str> {
-        let (program, _) = self.ls.get_program_and_file(self.uri);
-        Some(program.get_source_file(path)?.text())
     }
 
     /// The components of packages that a tag can use, and whether there are more.

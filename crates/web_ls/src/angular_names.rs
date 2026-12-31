@@ -148,7 +148,7 @@ enum Found {
     Other,
 }
 
-struct Reader<'a> {
+pub struct Reader<'a> {
     program: &'static Program,
     cache: &'a Cache,
     /// The files that `export * from` leads to, by the address of the file with these.
@@ -190,7 +190,7 @@ impl Reader<'_> {
     }
 
     /// The file that a module name in a file leads to. None if that depends on the import.
-    fn module(&self, file: P<SourceFile>, name: &str) -> Option<P<SourceFile>> {
+    pub fn module(&self, file: P<SourceFile>, name: &str) -> Option<P<SourceFile>> {
         let mut modules =
             file.imports().iter().filter(|import| import.text() == name).map(|&import| {
                 let module =
@@ -201,6 +201,27 @@ impl Reader<'_> {
         modules
             .all(|other| other.is_some_and(|other| other.addr() == module.addr()))
             .then_some(module)
+    }
+
+    /// Whether a list of a module leads to a class. Both are the name of the file and that of the class. None if the program
+    /// does not have the module.
+    pub fn lists(
+        &mut self,
+        module: (&str, &str),
+        list: fn(&AngularGroup) -> &[AngularItem],
+        class: (&str, &str),
+    ) -> Option<bool> {
+        let file = self.program.get_source_file(module.0)?;
+        let facts = self.facts(file);
+        let mut modules = facts.groups.iter().filter(|own| own.is_module && own.name == module.1);
+        Some(modules.any(|own| {
+            let mut found = Vec::new();
+            self.add_declared(file, list(own), &mut found, &mut FxHashSet::default());
+            found.iter().any(|(name, at)| {
+                let file = self.program.get_source_file(name).filter(|_| name == class.0);
+                file.is_some_and(|file| self.facts(file).classes[*at].name == class.1)
+            })
+        }))
     }
 
     /// None if the item cannot be followed.
@@ -494,7 +515,7 @@ impl Reader<'_> {
 
     /// The component that names a template file. Of several it is the one with the name of the template, or else the
     /// first, as in the generated code (`web_mapper::angular_types`).
-    fn owner(
+    pub fn owner(
         &self,
         template: &str,
         owners: &mut Option<FxHashMap<String, (String, String)>>,
@@ -689,6 +710,15 @@ fn check(
 }
 
 impl Workspace {
+    pub(crate) fn angular_reader(&self, program: &'static Program) -> Reader<'_> {
+        Reader {
+            program,
+            cache: &self.libraries.angular.names,
+            reexported: FxHashMap::default(),
+            seen: FxHashSet::default(),
+        }
+    }
+
     /// The names in the templates of a file, which is one or a module, that are not in the scope of their components.
     pub(crate) fn unknown_names(
         &self,
@@ -708,12 +738,7 @@ impl Workspace {
         let mut known = cache.known.lock().unwrap();
         let options = program.options();
         let known = known.entry(options.config_file_path.clone()).or_default();
-        let reader = || Reader {
-            program,
-            cache,
-            reexported: FxHashMap::default(),
-            seen: FxHashSet::default(),
-        };
+        let reader = || self.angular_reader(program);
         let is_same = known.modules == modules && known.options == *options;
         // Most edits of a script change nothing that it declares for Angular.
         let is_known =
@@ -743,7 +768,7 @@ impl Workspace {
         let has_dom = dom.has("div", "");
         let mut problems = Vec::new();
         for ((owner, class), names) in owners.into_iter().zip(templates) {
-            let TemplateNames { elements, pipes, has_one_component } = names;
+            let TemplateNames { elements, pipes, has_one_component, .. } = names;
             let scope = scopes.entry((owner.file_name().to_string(), class)).or_insert_with_key(
                 |(_, class)| {
                     let mut reader = reader();

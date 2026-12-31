@@ -8,7 +8,8 @@ use web_syntax::markup::{self, Language, Place, Tree};
 use web_syntax::{NameKind, html};
 
 use crate::Workspace;
-use crate::angular::Declaration;
+use crate::angular::{Declaration, Scope};
+use crate::angular_imports::AngularImport;
 use crate::component::{self, Import, Interface};
 use crate::data;
 use crate::document::{Document, Style};
@@ -85,13 +86,19 @@ type Offers<'a> = Vec<(&'a str, &'a Declaration)>;
 fn closest<'a>(mut offers: Offers<'a>, typed: &str) -> (Offers<'a>, bool) {
     offers
         .sort_by_key(|(name, declaration)| (!name.starts_with(typed), *name, declaration.class()));
-    offers.dedup_by_key(|(name, declaration)| (*name, declaration.class()));
+    // The same directive can have the name twice.
+    offers.dedup_by(|a, b| a.0 == b.0 && std::ptr::eq(a.1, b.1));
     let is_cut = offers.len() > MAX_IMPORTABLE;
     offers.truncate(MAX_IMPORTABLE);
     (offers, is_cut)
 }
 
 impl Request<'_> {
+    fn angular_scope(&self) -> Scope {
+        let program = self.project.map(|own| own.ls.get_program_and_file(own.uri).0);
+        self.workspace.angular_scope(self.document, self.offset, program)
+    }
+
     fn items(&self, start: u32) -> Items {
         self.workspace.items(self.document, start, self.offset)
     }
@@ -175,7 +182,7 @@ impl Request<'_> {
     }
 
     fn angular_tags(&self, items: &mut Items, typed: &str) -> Result<(), lsproto::Error> {
-        let scope = self.workspace.angular_scope(self.document, self.offset);
+        let scope = self.angular_scope();
         let named = |list: &'_ [std::sync::Arc<Declaration>]| -> Vec<(String, usize)> {
             let tags = list.iter().enumerate().flat_map(|(i, declaration)| {
                 let own = declaration.selectors.iter().filter(|own| own.attributes.is_empty());
@@ -202,14 +209,15 @@ impl Request<'_> {
         let (offers, is_cut) = closest(offers, typed);
         items.is_incomplete |= is_cut;
         let wanted: Vec<&Declaration> = offers.iter().map(|offer| offer.1).collect();
-        let commands = self.workspace.angular_imports(project, &scope, &wanted)?;
-        for (tag, declaration) in offers {
-            if let Some(command) = commands.get(declaration.class()) {
-                items
-                    .add(tag, CompletionItemKind::CLASS)
-                    .rank(2)
-                    .detail(format!("{} ({})", declaration.class(), declaration.origin()))
-                    .command(Some(command.clone()));
+        let imports = self.workspace.angular_imports(project, &scope, &wanted)?;
+        for ((tag, declaration), imports) in offers.into_iter().zip(imports) {
+            if let Some(import) = imports.first() {
+                let item = items.add(tag, CompletionItemKind::CLASS).rank(2).detail(format!(
+                    "{} ({})",
+                    declaration.class(),
+                    declaration.origin()
+                ));
+                import.add_to(item, self.document);
             }
         }
         Ok(())
@@ -323,10 +331,9 @@ impl Request<'_> {
             {
                 continue;
             }
-            let command = imports.get(bare(word.name)).cloned();
             let mut added = Self::add_word(&mut items, word, CompletionItemKind::KEYWORD).rank(6);
-            if let Some(command) = command {
-                added = added.detail(command.title.clone()).command(Some(command));
+            if let Some(import) = imports.get(bare(word.name)) {
+                added = import.add_to(added.detail(import.title.clone()), self.document);
             }
             if has_value {
                 added.snippet(word.name.trim_end_matches(':'));
@@ -515,7 +522,7 @@ impl Request<'_> {
         }
     }
 
-    /// The inputs, outputs and directives of an element. Returns the commands that import the directives which
+    /// The inputs, outputs and directives of an element. Returns the imports of the directives which
     /// `vocabulary` has, by name.
     fn angular_bindings(
         &self,
@@ -524,10 +531,10 @@ impl Request<'_> {
         name: Span,
         has_value: bool,
         taken: &mut FxHashSet<String>,
-    ) -> Result<FxHashMap<String, lsproto::Command>, lsproto::Error> {
+    ) -> Result<FxHashMap<String, AngularImport>, lsproto::Error> {
         let tag = element.tag.text(self.text);
         let typed = &self.text[name.start as usize..self.offset as usize];
-        let scope = self.workspace.angular_scope(self.document, self.offset);
+        let scope = self.angular_scope();
         let attributes = element.attributes.iter().filter(|attribute| attribute.name != name);
         let written: FxHashSet<&str> =
             attributes.map(|attribute| bare(attribute.name.text(self.text))).collect();
@@ -538,7 +545,7 @@ impl Request<'_> {
             let own = declaration.selectors.iter().filter(|own| own.can_be_on(tag));
             own.filter_map(|own| own.missing_attribute(&written)).map(str::to_string).collect()
         };
-        let mut add = |name: &str, declaration: &Declaration, command: Option<lsproto::Command>| {
+        let mut add = |name: &str, declaration: &Declaration, import: Option<&AngularImport>| {
             let is_input = declaration.inputs.iter().any(|input| input == name);
             let is_structural = declaration.is_structural && tag != "ng-template";
             let label = if is_structural {
@@ -550,12 +557,14 @@ impl Request<'_> {
             };
             let is_flag = !is_structural && !is_input;
             let text = Self::attribute_snippet(&label, is_flag, has_value);
-            items
+            let item = items
                 .push(label, text.clone(), CompletionItemKind::CLASS)
                 .snippet(&text)
-                .rank(if command.is_some() { 6 } else { 3 })
-                .detail(format!("{} ({})", declaration.class(), declaration.origin()))
-                .command(command);
+                .rank(if import.is_some() { 6 } else { 3 })
+                .detail(format!("{} ({})", declaration.class(), declaration.origin()));
+            if let Some(import) = import {
+                import.add_to(item, self.document);
+            }
         };
         for declaration in &scope.available {
             for name in attributes(declaration) {
@@ -585,15 +594,15 @@ impl Request<'_> {
             is_cut = is_more || letters.is_empty();
             let wanted: Vec<&Declaration> =
                 own.iter().chain(&others).map(|(_, declaration)| *declaration).collect();
-            let imports = self.workspace.angular_imports(project, &scope, &wanted)?;
-            for (name, declaration) in others {
-                if let Some(command) = imports.get(declaration.class()) {
-                    add(name, declaration, Some(command.clone()));
+            let mut imports = self.workspace.angular_imports(project, &scope, &wanted)?.into_iter();
+            for ((name, _), imports) in own.iter().zip(imports.by_ref()) {
+                if let Some(import) = imports.into_iter().next() {
+                    commands.entry(name.to_string()).or_insert(import);
                 }
             }
-            for (name, declaration) in own {
-                if let Some(command) = imports.get(declaration.class()) {
-                    commands.entry(name.to_string()).or_insert_with(|| command.clone());
+            for ((name, declaration), imports) in others.into_iter().zip(imports) {
+                if let Some(import) = imports.first() {
+                    add(name, declaration, Some(import));
                 }
             }
         }
@@ -698,7 +707,7 @@ impl Request<'_> {
             return Ok(None);
         }
         let mut items = self.items(start as u32);
-        let scope = self.workspace.angular_scope(self.document, self.offset);
+        let scope = self.angular_scope();
         for own in &scope.available {
             if let Some(name) = &own.pipe {
                 items
@@ -714,14 +723,14 @@ impl Request<'_> {
                 .map(|own| &**own)
                 .filter(|own| own.pipe.is_some())
                 .collect();
-            let commands = self.workspace.angular_imports(project, &scope, &wanted)?;
-            for own in wanted {
-                if let (Some(name), Some(command)) = (&own.pipe, commands.get(own.class())) {
-                    items
+            let imports = self.workspace.angular_imports(project, &scope, &wanted)?;
+            for (own, imports) in wanted.into_iter().zip(imports) {
+                if let (Some(name), Some(import)) = (&own.pipe, imports.first()) {
+                    let item = items
                         .add(name, CompletionItemKind::FUNCTION)
                         .rank(1)
-                        .detail(format!("{} ({})", own.class(), own.origin()))
-                        .command(Some(command.clone()));
+                        .detail(format!("{} ({})", own.class(), own.origin()));
+                    import.add_to(item, self.document);
                 }
             }
         }

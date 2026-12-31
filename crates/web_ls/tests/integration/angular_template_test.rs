@@ -185,8 +185,13 @@ export class Past {}
     let edited = project.execute(item.command.as_ref().expect("no command"));
     let expected = script.replacen("{ templateUrl", "{ imports: [Part], templateUrl", 1);
     assert_eq!(edited[0].1, expected);
-    // A decorator cannot use a class that comes after it.
-    assert!(!items.iter().any(|item| item.label == "app-past"));
+    // A decorator cannot use a class that comes after it directly.
+    let item = items.iter().find(|item| item.label == "app-past").expect("no such item");
+    let edited = project.execute(item.command.as_ref().expect("no command"));
+    let expected = script
+        .replacen("{ templateUrl", "{ imports: [forwardRef(() => Past)], templateUrl", 1)
+        .replacen("{ Component }", "{ Component, forwardRef }", 1);
+    assert_eq!(edited[0].1, expected);
     project.close();
 }
 

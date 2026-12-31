@@ -235,6 +235,9 @@ pub struct TemplateNames {
     pub pipes: Vec<Span>,
     /// Whether Angular reports an element with several components.
     pub has_one_component: bool,
+    /// The names after `*`, and what selectors see of the template that each makes of its element. Nothing reports them,
+    /// so these are all, whatever is checked.
+    pub structural: Vec<(Span, Vec<String>)>,
 }
 
 pub struct TemplateElement {
@@ -260,8 +263,13 @@ pub fn template_names(file: P<SourceFile>, source: &str) -> Vec<TemplateNames> {
         pipes = others;
         let options = Options(file.parse_options().mapper_options);
         let has_one_component = options.has(Options::ONE_COMPONENT);
-        let mut names = TemplateNames { elements: Vec::new(), pipes: own, has_one_component };
-        add_elements(&template.text, &template.nodes, false, &mut names.elements);
+        let mut names = TemplateNames {
+            elements: Vec::new(),
+            pipes: own,
+            has_one_component,
+            structural: Vec::new(),
+        };
+        add_elements(&template.text, &template.nodes, false, &mut names);
         for (value, _) in names.elements.iter_mut().flat_map(|element| &mut element.references) {
             *value = template.to_source(*value);
         }
@@ -305,7 +313,7 @@ fn used_pipes(file: P<SourceFile>, source: &str) -> Vec<Span> {
 }
 
 /// Adds the elements, also those in what is only text.
-fn add_elements(source: &str, nodes: &[Node], is_text: bool, result: &mut Vec<TemplateElement>) {
+fn add_elements(source: &str, nodes: &[Node], is_text: bool, result: &mut TemplateNames) {
     for node in nodes {
         match node {
             Node::Interpolation(_) | Node::Text(_) => {}
@@ -318,7 +326,8 @@ fn add_elements(source: &str, nodes: &[Node], is_text: bool, result: &mut Vec<Te
                     let exported = exported_name(source, value)?;
                     Some((value?, exported.into_owned()))
                 });
-                result.push(TemplateElement {
+                result.structural.extend(structural(source, element).filter(|_| !is_text));
+                result.elements.push(TemplateElement {
                     tag: element.tag,
                     tokens: tokens(source, element, &selected(source, element)),
                     bound: bound.collect(),
@@ -330,6 +339,17 @@ fn add_elements(source: &str, nodes: &[Node], is_text: bool, result: &mut Vec<Te
             Node::Block { children, .. } => add_elements(source, children, is_text, result),
         }
     }
+}
+
+/// The directive that is written with `*`, and the tokens of its template.
+fn structural(source: &str, element: &Element) -> Option<(Span, Vec<String>)> {
+    let is_star = |own: &&(Span, Option<Span>)| own.0.text(source).starts_with('*');
+    let &(name, value) = element.attributes.iter().find(is_star)?;
+    let name = Span { start: name.start + 1, end: name.end };
+    let inputs = microsyntax(source, name.text(source), value).inputs;
+    let names = std::iter::once(name.text(source)).chain(inputs.iter().map(|(input, _)| &**input));
+    let attributes = names.map(|name| angular_selector::attribute(name, ""));
+    Some((name, std::iter::once("ng-template".to_string()).chain(attributes).collect()))
 }
 
 /// The name of the property that an attribute is bound to. None if any name is right, or if it depends on the version
