@@ -7,6 +7,7 @@ mod conversions;
 mod extract_function;
 mod extract_variable;
 mod inline_variable;
+mod members;
 mod modules;
 mod move_to_file;
 mod narrowing;
@@ -45,6 +46,8 @@ pub(crate) struct Refactoring {
     pub other_files: Vec<(P<SourceFile>, Vec<Edit>)>,
     /// The name and text of a new file.
     pub created: Option<(String, String)>,
+    /// Edits of the file that the language service made.
+    pub declarations: Vec<lsproto::TextEdit>,
     /// The problem a quick fix solves.
     pub diagnostic: Option<lsproto::Diagnostic>,
 }
@@ -57,6 +60,7 @@ impl Refactoring {
             edits,
             other_files: Vec::new(),
             created: None,
+            declarations: Vec::new(),
             diagnostic: None,
         }
     }
@@ -143,7 +147,7 @@ pub fn code_actions(
         found.extend(move_to_file::move_to_file(&selection));
     }
     if wants_fixes {
-        found.extend(quick_fixes::quick_fixes(&selection, &params.context.diagnostics));
+        found.extend(quick_fixes::quick_fixes(&selection, &params.context.diagnostics)?);
     }
     if let Some(err) = ctx.err() {
         return Err(err.into());
@@ -171,6 +175,9 @@ fn to_action(
     let mut changes = OrderedMap::default();
     if !refactoring.edits.is_empty() {
         changes.insert(uri.clone(), convert(selection.file, refactoring.edits)?);
+    }
+    if !refactoring.declarations.is_empty() {
+        changes.insert(uri.clone(), refactoring.declarations);
     }
     for (file, edits) in refactoring.other_files {
         let uri = file_name_to_document_uri(file.original_file_name());
