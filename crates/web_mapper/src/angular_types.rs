@@ -1363,11 +1363,20 @@ pub fn property(options: P<SyntaxNode>, name: &str) -> Option<P<SyntaxNode>> {
     properties.find(|property| property.name().and_then(name_text) == Some(name))
 }
 
+/// The text of an option, which can be a constant of the file.
 pub fn string_option(options: P<SyntaxNode>, name: &str) -> Option<&'static str> {
-    option(options, name)
-        .map(bare)
-        .filter(|&value| ast::is_string_literal_like(value))
-        .map(|v| v.text())
+    let own = property(options, name)?;
+    let mut value = match own.kind() {
+        SyntaxKind::ShorthandPropertyAssignment => own.name()?,
+        _ => bare(own.initializer()?),
+    };
+    if value.kind() == SyntaxKind::Identifier {
+        let file = ast::get_source_file_of_node(value)?;
+        let mut own = variables(file)
+            .filter(|own| own.name().is_some_and(|name| name.text() == value.text()));
+        value = bare(own.next()?.initializer()?);
+    }
+    ast::is_string_literal_like(value).then(|| value.text())
 }
 
 /// Without parentheses and `as const`.

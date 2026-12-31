@@ -7,7 +7,8 @@ use tsrs_core::P;
 use crate::angular_selector::{Selector, parse};
 use crate::angular_types::{
     bare, classes, compiled_arguments, compiled_exports, compiled_members, decorator, export_names,
-    list_members, members, name_text, option, property, string_type, templates_of, text_of,
+    list_members, members, name_text, option, property, string_option, string_type, templates_of,
+    text_of,
 };
 
 /// Lists of lists beyond this are not read: one can have itself.
@@ -598,9 +599,10 @@ fn add_decorated(file: P<SourceFile>, class: P<SyntaxNode>, facts: &mut AngularF
             let Some(own) = options.and_then(|options| property(options, name)) else {
                 return (None, (!is_known).then_some(AngularItem::Unknown));
             };
-            let value = option(options.unwrap_or(own), name).map(bare);
-            match value.filter(|&value| ast::is_string_literal_like(value)) {
-                Some(value) => (Some(value.text()), None),
+            let options = options.unwrap_or(own);
+            let value = option(options, name).map(bare);
+            match string_option(options, name) {
+                Some(text) => (Some(text), None),
                 None => (None, Some(value.map_or(AngularItem::Unknown, |v| entity(file, v)))),
             }
         };

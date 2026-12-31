@@ -311,8 +311,13 @@ export class Outer { own = 1 }";
         // Angular takes that of the host directive.
         (host, "Outer", "", "<p outer #x=\"tool\"></p>{{ x.run() }}", &[]),
         (host, "Outer", "", "<p #x=\"tool\"></p>{{ x.nope }}", &["8003 tool"]),
-        // A name that is not known here says nothing about the inputs.
-        (constant, "Tip", "", "<p tip [typo]=\"1\" #x=\"tip\"></p>{{ x.nope }}", &["8002 typo"]),
+        (
+            constant,
+            "Tip",
+            "",
+            "<p tip [typo]=\"1\" #x=\"tip\"></p>{{ x.nope }}",
+            &["2339 nope", "8002 typo"],
+        ),
         (tip, "Tip", "", "<marquee #m></marquee>{{ m.scrollAmount }}{{ m.nope }}", &["2339 nope"]),
         // Not an input, so the element does not need itself.
         (

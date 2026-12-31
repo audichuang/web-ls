@@ -64,6 +64,10 @@ export class Page { flag = true; one = 1; text = ''; user = { id: 1 } }
 ";
 
 fn found(template: &str) -> Vec<String> {
+    with(KID, template)
+}
+
+fn with(kid: &str, template: &str) -> Vec<String> {
     let config =
         CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
     errors(Project::new(&[
@@ -72,7 +76,7 @@ fn found(template: &str) -> Vec<String> {
         ("node_modules/ui/text.d.ts", "export type Text = number | '1'\n"),
         ("tsconfig.json", &config),
         ("kinds.ts", KINDS),
-        ("kid.ts", KID),
+        ("kid.ts", kid),
         ("page.ts", PAGE),
         ("page.html", &format!("/*|*/{template}\n")),
     ]))
@@ -116,4 +120,19 @@ fn types_with_names_of_setters_and_transforms() {
     ] {
         assert_eq!(found(template), expected, "{template}");
     }
+}
+
+#[test]
+fn names_that_are_constants_of_the_file() {
+    let kid = "import { Component, Directive, Input } from '@angular/core'
+export const kidSelector = 'app-kid'
+const selector = `[appMark]` as const
+const NAME = 'size'
+@Component({ selector: kidSelector, template: '' })
+export class Kid { @Input() num = 1; @Input({ alias: NAME }) width = 1 }
+@Directive({ selector })
+export class Mark { @Input() appMark = 1 }
+";
+    let template = "<app-kid [num]=\"text\" [size]=\"text\" /><p [appMark]=\"text\"></p>";
+    assert_eq!(with(kid, template), ["2345 text", "2345 text", "2345 text"]);
 }
