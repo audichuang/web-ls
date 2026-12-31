@@ -1,4 +1,4 @@
-use tsrs_lsproto::{self as lsproto, Method};
+use tsrs_lsproto::{self as lsproto, Json, Method, Value};
 
 use crate::harness::Project;
 
@@ -169,6 +169,53 @@ fn names_of_the_project() {
     }
 }
 
+/// The colors as the text they are of and their channels.
+fn colors(files: &[(&str, &str)]) -> Vec<String> {
+    let project = Project::new(files);
+    let value = project.request(lsproto::TEXT_DOCUMENT_DOCUMENT_COLOR_INFO.method, "").unwrap();
+    let Value::Array(found) = value else { panic!("not a list") };
+    let shown = found.iter().map(|found| {
+        let part = |value: &Value, name: &str| {
+            let Value::Object(members) = value else { panic!("not an object") };
+            members.get(name).unwrap().clone()
+        };
+        let range = lsproto::Range::from_json(&part(found, "range")).unwrap();
+        let channel = |name: &str| {
+            let Value::Number(channel) = part(&part(found, "color"), name) else {
+                panic!("{name}")
+            };
+            channel
+        };
+        let [red, green, blue] =
+            ["red", "green", "blue"].map(|name| (channel(name) * 255.0).round());
+        format!("{} {red} {green} {blue} {}", project.marked(range), channel("alpha"))
+    });
+    let shown = shown.collect();
+    project.close();
+    shown
+}
+
+#[test]
+fn swatches() {
+    let classes = "text-red-500 md:bg-leaf/50 bg-[#fff] border-mint p-4 text-transparent bg-surface [color:blue]";
+    let expected = [
+        "text-red-500 251 44 54 1",
+        "md:bg-leaf/50 0 255 0 0.5",
+        "bg-[#fff] 255 255 255 1",
+        "border-mint 70 187 165 1",
+        "[color:blue] 0 0 255 1",
+    ];
+    for (name, source) in [
+        ("a.html", format!("/*|*/<p class=\"{classes}\"></p>\n")),
+        ("a.tsx", format!("/*|*/const a = <p className=\"{classes}\" />;\n")),
+    ] {
+        assert_eq!(colors(&[PACKAGE, THEMED, IMPORTED, (name, &source)]), expected, "{source}");
+        // Nothing without Tailwind or the stylesheet that loads it.
+        assert!(colors(&[(name, &source)]).is_empty(), "{source}");
+        assert!(colors(&[PACKAGE, (name, &source)]).is_empty(), "{source}");
+    }
+}
+
 #[test]
 fn families() {
     let theme = (
@@ -245,6 +292,33 @@ fn hover_of_own_classes() {
 }
 
 #[test]
+fn color_presentations() {
+    let color = r#"{"red":1,"green":0,"blue":0,"alpha":1}"#;
+    for (class, expected) in [
+        (
+            "text-[#fff]",
+            r#"[{"label":"text-[#ff0000]"},{"label":"text-[rgb(255_0_0)]"},{"label":"text-[hsl(0_100%_50%)]"}]"#,
+        ),
+        (
+            "data-[a=b]:bg-[#fff]",
+            r#"[{"label":"data-[a=b]:bg-[#ff0000]"},{"label":"data-[a=b]:bg-[rgb(255_0_0)]"},{"label":"data-[a=b]:bg-[hsl(0_100%_50%)]"}]"#,
+        ),
+        ("text-red-500", "[]"),
+        ("bg-[light-dark(#fff,#000)]", "[]"),
+        ("shadow-[0_0_4px_#fff]", "[]"),
+        ("bg-[oklch(44%_0.16_303)]", "[]"),
+    ] {
+        let source = format!("<p class=\"/*<*/{class}/*>*/\"></p>\n");
+        let project = Project::new(&[PACKAGE, THEME, ("a.html", &source)]);
+        let extra = format!(",\"color\":{color}");
+        let value =
+            project.request(lsproto::TEXT_DOCUMENT_COLOR_PRESENTATION_INFO.method, &extra).unwrap();
+        assert_eq!(tsrs_core::json::marshal(&value).unwrap(), expected);
+        project.close();
+    }
+}
+
+#[test]
 fn old_version() {
     let old = ("package.json", r#"{ "devDependencies": { "tailwindcss": "^3.4.0" } }"#);
     let found = complete(&[old, ("a.html", "<p class=\"p-/*|*/\"></p>\n")]);
@@ -256,24 +330,21 @@ fn old_version() {
 fn several_stylesheets() {
     let one = ("one/app.css", "@import \"tailwindcss\";\n@theme { --color-one: #111111 }\n");
     let two = ("two/app.css", "@import \"tailwindcss\";\n@theme { --color-two: #222222 }\n");
-    for (name, typed, expected) in
-        [("one/a.html", "bg-on", "bg-one"), ("two/a/b.html", "bg-tw", "bg-two")]
-    {
-        let source = format!("<p class=\"{typed}/*|*/\"></p>\n");
-        let found = complete(&[PACKAGE, one, two, (name, &source)]);
-        assert!(found.iter().any(|(name, _)| name == expected), "{name}: {found:?}");
-        let source = "<p class=\"bg-/*|*/\"></p>\n";
-        let found = complete(&[PACKAGE, one, two, (name, source)]);
-        let own = found.iter().filter(|(name, _)| matches!(&**name, "bg-one" | "bg-two"));
-        assert_eq!(own.count(), 1, "{name}");
+    let html = "/*|*/<p class=\"bg-one bg-two\"></p>\n";
+    for (name, expected) in [
+        ("one/a.html", vec!["bg-one 17 17 17 1"]),
+        ("two/a/b.html", vec!["bg-two 34 34 34 1"]),
+        // Which one it is for is not known.
+        ("a.html", vec![]),
+    ] {
+        assert_eq!(colors(&[PACKAGE, one, two, (name, html)]), expected, "{name}");
     }
     // What loads Tailwind can be in a file of its own.
     let load = ("one/tw.css", "@import \"tailwindcss\";\n");
     let theme = ("one/ui.css", "@theme { --color-one: #111111 }\n");
     let entry = ("one/app.css", "@import \"./tw.css\";\n@import \"./ui.css\";\n");
-    let html = ("one/a.html", "<p class=\"bg-on/*|*/\"></p>\n");
-    let found = complete(&[PACKAGE, load, theme, entry, two, html]);
-    assert!(found.iter().any(|(name, _)| name == "bg-one"), "{found:?}");
+    let html = ("one/a.html", html);
+    assert_eq!(colors(&[PACKAGE, load, theme, entry, two, html]), ["bg-one 17 17 17 1"]);
     // Without one that loads it, all are for all.
     let a = ("a.css", "@theme { --color-one: #111111 }\n");
     let b = ("b.css", "@theme { --color-two: #222222 }\n");
@@ -291,18 +362,18 @@ fn changes_on_disk() {
         ("package.json", "{}"),
         ("app.css", "@import \"tailwindcss\";\n@import \"tokens\";\n"),
         ("node_modules/tokens/package.json", r#"{ "style": "theme.css" }"#),
-        (tokens, "@theme { --spacing-brand: 3px }\n"),
-        ("a.html", "<p class=\"p-/*|*/brand\"></p>\n"),
+        (tokens, "@theme { --color-brand: #ff0000 }\n"),
+        ("a.html", "/*|*/<p class=\"bg-brand\"></p>\n"),
     ]);
-    let css = || {
-        let response: lsproto::HoverResponse = project.typed(Method::TEXT_DOCUMENT_HOVER, "");
-        response.hover.and_then(|hover| hover.contents.markup_content).map(|content| content.value)
+    let colors = || {
+        let method = lsproto::TEXT_DOCUMENT_DOCUMENT_COLOR_INFO.method;
+        tsrs_core::json::marshal(&project.request(method, "").unwrap()).unwrap()
     };
-    assert_eq!(css(), None);
+    assert_eq!(colors(), "[]");
     project.change_on_disk("package.json", Some(PACKAGE.1));
-    assert_eq!(css().as_deref(), Some("```css\npadding: 3px;\n```\n"));
-    project.change_on_disk(tokens, Some("@theme { --spacing-brand: 5px }\n"));
-    assert_eq!(css().as_deref(), Some("```css\npadding: 5px;\n```\n"));
+    assert!(colors().contains(r#""red":1"#), "{}", colors());
+    project.change_on_disk(tokens, Some("@theme { --color-brand: #0000ff }\n"));
+    assert!(colors().contains(r#""red":0"#), "{}", colors());
     project.close();
 }
 
@@ -333,6 +404,8 @@ fn projects_without_tailwind() {
     let html = "<style-card><p class=\"ca/*|*/\"></p></style-card>\n";
     let found = complete(&[("a.html", html), ("b.css", ".card { top: 0 }\n")]);
     assert!(found.iter().any(|(name, _)| name == "card"), "{found:?}");
+    let css = "/*|*/.x { color: oklch(50% 0.1 1e999); background: red }\n";
+    assert_eq!(colors(&[("a.css", css)]), ["red 255 0 0 1"]);
 }
 
 /// Text that nobody writes has to be answered too, and soon.
@@ -369,9 +442,7 @@ fn unusual_text() {
         let source = format!("/*|*/{source}\n");
         let start = std::time::Instant::now();
         let files = [PACKAGE, ("app.css", &*theme), (name, &*source)];
-        let project = Project::new(&files);
-        let _: lsproto::HoverResponse = project.typed(Method::TEXT_DOCUMENT_HOVER, "");
-        project.close();
+        colors(&files);
         let time = start.elapsed();
         assert!(time.as_secs() < 20, "{}: {time:?}", source.chars().take(60).collect::<String>());
     }
@@ -416,5 +487,55 @@ fn css_of_the_project() {
         let found = complete(&[PACKAGE, theme, ("a.html", &source)]);
         let has = |name: &str| found.iter().any(|(own, _)| own == name);
         assert!(has(expected) && !has(missing), "{typed}: {found:?}");
+    }
+}
+
+#[test]
+fn colors_of_variables() {
+    let steps = (1..20).map(|i| format!("--c{i}: var(--c{}, red); ", i + 1)).collect::<Vec<_>>();
+    let theme = format!(
+        "@import \"tailwindcss\";\n@theme {{ --color-ink: var(--c1); {}--c20: #0000ff; --color-a-1\\.5: #123456; --color-card: var(--color-a-1\\.5, #fff) }}\n",
+        steps.concat(),
+    );
+    let html = ("a.html", "/*|*/<p class=\"bg-ink bg-card\"></p>\n");
+    let expected = ["bg-ink 0 0 255 1", "bg-card 18 52 86 1"];
+    assert_eq!(colors(&[PACKAGE, ("app.css", &theme), html]), expected);
+}
+
+/// A class of Tailwind to which a stylesheet adds has a color only if it still sets nothing else.
+#[test]
+fn colors_of_own_classes() {
+    let theme = (
+        "app.css",
+        "@import \"tailwindcss\";\n@theme { --color-brand: #ff0000 }\n@utility card { border-color: red }\n\
+         @utility applied { @apply p-4; border-color: red }\n@utility nested { border-color: red; &:hover{margin:0} }\n\
+         @utility text-brand { @apply p-4 }\n@utility fill-brand { fill: #ff0000 }\n\
+         @utility bg-* { outline-style: --value(--color-*); padding: 4px }\n",
+    );
+    let html = "/*|*/<p class=\"card applied nested text-brand fill-brand bg-brand\"></p>\n";
+    let expected = ["card 255 0 0 1", "fill-brand 255 0 0 1"];
+    assert_eq!(colors(&[PACKAGE, theme, ("a.html", html)]), expected);
+}
+
+#[test]
+fn colors_of_inline_styles() {
+    let source = "/*|*/@Component({ template: '', styles: `a { color: #ff0000 }` })\nclass A {}\n";
+    assert_eq!(colors(&[("a.ts", source)]), ["#ff0000 255 0 0 1"]);
+}
+
+/// The ranges of the colors of a template in a script lead back to its classes.
+#[test]
+fn colors_of_templates() {
+    for (class, expected) in [("bg-red-500", "[]"), ("bg-[#fff]", "bg-[#ff0000]")] {
+        let source = format!(
+            "@Component({{ template: '<p class=/*<*/{class}/*>*/></p>' }})\nclass A {{}}\n"
+        );
+        let project = Project::new(&[PACKAGE, THEME, ("a.ts", &source)]);
+        let color = ",\"color\":{\"red\":1,\"green\":0,\"blue\":0,\"alpha\":1}";
+        let value =
+            project.request(lsproto::TEXT_DOCUMENT_COLOR_PRESENTATION_INFO.method, color).unwrap();
+        project.close();
+        let text = tsrs_core::json::marshal(&value).unwrap();
+        assert!(text.contains(expected), "{class}: {text}");
     }
 }

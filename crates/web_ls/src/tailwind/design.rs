@@ -127,6 +127,19 @@ pub struct Design {
     /// Classes that are not generated: `@source not inline("…")`.
     pub blocked: FxHashSet<Box<str>>,
     pub prefix: Option<Box<str>>,
+    /// Whether the stylesheet that loads Tailwind was found. Without it the colors are not known.
+    pub is_certain: bool,
+}
+
+impl Design {
+    /// The value of a variable as it is written, which can have the prefix of the project.
+    pub fn variable(&self, name: &str) -> Option<&str> {
+        let own = self.prefix.as_ref().and_then(|prefix| {
+            let rest = name.strip_prefix("--")?.strip_prefix(&**prefix)?.strip_prefix('-')?;
+            Some(format!("--{rest}"))
+        });
+        self.theme.value(own.as_deref().unwrap_or(name))
+    }
 }
 
 struct Reader<'a> {
@@ -251,6 +264,7 @@ impl Reader<'_> {
                     self.design.theme.add(name, value, is_inline, true);
                 }
             }
+            self.design.is_certain = true;
             return;
         }
         let is_inline = is_inline
@@ -498,8 +512,9 @@ impl Package {
         Some(Package { files, loads_tailwind, designs })
     }
 
-    /// What is made for a file. Of several stylesheets it is the one in the nearest directory above.
-    pub fn design(&self, index: &Index, path: &str) -> Option<Arc<Design>> {
+    /// What is made for a file, and whether that is known. Of several stylesheets it is the one in the nearest
+    /// directory above.
+    pub fn design(&self, index: &Index, path: &str) -> Option<(Arc<Design>, bool)> {
         let entries = if self.loads_tailwind { &*self.files } else { &[] };
         let around = |entry: &str| {
             let directory = tspath::get_directory_path(entry);
@@ -517,10 +532,11 @@ impl Package {
             // The first of the longest.
             lengths.rev().max_by_key(|(_, length)| *length).map(|(i, _)| i)
         });
+        let is_known = own.is_some() || entries.len() < 2;
         let i = own.unwrap_or_default();
-        self.designs[i]
-            .get_or_init(|| self.make(index, entries.get(i).map(|(path, _)| path)).map(Arc::new))
-            .clone()
+        let design = self.designs[i]
+            .get_or_init(|| self.make(index, entries.get(i).map(|(path, _)| path)).map(Arc::new));
+        design.clone().map(|design| (design, is_known))
     }
 
     fn make(&self, index: &Index, main: Option<&Arc<str>>) -> Option<Design> {
@@ -533,6 +549,7 @@ impl Package {
                 variants: BTreeMap::default(),
                 blocked: FxHashSet::default(),
                 prefix: None,
+                is_certain: false,
             },
             seen: FxHashSet::default(),
             is_old: false,
@@ -546,6 +563,7 @@ impl Package {
             for (path, _) in &self.files {
                 reader.read(path, false, 0);
             }
+            reader.design.is_certain = false;
             if reader.is_old {
                 return None;
             }

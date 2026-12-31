@@ -346,6 +346,19 @@ impl WebExtension {
         Some((workspace, document))
     }
 
+    /// What of a file can have colors: also the template and styles in a script, and a script with classes of Tailwind.
+    fn colored_document(workspace: &Workspace, path: &str) -> Option<Document> {
+        if is_plain_script(path) {
+            let text = workspace.index.text(path).filter(|text| text.contains("@Component"))?;
+            return workspace.inline_document(path, text);
+        }
+        let is_script = FileKind::from_path(path) == Some(FileKind::Script);
+        if is_script && !workspace.uses_tailwind(path) {
+            return None;
+        }
+        workspace.document(path)
+    }
+
     /// The document of a request the TypeScript server handles, if this crate indexes it.
     fn document(&self, ls: &LanguageService, uri: &DocumentUri) -> Option<(Workspace, Document)> {
         let path = path_of(uri)?;
@@ -746,17 +759,24 @@ impl Extension for WebExtension {
         }
         // Clients ask about colors in every language; the TypeScript server does not know these requests.
         if req.method == lsproto::TEXT_DOCUMENT_COLOR_PRESENTATION_INFO.method {
-            let colors = req.params.as_ref().map_or(Value::Null, color::presentations);
-            return Ok(Dispatch::Respond(Box::new(move || Ok(colors))));
+            let params = req.params.clone().unwrap_or_default();
+            return Ok(Dispatch::Respond(Box::new(move || {
+                let colors = color::presentations(&params);
+                if !workspace.uses_tailwind(&path) {
+                    return Ok(colors);
+                }
+                Ok(match Self::colored_document(&workspace, &path) {
+                    Some(document) => color::in_class(&document, &params, colors),
+                    None => colors,
+                })
+            })));
         }
         if req.method == lsproto::TEXT_DOCUMENT_DOCUMENT_COLOR_INFO.method {
             return Ok(Dispatch::Respond(Box::new(move || {
-                let document = FileKind::from_path(&path)
-                    .filter(|kind| *kind != FileKind::Script)
-                    .and_then(|_| workspace.document(&path));
+                let document = Self::colored_document(&workspace, &path);
                 Ok(document.map_or_else(
                     || Value::Array(Vec::new()),
-                    |document| Workspace::document_colors(&document),
+                    |document| workspace.document_colors(&document),
                 ))
             })));
         }
