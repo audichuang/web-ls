@@ -1,14 +1,15 @@
 //! The colors written in stylesheets, for clients to show and pick.
 
-use tsrs_lsproto::{Json, Value};
+use tsrs_lsproto::{self as lsproto, Json, Value};
 use web_syntax::Span;
 use web_syntax::css::NodeKind;
 
 use crate::Workspace;
 use crate::document::Document;
+use crate::tailwind::{lists, value};
 
 /// Red, green, blue and alpha, from 0 to 1.
-type Rgba = [f64; 4];
+pub type Rgba = [f64; 4];
 
 /// The named colors of CSS with their hexadecimal values.
 pub const NAMED: &str = "aliceblue f0f8ff antiquewhite faebd7 aqua 00ffff aquamarine 7fffd4 azure f0ffff beige f5f5dc \
@@ -54,8 +55,59 @@ fn hex(digits: &str) -> Option<Rgba> {
     Some([digit(0, length)?, digit(1, length)?, digit(2, length)?, alpha])
 }
 
+/// The products of a matrix with a vector.
+fn transform(matrix: [[f64; 3]; 3], [x, y, z]: [f64; 3]) -> [f64; 3] {
+    matrix.map(|[a, b, c]| a.mul_add(x, b.mul_add(y, c * z)))
+}
+
+/// To red, green and blue in proportion to the light. The numbers are those of CSS Color 4.
+fn oklab_to_linear(lightness: f64, a: f64, b: f64) -> [f64; 3] {
+    let cone = transform(
+        [
+            [1.0, 0.396_337_777_4, 0.215_803_757_3],
+            [1.0, -0.105_561_345_8, -0.063_854_172_8],
+            [1.0, -0.089_484_177_5, -1.291_485_548],
+        ],
+        [lightness, a, b],
+    );
+    transform(
+        [
+            [4.076_741_662_1, -3.307_711_591_3, 0.230_969_929_2],
+            [-1.268_438_004_6, 2.609_757_401_1, -0.341_319_396_5],
+            [-0.004_196_086_3, -0.703_418_614_7, 1.707_614_701],
+        ],
+        cone.map(|value| value.powi(3)),
+    )
+}
+
+fn lab_to_linear(lightness: f64, a: f64, b: f64) -> [f64; 3] {
+    let y = (lightness + 16.0) / 116.0;
+    let light = |value: f64| {
+        let cube = value.powi(3);
+        if cube > 216.0 / 24389.0 {
+            cube
+        } else {
+            116.0_f64.mul_add(value, -16.0) / (24389.0 / 27.0)
+        }
+    };
+    // From the white of D50 to the red, green and blue of D65.
+    transform(
+        [
+            [3.134_135_852_9, -1.617_386_321_4, -0.490_662_216_4],
+            [-0.978_795_502_9, 1.916_254_377_4, 0.033_442_731_2],
+            [0.071_955_379_9, -0.228_976_827_9, 1.405_386_058_4],
+        ],
+        [light(y + a / 500.0) * 0.964_295_676, light(y), light(y - b / 200.0) * 0.825_104_603],
+    )
+}
+
 /// `rgb(1 2 3 / 50%)` and the like, from the name and what is in the parentheses.
 fn function(name: &str, arguments: &str) -> Option<Rgba> {
+    // JSON has no number for what a channel of `1e999` comes to.
+    converted(name, arguments).filter(|color| color.iter().all(|channel| channel.is_finite()))
+}
+
+fn converted(name: &str, arguments: &str) -> Option<Rgba> {
     let parts: Vec<&str> = arguments
         .split(|c: char| c.is_whitespace() || matches!(c, ',' | '/'))
         .filter(|part| !part.is_empty())
@@ -88,8 +140,93 @@ fn function(name: &str, arguments: &str) -> Option<Rgba> {
             };
             Some([channel(0.0), channel(8.0), channel(4.0), alpha])
         }
+        "oklab" | "oklch" | "lab" | "lch" => {
+            let is_ok = name.starts_with("ok");
+            let is_polar = name.ends_with("ch");
+            let lightness = number(parts[0], if is_ok { 1.0 } else { 100.0 })?;
+            let whole = match (is_ok, is_polar) {
+                (true, _) => 0.4,
+                (false, true) => 150.0,
+                (false, false) => 125.0,
+            };
+            let first = number(parts[1], whole)?;
+            let (a, b) = if is_polar {
+                let hue = if parts[2] == "none" { 0.0 } else { number(parts[2], 360.0)? };
+                let (sin, cos) = hue.to_radians().sin_cos();
+                (first * cos, first * sin)
+            } else {
+                (first, number(parts[2], whole)?)
+            };
+            let linear = if is_ok {
+                oklab_to_linear(lightness, a, b)
+            } else {
+                lab_to_linear(lightness, a, b)
+            };
+            let [red, green, blue] = linear.map(|value| {
+                let value = value.clamp(0.0, 1.0);
+                if value <= 0.003_130_8 {
+                    value * 12.92
+                } else {
+                    1.055_f64.mul_add(value.powf(1.0 / 2.4), -0.055)
+                }
+            });
+            Some([red, green, blue, alpha])
+        }
         _ => None,
     }
+}
+
+fn named(word: &str) -> Option<Rgba> {
+    let mut names = NAMED.split_ascii_whitespace();
+    let mut pairs = std::iter::from_fn(|| Some((names.next()?, names.next()?)));
+    hex(pairs.find(|(name, _)| name.eq_ignore_ascii_case(word))?.1)
+}
+
+/// Whether the word is a color on its own.
+pub fn is_name(word: &str) -> bool {
+    word.eq_ignore_ascii_case("transparent")
+        || word.eq_ignore_ascii_case("currentcolor")
+        || named(word).is_some()
+}
+
+/// The color of a value if it has only one, whatever its opacity. None if one of them is not known until the page is
+/// shown.
+pub fn only(value: &str) -> Option<Rgba> {
+    let mut value = value.to_ascii_lowercase();
+    // `color-mix(in oklab, red 50%, transparent)` is a color with an opacity.
+    while let Some(start) = value.find("color-mix(in ") {
+        let inner = value[start..].split_once(',').map(|(_, inner)| inner.trim_start())?;
+        let (mixed, rest) = inner.split_once("%, transparent)")?;
+        let (color, percent) = mixed.rsplit_once(' ')?;
+        let [red, green, blue, _] = only(color)?;
+        let alpha = percent.parse::<f64>().ok()? / 100.0;
+        let channels = [red, green, blue].map(|channel| channel * 255.0);
+        let plain = format!("rgb({} {} {} / {alpha})", channels[0], channels[1], channels[2]);
+        value = format!("{}{plain}{rest}", &value[..start]);
+    }
+    // The light one of the two is shown.
+    while let Some(start) = value.find("light-dark(") {
+        let inner = &value[start + "light-dark(".len()..];
+        let (mut open, mut comma, mut end) = (1, None, None);
+        for (i, b) in inner.bytes().enumerate() {
+            open += i32::from(b == b'(') - i32::from(b == b')');
+            if b == b',' && open == 1 {
+                comma = comma.or(Some(i));
+            }
+            if open == 0 {
+                end = Some(i);
+                break;
+            }
+        }
+        value = format!("{}{}{}", &value[..start], &inner[..comma?], &inner[end? + 1..]);
+    }
+    let is_part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    if value.split(|c| !is_part(c)).any(|word| matches!(word, "transparent" | "currentcolor")) {
+        return None;
+    }
+    let found = colors(&value);
+    let (_, first) = *found.first()?;
+    found.iter().all(|(_, color)| color[..3] == first[..3]).then_some(first)
 }
 
 /// The colors in a declaration's value.
@@ -131,10 +268,7 @@ fn colors(value: &str) -> Vec<(Span, Rgba)> {
             }
             color
         } else {
-            let mut names = NAMED.split_ascii_whitespace();
-            std::iter::from_fn(|| Some((names.next()?, names.next()?)))
-                .find(|(name, _)| name.eq_ignore_ascii_case(word))
-                .and_then(|(_, digits)| hex(digits))
+            named(word)
         };
         if let Some(color) = color {
             result.push((Span::new(pos, end), color));
@@ -149,23 +283,73 @@ fn object(entries: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
 }
 
 impl Workspace {
-    pub(crate) fn document_colors(document: &Document) -> Value {
+    pub(crate) fn document_colors(&self, document: &Document) -> Value {
         let mut result = Vec::new();
+        let mut add = |span: Span, color: Rgba| {
+            let names = ["red", "green", "blue", "alpha"];
+            let color = names.into_iter().zip(color.map(Value::Number));
+            result.push(object([
+                ("range", document.range(span).to_json()),
+                ("color", object(color)),
+            ]));
+        };
         for style in document.styles() {
             for node in style.sheet.nodes.iter().filter(|node| node.kind == NodeKind::Declaration) {
                 for (span, color) in colors(node.value.text(style.source)) {
-                    let span = span.shifted(node.value.start + style.start);
-                    let names = ["red", "green", "blue", "alpha"];
-                    let color = names.into_iter().zip(color.map(Value::Number));
-                    result.push(object([
-                        ("range", document.range(span).to_json()),
-                        ("color", object(color)),
-                    ]));
+                    add(span.shifted(node.value.start + style.start), color);
                 }
             }
         }
+        for (span, color) in self.utility_colors(document) {
+            add(span, color);
+        }
         Value::Array(result)
     }
+}
+
+/// The ways to write a color, for the class that a request is about: `text-[#fff]` stays a class, and one with a name
+/// from the theme has no other color.
+pub fn in_class(document: &Document, params: &Value, colors: Value) -> Value {
+    let range = match params {
+        Value::Object(params) => params.get("range"),
+        _ => None,
+    };
+    let Some(range) = range.and_then(|range| lsproto::Range::from_json(range).ok()) else {
+        return colors;
+    };
+    let (start, end) = crate::rename::offsets(document, range);
+    let span = Span::new(start, end);
+    let mut classes =
+        lists::all(document).into_iter().flat_map(|list| lists::words(&document.text, list));
+    let Some((_, class)) = classes.find(|(place, _)| *place == span) else {
+        return colors;
+    };
+    // A color that is all of the value, not one of a function's two.
+    let is_color = |text: &str| {
+        let value = value::decode(text).unwrap_or_default();
+        // Tailwind's own server leaves the others as they are.
+        (!value.contains('(') || value.starts_with("rgb") || value.starts_with("hsl"))
+            && matches!(&*self::colors(&value), [(span, _)] if *span == Span::new(0, value.len()))
+    };
+    // The brackets of the variants are not of the color.
+    let base = value::segment(class, b':').pop().unwrap_or_default();
+    let written =
+        base.split_once("-[").filter(|(_, rest)| rest.strip_suffix(']').is_some_and(is_color));
+    let Some((utility, _)) = written else {
+        return Value::Array(Vec::new());
+    };
+    let lead = &class[..class.len() - base.len()];
+    let Value::Array(mut colors) = colors else {
+        return Value::Null;
+    };
+    for color in &mut colors {
+        if let Value::Object(color) = color
+            && let Some(Value::String(label)) = color.get_mut("label")
+        {
+            *label = format!("{lead}{utility}-[{}]", label.replace(" / ", "/").replace(' ', "_"));
+        }
+    }
+    Value::Array(colors)
 }
 
 /// The ways to write the color of a request's params.

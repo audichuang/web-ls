@@ -27,8 +27,6 @@ pub struct Attribute {
 #[derive(Clone, Debug, Default)]
 pub struct Document {
     pub styles: Vec<StyleBlock>,
-    /// Class attribute values, where class names can be completed.
-    pub class_values: Vec<Span>,
     /// Expressions that give class names: of `:class`, `[ngClass]`, `class:list` and `class={}`.
     pub class_expressions: Vec<Span>,
     /// Names, those of embedded styles included.
@@ -123,7 +121,6 @@ fn collect_attributes(source: &str, attributes: &[Attribute], document: &mut Doc
         };
         match name {
             "class" | "className" => {
-                document.class_values.push(value);
                 document.facts.extend(words(source, value).map(|(span, word)| Fact {
                     kind: NameKind::Class,
                     role: Role::Use,
@@ -272,7 +269,8 @@ pub(crate) fn find(source: &str, from: usize, needle: &str) -> Option<usize> {
     memmem::find(&source.as_bytes()[from..], needle.as_bytes()).map(|i| from + i)
 }
 
-pub(crate) fn find_closing_tag(source: &str, from: usize, tag: &str) -> usize {
+/// Where the element ends that has text and no other elements in it.
+pub fn find_closing_tag(source: &str, from: usize, tag: &str) -> usize {
     let bytes = source.as_bytes();
     let mut pos = from;
     while let Some(close) = find(source, pos, "</") {
