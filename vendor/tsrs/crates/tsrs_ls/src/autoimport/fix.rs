@@ -887,8 +887,11 @@ impl View {
 
         // Check if we need a JSDoc import type fix (for JS files with type-only imports)
         let is_js = tspath::has_js_file_extension(self.importing_file.file_name());
+        // tsrs-only: `ExportValue`, which `export default a` has if `a` is exported by its name, too. As a type it would
+        // win over that one.
         let imported_symbol_has_value_meaning =
-            export.flags.intersects(ast::SymbolFlags::Value) || export.is_unresolved_alias();
+            export.flags.intersects(ast::SymbolFlags::Value | ast::SymbolFlags::ExportValue)
+                || export.is_unresolved_alias();
         if !imported_symbol_has_value_meaning && is_js && usage_position.is_some() {
             // For pure types in JS files, use JSDoc import type syntax
             return vec![Arc::new(Fix {

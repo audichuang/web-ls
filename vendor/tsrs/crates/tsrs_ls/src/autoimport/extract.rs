@@ -607,7 +607,8 @@ impl SymbolExtractor<'_> {
                     .module_specifier
                     .is_none()
                 {
-                    let n = decl.name().or(decl.property_name()).unwrap();
+                    // tsrs-only: in `export { a as b }` the name in the file is `a`, and `b` can be something else there.
+                    let n = decl.property_name().or(decl.name()).unwrap();
                     if n.kind() == Kind::Identifier {
                         loc = Some(n);
                         name = n.text();

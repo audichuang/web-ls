@@ -621,6 +621,12 @@ pub fn get_symbol_scope(symbol: P<Symbol>) -> Option<P<Node>> {
     if exposed_by_parent {
         return Some(ast::get_source_file_of_node(scope.unwrap()).unwrap().as_node());
     }
+    // tsrs-only: a `@param` can be before the variable or property that has the function.
+    while let Some(function) = scope
+        && let Some(host) = ast::get_next_jsdoc_comment_location(function)
+    {
+        scope = Some(host);
+    }
     scope // TODO: GH#18217
 }
 

@@ -845,6 +845,34 @@ pub fn get_host_signature_from_jsdoc(node: P<Node>) -> Option<P<Node>> {
     None
 }
 
+// tsrs-only: the function that a `@param` is about, also if the comment is before the variable, property, assignment or
+// `return` with the function.
+pub fn get_function_of_jsdoc(node: P<Node>) -> Option<P<Node>> {
+    let mut host = get_jsdoc_host(node)?;
+    while !is_function_like(host) {
+        host = match host.kind() {
+            Kind::VariableStatement => {
+                let list = host.as_variable_statement().declaration_list;
+                *list.as_variable_declaration_list().declarations.nodes().first()?
+            }
+            Kind::VariableDeclaration | Kind::PropertyDeclaration | Kind::PropertyAssignment => {
+                host.initializer()?
+            }
+            Kind::ExportAssignment
+            | Kind::ReturnStatement
+            | Kind::ExpressionStatement
+            | Kind::ParenthesizedExpression
+            | Kind::SatisfiesExpression => host.expression()?,
+            Kind::BinaryExpression if is_assignment_expression(host, true) => {
+                host.as_binary_expression().right()
+            }
+            Kind::PropertySignature => host.type_node()?,
+            _ => return None,
+        };
+    }
+    Some(host)
+}
+
 // Finds the declaration that owns the JSDoc for a function-like node.
 // Keep these hosts aligned with JSDoc parameter reparsing so unmatched @param diagnostics use the same attachment rules.
 // Keep in sync with getNextJSDocCommentLocation in the API's src/ast/jsdoc.ts

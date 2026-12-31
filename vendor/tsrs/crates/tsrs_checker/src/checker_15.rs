@@ -2531,12 +2531,8 @@ impl Checker {
                 // no other meta properties are valid syntax, thus no others should have symbols
                 return None;
             } else if ast::is_jsdoc_parameter_tag(parent) && parent.name() == Some(node) {
-                let func = ast::get_node_at_position(
-                    ast::get_source_file_of_node(node).unwrap(),
-                    node.pos().expect_source("parsed nodes have source positions"),
-                    false,
-                );
-                if ast::is_function_like(func)
+                // tsrs-only: `get_function_of_jsdoc`, for functions that are not declarations.
+                if let Some(func) = ast::get_function_of_jsdoc(node)
                     && let Some(result) = func.parameters().iter().find_map(|&param| {
                         if ast::is_identifier(param.name().unwrap())
                             && param.name().unwrap().text() == node.text()
