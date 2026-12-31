@@ -14,7 +14,7 @@ use tsrs_core::{P, ScriptKind};
 use tsrs_scanner::get_token_pos_of_node;
 use tsrs_spanmap::{Feature, Kind};
 
-use crate::code::{Code, Edit, LINK, Piece, Span};
+use crate::code::{Code, Edit, LINK, Piece, Span, script_kind};
 use crate::expression::{is_identifier, quoted};
 use crate::scope::{declared_names, free_names};
 use crate::{Output, export, export_name, with_syntax_tree};
@@ -118,7 +118,7 @@ pub fn generate(file_name: &str, source: &str) -> Output {
 
 fn push_script(code: &mut Code, source: &str, script: &Element) -> Range {
     let start = code.len();
-    code.copy(source, script.content, Feature::All);
+    code.script(source, script.content, script_kind(script.value(source, "lang")));
     let end = code.len();
     code.push("\n;\n");
     (start, end)

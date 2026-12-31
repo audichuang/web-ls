@@ -2,7 +2,7 @@
 
 use crate::expression::quoted;
 use rustc_hash::FxHashSet;
-use tsrs_core::P;
+use tsrs_core::{P, ScriptKind};
 use tsrs_spanmap::{Feature, Kind, Segment, SpanMap};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +26,15 @@ impl Span {
         let text = self.text(source);
         let start = self.start as usize + (text.len() - text.trim_start().len());
         Span::new(start, start + text.trim().len())
+    }
+}
+
+/// How a script with this `lang` is read on its own. JavaScript can have JSX.
+pub fn script_kind(lang: Option<&str>) -> Option<ScriptKind> {
+    match lang.unwrap_or("js") {
+        "ts" | "typescript" => Some(ScriptKind::TS),
+        "" | "js" | "javascript" | "jsx" | "tsx" => Some(ScriptKind::TSX),
+        _ => None,
     }
 }
 
@@ -65,6 +74,8 @@ pub struct Edit {
 pub struct Code {
     pub text: String,
     pub segments: Vec<Segment>,
+    /// The scripts of the component that can be formatted, in the source, and how each is read on its own.
+    pub scripts: Vec<(Span, ScriptKind)>,
 }
 
 impl Code {
@@ -86,8 +97,22 @@ impl Code {
         self.mapped(span.text(source), span, Kind::VERBATIM, features);
     }
 
+    /// A script of the component, copied. Without `kind` it is in another language.
+    pub fn script(&mut self, source: &str, span: Span, kind: Option<ScriptKind>) {
+        // One that is still being written goes on to the end of the file, over the markup.
+        let rest = &source[span.end as usize..];
+        let is_closed = rest.starts_with("---")
+            || rest.strip_prefix("</script").is_some_and(|rest| rest.trim_start().starts_with('>'));
+        if let Some(kind) = kind.filter(|_| is_closed) {
+            self.scripts.push((span, kind));
+        }
+        self.copy(source, span, Feature::All);
+    }
+
     /// Text that stands for the source range as a whole.
     pub fn mapped(&mut self, text: &str, span: Span, kind: Kind, features: Feature) {
+        // The whitespace that TypeScript wants depends on what is around the text here, not in the source.
+        let features = features.difference(Feature::Formatting);
         let start = self.len();
         self.text.push_str(text);
         self.segments.push(Segment {
@@ -175,6 +200,7 @@ impl Code {
         let mut result = Code {
             text: String::with_capacity(self.text.len() + edits.len() * 16),
             segments: Vec::with_capacity(self.segments.len() + edits.len() * 2),
+            scripts: self.scripts,
         };
         let mut segments = self.segments.iter().copied().peekable();
         let mut position = 0;

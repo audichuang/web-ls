@@ -116,7 +116,7 @@ fn export_with_type() -> Piece {
 }
 
 /// Parses generated text for as long as `action` runs, whose result must not refer to the tree.
-fn with_syntax_tree<T>(
+pub fn with_syntax_tree<T>(
     file_name: &str,
     text: &str,
     extension: &str,
