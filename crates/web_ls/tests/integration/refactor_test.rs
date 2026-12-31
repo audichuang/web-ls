@@ -296,6 +296,24 @@ fn delete_only_what_is_unused() {
 }
 
 #[test]
+fn delete_keeps_effects() {
+    for (value, is_deleted) in [
+        ("{ a: [1], b: /x/, c() { f(); } }", true),
+        ("{ a: f() }", false),
+        ("[...f()]", false),
+        ("class { static a = f(); }", false),
+    ] {
+        let source = format!("const /*|*/a = {value};\ng();\n");
+        let expected = is_deleted.then_some("g();\n");
+        assert_eq!(
+            refactor("a.ts", &source, "refactor.rewrite", "Delete").as_deref(),
+            expected,
+            "{value}"
+        );
+    }
+}
+
+#[test]
 fn delete_keeps_loops() {
     let source = "for (let /*|*/i = 0; i < 3; i++) {\n  f();\n}\n";
     assert_eq!(refactor("a.ts", source, "refactor.rewrite", "Delete"), None);

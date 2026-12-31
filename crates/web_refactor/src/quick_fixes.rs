@@ -8,6 +8,7 @@ use tsrs_spanmap::Feature;
 use crate::extract_function::printed_type;
 use crate::inline_variable::{has_effects, value_symbol};
 use crate::members::own_access;
+use crate::signature::without_parameter;
 use crate::{
     Edit, Refactoring, Selection, after_modifiers, end_of, indentation_at, indentation_unit,
     is_in_statement_list, is_operand, is_script_with_types, line_start, list_element_range,
@@ -58,6 +59,7 @@ pub fn quick_fixes(
         }
         let larger = match code {
             2515 | 2650 | 2653 | 2654 | 2655 | 2656 => problem.implement_abstract()?,
+            6133 | 6138 => problem.remove_parameter(),
             _ => None,
         };
         let fixes = fixes
@@ -247,7 +249,7 @@ impl Problem<'_> {
                 }
                 delete(list_element_range(elements, node, file))
             }
-            // Removing a parameter changes every call; an underscore marks it as intended.
+            // `remove_parameter` does the other; an underscore marks it as intended.
             Kind::Parameter => (token.kind() == Kind::Identifier && !written.starts_with('_'))
                 .then(|| {
                     (
@@ -267,6 +269,18 @@ impl Problem<'_> {
             }
             _ => delete(removal_range(node, file)),
         }
+    }
+
+    fn remove_parameter(&self) -> Option<Refactoring> {
+        let file = self.selection.file;
+        let name = tsrs_astnav::get_token_at_position(file, self.start);
+        let parameter = name.parent()?;
+        if parameter.kind() != Kind::Parameter || parameter.name() != Some(name) {
+            return None;
+        }
+        let edits = without_parameter(self.selection, name, parameter)?;
+        let title = format!("Remove unused '{}'", text_of(name, file));
+        Some(Refactoring::across_files(title, CodeActionKind::QUICK_FIX, file, edits))
     }
 
     fn make_async(&self) -> Option<Fix> {
