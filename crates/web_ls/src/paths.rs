@@ -74,6 +74,10 @@ impl Workspace {
             let source = tspath::combine_paths(&project, &["src"]);
             return vec![(source, 2), (project, 2)];
         }
+        // The rest of `//example.com/a.png` is not on this computer.
+        if path.starts_with("//") {
+            return Vec::new();
+        }
         if path.starts_with('/') {
             let project = project();
             return ["public", "static", ""]
@@ -114,6 +118,14 @@ impl Workspace {
         }
     }
 
+    /// Whether there is a file at the absolute path.
+    pub(crate) fn has_file(&self, path: &str) -> bool {
+        // Not what is before the last slash: that is nothing for a file in the root.
+        let directory = tspath::get_directory_path(path);
+        let name = tspath::get_base_file_name(path);
+        self.index.entries(&directory).files.contains(&name)
+    }
+
     /// The file a path leads to.
     pub(crate) fn file_at(&self, document: &Document, path: &str) -> Option<String> {
         let path = path.split(['?', '#']).next()?;
@@ -122,8 +134,7 @@ impl Workspace {
         }
         self.bases(document, path).into_iter().find_map(|(base, skipped)| {
             let file = tspath::resolve_path(&base, &[path.get(skipped..)?]);
-            let (directory, name) = file.rsplit_once('/')?;
-            self.index.entries(directory).files.iter().any(|entry| entry == name).then_some(file)
+            self.has_file(&file).then_some(file)
         })
     }
 }

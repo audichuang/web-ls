@@ -140,3 +140,24 @@ fn definitions_of_selectors_in_scripts() {
         project.close();
     }
 }
+
+#[test]
+fn paths_outside_of_the_project() {
+    let up = "../".repeat(9);
+    for (file, text) in [
+        ("a.css", "a { background: url(//cdn.example.com/*|*/) }".to_string()),
+        ("a.css", "a { background: url(//p/lo/*|*/go.svg) }".to_string()),
+        ("a.css", format!("a {{ background: url({up}lo/*|*/go.svg) }}")),
+        ("a.less", "a { background: url(\\/*|*/) }".to_string()),
+        ("a.html", "<a href=\"//example.com/*|*/\"></a>".to_string()),
+        ("tsconfig.json", format!("{{ \"extends\": \"{up}ba/*|*/se.json\" }}")),
+        ("tsconfig.json", format!("{{ \"references\": [{{ \"path\": \"{up}/*|*/\" }}] }}")),
+        ("tsconfig.json", "{ \"extends\": \"//ba/*|*/se\" }".to_string()),
+    ] {
+        let project = Project::new(&[("package.json", "{}"), ("logo.svg", ""), (file, &text)]);
+        let response: lsproto::DefinitionResponse =
+            project.typed(Method::TEXT_DOCUMENT_DEFINITION, "");
+        assert_eq!(project.show(response.locations), [""; 0], "{file}: {text}");
+        project.close();
+    }
+}

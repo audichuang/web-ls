@@ -833,16 +833,13 @@ impl Workspace {
     }
 
     fn named_file(&self, directory: &str, name: &str) -> Option<String> {
-        let exists = |path: String| {
-            let (parent, file) = path.rsplit_once('/')?;
-            self.index.entries(parent).files.iter().any(|own| own == file).then_some(path)
-        };
+        let exists = |path: String| self.has_file(&path).then_some(path);
         let find = |path: &str| {
-            ["", ".json", "/tsconfig.json"]
-                .iter()
-                .find_map(|suffix| exists(format!("{path}{suffix}")))
+            exists(path.to_string())
+                .or_else(|| exists(format!("{path}.json")))
+                .or_else(|| exists(tspath::combine_paths(path, &["tsconfig.json"])))
         };
-        if name.contains(['*', ' ', ':']) {
+        if name.contains(['*', ' ', ':']) || name.starts_with("//") {
             return None;
         }
         if let Some(file) = find(&tspath::resolve_path(directory, &[name])) {
