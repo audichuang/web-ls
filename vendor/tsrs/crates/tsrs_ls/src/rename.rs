@@ -407,6 +407,11 @@ impl LanguageService {
             return result;
         }
 
+        // tsrs-only: what only the code of a built-in mapper declares, such as `$event`, is not written anywhere.
+        if symbol.declarations().iter().all(|&declaration| self.is_generated(declaration)) {
+            return Some(&diagnostics::YOU_CANNOT_RENAME_THIS_ELEMENT);
+        }
+
         // Cannot rename `default` as in `import { default as foo } from "./someModule"`
         if ast::is_identifier(node)
             && node.text() == "default"
@@ -422,6 +427,21 @@ impl LanguageService {
         }
 
         None
+    }
+}
+
+impl LanguageService {
+    // tsrs-only: whether a built-in mapper wrote the name of the declaration.
+    fn is_generated(&self, declaration: P<Node>) -> bool {
+        let file = ast::get_source_file_of_node(declaration).unwrap();
+        let is_mapped = Script::span_map(&file).is_some()
+            && file
+                .content_mapper()
+                .starts_with(tsrs_tsoptions::contentmappers::BUILTIN_MAPPER_PREFIX);
+        let Some(name) = ast::get_name_of_declaration(declaration).filter(|_| is_mapped) else {
+            return false;
+        };
+        self.rename_edit_range(&ReferenceEntry::new(EntryKind::Node, Some(name), None)).is_none()
     }
 }
 

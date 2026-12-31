@@ -29,6 +29,8 @@ They add:
 15. `tsrs_project`: a configuration that does not set `strict` gets `false` if a version of TypeScript before 6 is installed
 16. an end of `tsrs_lsp`'s server within seconds of the end of its input, a signal or `exit`, also if work goes on that does
    not look at its context
+17. renaming: the extension can refuse a rename, preparing one tries it, names that only a mapper wrote are refused, and
+    so is what the check of the first project refuses
 
 ## Change a patch
 

@@ -153,7 +153,11 @@ impl ReferenceEntry {
         self.lsp_range.take();
     }
 
-    fn new(kind: EntryKind, node: Option<P<Node>>, context: Option<P<Node>>) -> ReferenceEntry {
+    pub(crate) fn new(
+        kind: EntryKind,
+        node: Option<P<Node>>,
+        context: Option<P<Node>>,
+    ) -> ReferenceEntry {
         ReferenceEntry {
             kind,
             node,
