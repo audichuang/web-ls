@@ -14,6 +14,7 @@ use tsrs_scanner::get_token_pos_of_node;
 use tsrs_spanmap::{Feature, Kind};
 
 use crate::Output;
+use crate::angular::mentions;
 use crate::code::{Code, Span};
 use crate::expression::quoted;
 
@@ -42,6 +43,15 @@ type __VLS_Emits<O, K, D> = [O] extends [never] ? D : K extends keyof HTMLElemen
 type __VLS_Output<C extends string, N extends string, K extends string, D> = __VLS_Or<__VLS_OutputOf<__VLS_Each<__VLS_On<C>>, K>, __VLS_Emits<__VLS_OutputOf<__VLS_Each<__VLS_On<N>>, K>, K, D>>;
 type __VLS_Transform<T> = __VLS_Any<T> extends true ? any : __VLS_InstanceOf<__VLS_Entry<T>> extends { transform: infer F } ? F : any;
 declare function __VLS_accept<T>(value: T): void;
+type __VLS_Statics<E> = E extends { statics: infer S } ? S : E extends { type: infer S } ? S : any;
+type __VLS_ContextInputs<E> = __VLS_Any<E> extends true ? {} : E extends { context: infer M } ? M : {};
+declare function __VLS_contextGuard<T>(): __VLS_Any<__VLS_Entry<T>> extends true ? (directive: any, context: any) => context is any : __VLS_Entry<T> extends { context: object } ? __VLS_Statics<__VLS_Entry<T>> extends { ngTemplateContextGuard: infer G } ? G : (directive: any, context: any) => context is any : (directive: any, context: any) => context is any;
+declare function __VLS_contextOf<T>(): <D, X>(guard: (directive: D, context: any) => context is X) => (inputs: { [P in keyof __VLS_ContextInputs<__VLS_Entry<T>>]: __VLS_ContextInputs<__VLS_Entry<T>>[P] extends keyof D ? __VLS_Accepted<D[__VLS_ContextInputs<__VLS_Entry<T>>[P]]> : any }) => X;
+declare function __VLS_inputs<T>(): { [P in keyof __VLS_ContextInputs<__VLS_Entry<T>>]: any };
+type __VLS_Stop<T, K extends string> = __VLS_Any<__VLS_Entry<T>> extends true ? () => void : __VLS_Statics<__VLS_Entry<T>> extends { [P in `ngTemplateGuard_${K}`]: \"binding\" } ? () => never : () => void;
+declare function __VLS_guard<T, K extends string>(): __VLS_Any<__VLS_Entry<T>> extends true ? (directive: any, value: any) => boolean : __VLS_Statics<__VLS_Entry<T>> extends { [P in `ngTemplateGuard_${K}`]: infer G extends (...args: any) => any } ? G : (directive: any, value: any) => boolean;
+declare function __VLS_never(): never;
+declare const __VLS_shown: boolean;
 ";
 
 /// The type a template has for a selector. A name that is not declared would be slower: the checker compares it to every
@@ -133,18 +143,7 @@ fn decorated(file: P<SourceFile>, module: &str, code: &mut Code) {
             let is_own = template.strip_suffix(".html") == file.file_name().strip_suffix(".ts");
             let interface = template_interface(&template);
             let module = quoted(&format!("./{module}.js"));
-            // A generic class can only be extended with its type arguments, those without a default at least.
-            let required = class
-                .type_parameters()
-                .iter()
-                .filter(|p| p.as_type_parameter_declaration().default_type().is_none());
-            let class = match required.count() {
-                0 => format!("typeof import({module}).{name}"),
-                count => format!(
-                    "abstract new (...args: any) => import({module}).{name}<{}>",
-                    vec!["any"; count].join(", ")
-                ),
-            };
+            let class = format!("typeof import({module}).{name}");
             let owner = match (has_modifier(SyntaxKind::ExportKeyword), is_own) {
                 // Nothing outside of the module can name it.
                 (false, _) => String::new(),
@@ -193,7 +192,8 @@ fn decorated(file: P<SourceFile>, module: &str, code: &mut Code) {
             let module = quoted(&format!("./{module}.js"));
             let export = if is_default { "default" } else { name.text() };
             let types = format!("type: typeof import({module}).{export}");
-            push_class(code, file, name, &interfaces, &types, &members);
+            let context = context_inputs(class, || self::members(class).inputs);
+            push_class(code, file, name, &interfaces, &types, &members, context.as_deref());
         }
     }
 }
@@ -269,9 +269,20 @@ fn compiled(file: P<SourceFile>, base: &str, code: &mut Code) -> Option<()> {
         let types = format!(
             "type: abstract new () => import({module}).{exported}{parameters}; statics: typeof import({module}).{exported}"
         );
-        push_class(code, file, name, &interfaces, &types, &members);
+        let context = context_inputs(class, || {
+            let members =
+                compiled_members(*inputs).into_iter().map(|(public, member, _)| (public, member));
+            members.filter(|(_, member)| !is_accepting(class, member)).collect()
+        });
+        push_class(code, file, name, &interfaces, &types, &members, context.as_deref());
     }
     Some(())
+}
+
+/// Whether an input takes other types than the member has.
+fn is_accepting(class: P<SyntaxNode>, member: &str) -> bool {
+    let accepted = format!("ngAcceptInputType_{member}");
+    class.members().iter().any(|node| node.name().and_then(name_text) == Some(accepted.as_str()))
 }
 
 /// The type arguments of a class's `ɵcmp` or `ɵdir`.
@@ -438,6 +449,7 @@ fn push_class(
     interfaces: &[String],
     types: &str,
     members: &Members,
+    context: Option<&[(String, &'static str)]>,
 ) {
     let end = name.end().source_offset().unwrap_or_default() as usize;
     let span = Span::new(end - name.text().len().min(end), end);
@@ -454,7 +466,13 @@ fn push_class(
         push_members(code, &members.inputs);
         code.push(" }; outputs: {");
         push_members(code, &members.outputs);
-        code.push(" } };\n}\n");
+        code.push(" }");
+        if let Some(inputs) = context {
+            code.push("; context: {");
+            push_members(code, inputs);
+            code.push(" }");
+        }
+        code.push(" };\n}\n");
     }
 }
 
@@ -499,6 +517,42 @@ fn option(options: P<SyntaxNode>, name: &str) -> Option<P<SyntaxNode>> {
 
 fn string_option(options: P<SyntaxNode>, name: &str) -> Option<&'static str> {
     option(options, name).filter(|&value| ast::is_string_literal_like(value)).map(|v| v.text())
+}
+
+/// The inputs that the context of a structural directive can depend on, if its class says which type that has. None, too,
+/// if there can be a type parameter that the inputs known here do not tell: one of a base class, or one that no
+/// input is about. Inputs with a transform tell none, in Angular either.
+fn context_inputs(
+    class: P<SyntaxNode>,
+    inputs: impl FnOnce() -> Vec<(String, &'static str)>,
+) -> Option<Vec<(String, &'static str)>> {
+    let has_guard = class.members().iter().any(|member| {
+        member.kind() == SyntaxKind::MethodDeclaration
+            && member.name().is_some_and(|name| {
+                name.kind() == SyntaxKind::Identifier && name.text() == "ngTemplateContextGuard"
+            })
+    });
+    let inputs = has_guard.then(inputs)?;
+    let is_told = |parameter: &str| {
+        class.members().iter().any(|&member| {
+            let is_input = member
+                .name()
+                .is_some_and(|name| inputs.iter().any(|&(_, input)| input == name.text()));
+            is_input
+                && ast::get_source_file_of_node(member).is_some_and(|file| {
+                    let start = get_token_pos_of_node(member, file, false) as usize;
+                    let end = member.end().source_offset().unwrap_or_default() as usize;
+                    mentions(&file.text()[start..end], parameter)
+                })
+        })
+    };
+    let is_known = class.type_parameters().is_empty()
+        || ast::get_class_extends_heritage_element(class).is_none()
+            && class
+                .type_parameters()
+                .iter()
+                .all(|parameter| parameter.name().is_some_and(|name| is_told(name.text())));
+    is_known.then_some(inputs)
 }
 
 fn members(class: P<SyntaxNode>) -> Members {

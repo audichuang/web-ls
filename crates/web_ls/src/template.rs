@@ -5,7 +5,7 @@ use std::ops::Range;
 use tsrs_ls::LanguageService;
 use tsrs_lsproto::{self as lsproto, DocumentUri};
 use web_mapper::binding::{Problem, is_for_input, is_of_event, is_of_pipe};
-use web_mapper::is_pipe;
+use web_mapper::{Span, is_of_context, is_pipe, uses_of_context};
 
 use crate::data;
 use crate::document::Document;
@@ -73,6 +73,12 @@ const DOM_EVENTS: [&str; 47] = [
     "wheel",
 ];
 
+/// An assignment to a variable of the template. It is a mistake with any type, like those in the syntax (1000 to 1999).
+const READ_ONLY: i32 = 2588;
+
+/// What `[input]=""` is for the generated code, but not for Angular.
+const IDENTIFIER_EXPECTED: i32 = 1003;
+
 fn code(diagnostic: &lsproto::Diagnostic) -> i32 {
     diagnostic.code.as_ref().and_then(|code| code.integer).unwrap_or_default()
 }
@@ -97,6 +103,7 @@ pub fn filter(
         return;
     };
     let mut checks = None;
+    let mut uses = None;
     diagnostics.retain(|diagnostic| {
         let code = code(diagnostic);
         if !is_file && !in_inline_template(&document, diagnostic.range) {
@@ -110,13 +117,30 @@ pub fn filter(
             _ if NOT_ASSIGNABLE.contains(&code) => Problem::Value,
             _ => Problem::Other,
         };
+        let is_empty = is_empty_binding(&document, diagnostic.range);
+        if is_empty && code == IDENTIFIER_EXPECTED {
+            return false;
+        }
+        let (from, to) = offsets(&document, diagnostic.range);
+        let is_value = problem == Problem::Value || matches!(code, ARGUMENT_COUNT | 2555);
+        // The variables of structural directives have no types without `strictTemplates`, either.
+        let types = checks.get_or_insert_with(|| Checks::of(ls));
+        if is_empty && problem == Problem::Value && !types.inputs {
+            return false;
+        }
+        if !types.pipes && code != READ_ONLY && !(1000..2000).contains(&code) {
+            let uses = uses.get_or_insert_with(|| uses_of_context(file, &document.text));
+            let span = Span::new(from, to);
+            if is_of_context(uses, &document.text, span, is_value) {
+                return false;
+            }
+        }
         // Without a check of pipes one returns `any`, whatever its arguments. That a call has no parameter for what it
         // returns is a problem of the call.
-        let (start, end) = offsets(&document, diagnostic.range);
-        if (problem == Problem::Value || matches!(code, ARGUMENT_COUNT | 2555))
+        if !types.pipes
+            && is_value
             && !has_too_many_arguments(diagnostic)
-            && is_pipe(&document.text[start..end])
-            && !checks.get_or_insert_with(|| Checks::of(ls)).pipes
+            && is_pipe(&document.text[from..to])
         {
             return false;
         }
@@ -152,6 +176,20 @@ fn has_too_many_arguments(diagnostic: &lsproto::Diagnostic) -> bool {
     let numbers = message.split(|c: char| !c.is_ascii_digit());
     let mut numbers = numbers.filter_map(|number| number.parse::<u32>().ok()).rev();
     code(diagnostic) == ARGUMENT_COUNT && numbers.next() > numbers.next()
+}
+
+/// Whether the range is where the value of `[name]=""` would be.
+fn is_empty_binding(document: &Document, range: lsproto::Range) -> bool {
+    let (before, after) = document.text.split_at(offsets(document, range).0);
+    let after = after.trim_start();
+    ['"', '\''].iter().any(|&quote| {
+        let name =
+            before.trim_end().strip_suffix(quote).and_then(|b| b.trim_end().strip_suffix('='));
+        after.starts_with(quote)
+            && name
+                .map(str::trim_end)
+                .is_some_and(|name| name.ends_with(']') && !name.ends_with(")]"))
+    })
 }
 
 /// Whether a value does not fit because it can be `null` or `undefined` itself, not a part of it.
