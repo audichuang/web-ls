@@ -10,7 +10,7 @@ use crate::Workspace;
 use crate::document::Document;
 use crate::items::Items;
 use crate::project::Project;
-use crate::tailwind;
+use crate::tailwind::lists;
 
 pub fn is_word(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '-' | '_')
@@ -56,21 +56,27 @@ impl Workspace {
         Ok(self.items(document, offset, offset))
     }
 
+    /// Whether a class is written at the offset. What an expression compares with is not one.
+    pub(crate) fn is_in_class_list(document: &Document, offset: u32) -> bool {
+        lists::at(document, offset).is_some_and(|list| {
+            let before = &document.text[..list.start as usize];
+            !before.trim_end_matches(['"', '\'', '`', ' ']).ends_with("==")
+        })
+    }
+
     pub(crate) fn class_names(&self, document: &Document, offset: u32) -> Items {
-        // Utility names such as `md:hover:flex` and `w-1/2` are one word.
-        let before = &document.text[..offset as usize];
-        let start = before
-            .trim_end_matches(|c: char| !c.is_whitespace() && !matches!(c, '"' | '\'' | '`'))
-            .len() as u32;
+        // Utility names such as `md:hover:flex` and `[&_[stroke='#ccc']]:flex` are one word.
+        let from = lists::at(document, offset).map_or(offset, |list| list.start) as usize;
+        let before = &document.text[from..offset as usize];
+        let start = (from + before.trim_end_matches(|c: char| !c.is_whitespace()).len()) as u32;
         let mut items = self.items(document, start, offset);
         for name in self.index.defined_names(NameKind::Class, &document.path) {
             items.add(name, CompletionItemKind::CLASS);
         }
-        if self.uses_tailwind(&document.path) {
+        let typed = &document.text[start as usize..offset as usize];
+        if let Some(utilities) = self.utilities(&document.path, typed) {
             items.is_incomplete = true;
-            let theme = self.index.defined_names(NameKind::CustomProperty, &document.path);
-            let typed = &document.text[start as usize..offset as usize];
-            for utility in tailwind::complete(typed, &theme) {
+            for utility in utilities {
                 let kind = if utility.css.contains("var(--color-") {
                     CompletionItemKind::COLOR
                 } else {
@@ -96,6 +102,27 @@ impl Workspace {
         // The tree and the document can be different versions while the user types; TypeScript answers then.
         if file.text() != &*document.text {
             return None;
+        }
+        // Before what follows a dot: `py-1.5`. Other strings are TypeScript's, also those of an attribute's functions.
+        let token = tsrs_astnav::get_token_at_position(file, offset.saturating_sub(1));
+        let is_string = matches!(
+            token.kind(),
+            Kind::StringLiteral
+                | Kind::NoSubstitutionTemplateLiteral
+                | Kind::TemplateHead
+                | Kind::TemplateMiddle
+                | Kind::TemplateTail
+        );
+        let is_class = is_string
+            && ast::find_ancestor(token, |node| {
+                node.kind() == Kind::JsxAttribute || ast::is_function_like(node)
+            })
+            .is_some_and(|node| {
+                node.kind() == Kind::JsxAttribute
+                    && matches!(node.as_jsx_attribute().name.text(), "className" | "class")
+            });
+        if is_class && Self::is_in_class_list(document, offset) {
+            return Some(self.class_names(document, offset).response());
         }
         let start = word_start(&document.text, offset);
         let before = &document.text[..start as usize];
@@ -133,24 +160,6 @@ impl Workspace {
             }
             return Some(items.response());
         }
-
-        let token = tsrs_astnav::get_token_at_position(file, offset.saturating_sub(1));
-        let is_string = matches!(
-            token.kind(),
-            Kind::StringLiteral
-                | Kind::NoSubstitutionTemplateLiteral
-                | Kind::TemplateHead
-                | Kind::TemplateMiddle
-                | Kind::TemplateTail
-        );
-        let is_class = is_string
-            && ast::find_ancestor(token, |node| {
-                node.kind() == Kind::JsxAttribute || ast::is_function_like(node)
-            })
-            .is_some_and(|node| {
-                node.kind() == Kind::JsxAttribute
-                    && matches!(node.as_jsx_attribute().name.text(), "className" | "class")
-            });
-        is_class.then(|| self.class_names(document, offset).response())
+        None
     }
 }

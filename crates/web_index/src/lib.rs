@@ -7,9 +7,10 @@ mod script;
 
 use std::collections::VecDeque;
 use std::hash::Hasher;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 
+use memchr::memmem;
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use tsrs_core::tspath;
 use tsrs_vfs::{Entries, FS};
@@ -62,15 +63,21 @@ pub struct FileFacts {
     imports: Vec<Import>,
     /// The classes the file defines are visible only in it, or to scripts that import it.
     local_classes: bool,
+    /// A stylesheet that loads Tailwind or has a theme for it.
+    is_tailwind: bool,
     hash: u64,
 }
 
 impl FileFacts {
     fn new(path: Arc<str>, kind: FileKind, text: &str) -> FileFacts {
         let mut local_classes = false;
+        let mut is_tailwind = false;
         let (facts, imports) = match kind {
             FileKind::Style(dialect) => {
                 local_classes = is_css_module(&path);
+                is_tailwind = ["tailwind", "@theme"]
+                    .iter()
+                    .any(|name| memmem::find(text.as_bytes(), name.as_bytes()).is_some());
                 let sheet = css::parse(text, dialect);
                 let imports = sheet
                     .imports
@@ -93,7 +100,7 @@ impl FileFacts {
                 (facts, loaded(imports))
             }
         };
-        FileFacts { path, kind, facts, imports, local_classes, hash: hash(text) }
+        FileFacts { path, kind, facts, imports, local_classes, is_tailwind, hash: hash(text) }
     }
 
     fn defines_class(&self, name: &str) -> bool {
@@ -215,6 +222,10 @@ pub struct Index {
     postponed: Mutex<Postponed>,
     scanned: (Mutex<bool>, Condvar),
     closed: AtomicBool,
+    /// Counts the changes of stylesheets.
+    styles_version: AtomicU32,
+    /// Counts the changes of `package.json` files.
+    packages_version: AtomicU32,
 }
 
 impl Index {
@@ -227,6 +238,8 @@ impl Index {
             postponed: Mutex::default(),
             scanned: (Mutex::new(false), Condvar::new()),
             closed: AtomicBool::new(false),
+            styles_version: AtomicU32::new(0),
+            packages_version: AtomicU32::new(0),
         }
     }
 
@@ -290,6 +303,7 @@ impl Index {
     }
 
     fn finish_scan(&self) {
+        self.styles_version.fetch_add(1, Ordering::Release);
         *self.scanned.0.lock().unwrap() = true;
         self.scanned.1.notify_all();
     }
@@ -308,10 +322,48 @@ impl Index {
         self.finish_scan();
     }
 
+    /// A number that is another one after a stylesheet changed, also one of an installed package. Read it before what
+    /// is kept with it.
+    pub fn styles_version(&self) -> u32 {
+        self.refresh();
+        self.styles_version.load(Ordering::Acquire)
+    }
+
+    /// The same for `package.json` files.
+    pub fn packages_version(&self) -> u32 {
+        self.packages_version.load(Ordering::Acquire)
+    }
+
+    /// The stylesheets in the directory that load Tailwind or have a theme for it.
+    pub fn tailwind_files(&self, directory: &str) -> Vec<Arc<str>> {
+        self.styles(directory, |file| file.is_tailwind)
+    }
+
+    /// The stylesheets in the directory that import others.
+    pub fn importing_styles(&self, directory: &str) -> Vec<Arc<str>> {
+        self.styles(directory, |file| {
+            matches!(file.kind, FileKind::Style(_)) && !file.imports.is_empty()
+        })
+    }
+
+    fn styles(&self, directory: &str, is_wanted: impl Fn(&FileFacts) -> bool) -> Vec<Arc<str>> {
+        self.refresh();
+        let state = self.state.read().unwrap();
+        let is_inside = |path: &str| {
+            path.strip_prefix(directory)
+                .is_some_and(|rest| rest.starts_with('/') || directory == "/")
+        };
+        let files = state.files.values();
+        files
+            .filter(|file| is_wanted(file) && is_inside(&file.path))
+            .map(|file| Arc::clone(&file.path))
+            .collect()
+    }
+
     /// The text of an open document replaces the file's.
     pub fn set_overlay(&self, path: &str, text: Arc<str>) {
-        self.note(path);
         self.overlays.lock().unwrap().insert(path.into(), Overlay { text, stale: true });
+        self.note(path);
     }
 
     pub fn remove_overlay(&self, path: &str) {
@@ -324,11 +376,18 @@ impl Index {
     }
 
     pub fn file_changed(&self, path: &str) {
-        if FileKind::from_path(path).is_some()
-            && !path.split('/').any(|part| SKIPPED_DIRECTORIES.contains(&part))
-        {
-            self.note(path);
+        if path.ends_with("/package.json") {
+            self.packages_version.fetch_add(1, Ordering::Release);
+        }
+        let Some(kind) = FileKind::from_path(path) else {
+            return;
+        };
+        if !path.split('/').any(|part| SKIPPED_DIRECTORIES.contains(&part)) {
             self.changed.lock().unwrap().insert(path.into());
+            self.note(path);
+        } else if matches!(kind, FileKind::Style(_)) {
+            // Others can import it.
+            self.styles_version.fetch_add(1, Ordering::Release);
         }
     }
 
@@ -348,15 +407,21 @@ impl Index {
 
     /// Brings the index up to date with edits. Every query starts with it.
     fn refresh(&self) {
-        let mut paths: Vec<Box<str>> = self.changed.lock().unwrap().drain().collect();
+        // Held until the end: another query must not answer before these are read, nor read an older text after them.
+        let mut changed = self.changed.lock().unwrap();
+        let mut paths: Vec<Box<str>> = changed.drain().collect();
         #[expect(clippy::iter_over_hash_type, reason = "the files are indexed independently")]
         for (path, overlay) in self.overlays.lock().unwrap().iter_mut() {
             if std::mem::take(&mut overlay.stale) {
                 paths.push(path.clone());
             }
         }
-        for path in paths {
-            self.update(&path);
+        for path in &paths {
+            self.update(path);
+        }
+        if paths.iter().any(|path| matches!(FileKind::from_path(path), Some(FileKind::Style(_)))) {
+            // After the change itself, so that nobody keeps what was before it.
+            self.styles_version.fetch_add(1, Ordering::Release);
         }
         self.read_postponed();
     }
