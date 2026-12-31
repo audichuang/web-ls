@@ -1700,15 +1700,13 @@ fn target_of_events() {
         found.sort();
         found
     };
-    let of_others = ["18047 $event.target", "18047 $event.target", "2339 value", "2339 value"];
+    // The target of the last one is the document.
     let mut expected = vec!["2322 count", "2339 nope", "2339 nope"];
-    expected.extend(of_others);
+    expected.extend(["18047 $event.target", "2339 value", "2339 value"]);
     expected.sort_unstable();
     assert_eq!(run(&core), expected);
-    let mut expected = vec!["2339 nope", "2339 nope", "2339 value"];
-    expected.extend(of_others);
-    expected.extend(["18047 $event.target", "18047 $event.target"]);
-    expected.sort_unstable();
+    let mut expected = vec!["18047 $event.target"; 4];
+    expected.extend(["2339 nope", "2339 nope", "2339 value", "2339 value", "2339 value"]);
     assert_eq!(run(DECLARATIONS), expected);
 }
 

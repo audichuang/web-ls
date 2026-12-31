@@ -8,7 +8,7 @@ use crate::angular_selector::{Selector, parse};
 use crate::angular_types::{
     bare, classes, compiled_arguments, compiled_exports, compiled_members, constant, decorator,
     export_names, list_members, members, name_text, option, property, string_option, string_type,
-    templates_of, text_of,
+    templates_of, text_of, value,
 };
 
 /// Lists of lists beyond this are not read: one can have itself.
@@ -560,7 +560,7 @@ fn hosts(file: P<SourceFile>, options: P<SyntaxNode>) -> Option<Vec<AngularHost>
     if property(options, "hostDirectives").is_none() {
         return Some(Vec::new());
     }
-    let list = option(options, "hostDirectives").map(constant)?;
+    let list = value(options, "hostDirectives")?;
     if list.kind() != SyntaxKind::ArrayLiteralExpression {
         return None;
     }

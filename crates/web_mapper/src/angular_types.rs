@@ -118,7 +118,7 @@ type __VLS_Parent<E, S> = E extends { parent: infer P } ? P extends { named: inf
 type __VLS_Named<M, K> = K extends string ? M extends { [Q in K]: infer N extends string } ? N : never : never;
 type __VLS_Of<E, L extends string, K, S = never> = E extends { [P in L]: infer M } & { name: infer Q } ? __VLS_Or<__VLS_Named<M, K>, Exclude<__VLS_Of<__VLS_Parent<E, S | Q>, L, K, S | Q>, M[keyof M]>> : never;
 type __VLS_Unclear<E, S = never> = E extends { unclear: infer U; inputs: infer M; name: infer Q } ? U | Exclude<__VLS_Unclear<__VLS_Parent<E, S | Q>, S | Q>, M[keyof M]> : never;
-type __VLS_Taken<E, I, M, A> = M extends string ? E extends { accepted: { [P in M]: infer A } } ? A : M extends __VLS_Unclear<E> ? __VLS_Passed<E, M> : E extends { statics: { [P in `ngAcceptInputType_${M}`]: infer A } } ? A : M extends keyof I & keyof A ? __VLS_Kept<A[M], I[M]> : __VLS_Accepted<__VLS_Hidden<I, M>> : never;
+type __VLS_Taken<E, I, M, A> = M extends string ? E extends { accepted: { [P in M]: infer A } } ? A : E extends { statics: { [P in `ngAcceptInputType_${M}`]: infer A } } ? A : M extends __VLS_Unclear<E> ? __VLS_Passed<E, M> : M extends keyof I & keyof A ? __VLS_Kept<A[M], I[M]> : __VLS_Accepted<__VLS_Hidden<I, M>> : never;
 type __VLS_Hidden<I, M> = unknown extends I[M] ? any : I[M];
 type __VLS_Passed<E, M extends string, S = never> = E extends { accepted: { [P in M]: infer A } } ? A : E extends { unclear: infer U; name: infer Q } ? M extends U ? never : __VLS_Passed<__VLS_Parent<E, S | Q>, M, S | Q> : never;
 type __VLS_Kept<A, V> = __VLS_Any<A> extends true ? V : [A] extends [import(\"@angular/core\").InputSignalWithTransform<any, any>] ? __VLS_Accepted<V> : V;
@@ -533,6 +533,10 @@ fn decorated(file: P<SourceFile>, module: &str, options: Options, code: &mut Cod
                             }
                             interfaces_of(&selectors, is_component)
                         }
+                        // It can be on any element.
+                        None if options.is_some_and(|own| property(own, "selector").is_some()) => {
+                            exports_of("Plain", &["all"], &[])
+                        }
                         None => exports_of("Hosted", &exported, &[]),
                     };
                     Class {
@@ -548,12 +552,15 @@ fn decorated(file: P<SourceFile>, module: &str, options: Options, code: &mut Cod
                         parent: parent(file, class, &is_directive),
                     }
                 }
-                // One with the same name as that of the project would hide its type.
-                "Pipe" if own_token(file.file_name()).is_some() => continue,
+                // One of a test would hide the type of the project's that has the same name.
                 "Pipe" => Class {
                     name,
                     interfaces: text("name")
-                        .map(|name| (interface("Pipe", name), Vec::new()))
+                        .map(|name| match own_token(file.file_name()) {
+                            Some(own) => interface("Pipe", &format!("{name}{own}")),
+                            None => interface("Pipe", name),
+                        })
+                        .map(|interface| (interface, Vec::new()))
                         .into_iter()
                         .collect(),
                     types,
@@ -809,7 +816,7 @@ pub fn list_members(
     members: &mut Members,
 ) {
     let listed = |name| {
-        let list = option(options, name).map(bare);
+        let list = value(options, name);
         let list = list.filter(|list| list.kind() == SyntaxKind::ArrayLiteralExpression);
         list.map_or_else(Vec::new, |list| list.elements().to_vec()).into_iter().map(bare)
     };
@@ -834,7 +841,7 @@ pub fn list_members(
         }
     }
     let count = property(options, "inputs").map_or(0, |_| {
-        let list = option(options, "inputs").map(bare);
+        let list = value(options, "inputs");
         let list = list.filter(|list| list.kind() == SyntaxKind::ArrayLiteralExpression);
         list.map_or(usize::MAX, |list| list.elements().len())
     });
@@ -859,7 +866,7 @@ pub fn list_members(
     members.inputs.extend(inputs.into_iter().map(|(public, member, _)| (public, member)));
     let count = members.outputs.len();
     members.outputs.extend(listed("outputs").filter_map(text).map(parts));
-    let is_all = option(options, "outputs").map(bare).is_none_or(|list| {
+    let is_all = value(options, "outputs").is_none_or(|list| {
         list.kind() == SyntaxKind::ArrayLiteralExpression
             && list.elements().len() == members.outputs.len() - count
     });
@@ -1069,6 +1076,7 @@ fn accepted_type(
     let accepted = format!("ngAcceptInputType_{member}");
     let mut getter = None;
     let mut setter = None;
+    let mut is_hidden = false;
     for &node in class.members() {
         let Some(name) = node.name().and_then(name_text) else {
             continue;
@@ -1076,6 +1084,10 @@ fn accepted_type(
         if name == accepted {
             return Some(format!("(typeof {class_type})[{}]", quoted(name)));
         }
+        is_hidden |= name == member
+            && node.modifier_nodes().iter().any(|own| {
+                matches!(own.kind(), SyntaxKind::ProtectedKeyword | SyntaxKind::PrivateKeyword)
+            });
         if name == member && node.kind() == SyntaxKind::SetAccessor {
             setter = node.parameters().first().and_then(|value| value.type_node());
         } else if name == member && node.kind() == SyntaxKind::GetAccessor {
@@ -1107,6 +1119,10 @@ fn accepted_type(
     // The instance tells what a type parameter is.
     if count > 0 && text_of(file, getter) == text_of(file, setter) {
         return None;
+    }
+    // Angular does not assign to one that a template cannot use, but takes its type.
+    if is_hidden && !known.has_access && count == 0 {
+        return Some(format!("{class_type}[{}]", quoted(member)));
     }
     if let Some(setter) = known.outside(file, class, setter) {
         return Some(setter);
@@ -1323,7 +1339,7 @@ fn hosts_of(
         return Vec::new();
     }
     let unknown = || Host::new(file, None, Default::default(), is_directive);
-    let list = option(options, "hostDirectives").map(bare);
+    let list = value(options, "hostDirectives");
     let Some(list) = list.filter(|list| list.kind() == SyntaxKind::ArrayLiteralExpression) else {
         return vec![unknown()];
     };
@@ -1546,12 +1562,17 @@ pub fn property(options: P<SyntaxNode>, name: &str) -> Option<P<SyntaxNode>> {
 
 /// The text of an option, which can be a constant of the file.
 pub fn string_option(options: P<SyntaxNode>, name: &str) -> Option<&'static str> {
+    let value = value(options, name)?;
+    ast::is_string_literal_like(value).then(|| value.text())
+}
+
+/// The value of an option, or of the constant of the file that it is.
+pub fn value(options: P<SyntaxNode>, name: &str) -> Option<P<SyntaxNode>> {
     let own = property(options, name)?;
-    let value = constant(match own.kind() {
+    Some(constant(match own.kind() {
         SyntaxKind::ShorthandPropertyAssignment => own.name()?,
         _ => own.initializer()?,
-    });
-    ast::is_string_literal_like(value).then(|| value.text())
+    }))
 }
 
 /// The value of a constant of the file, or else the expression itself.

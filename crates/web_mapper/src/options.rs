@@ -71,8 +71,9 @@ impl Options {
                 && option("fullTemplateTypeCheck") == Some(true);
         let or_strict = |name| option(name).unwrap_or(is_strict);
         // `strictTemplates` does not turn these on.
-        let is_new = version.is_none_or(|version| version >= (22, 3, 0));
-        let is_on = |name| is_new && option(name) == Some(true);
+        let is_on = |name, since| {
+            version.is_none_or(|version| version >= since) && option(name) == Some(true)
+        };
         let all = [
             (Self::INPUTS, or_strict("strictInputTypes")),
             (Self::NULLS, or_strict("strictNullInputTypes")),
@@ -94,9 +95,9 @@ impl Options {
             ),
             (Self::WHOLE_CHAINS, version.is_none_or(|version| version >= (22, 1, 2))),
             (Self::ONE_COMPONENT, version.is_none_or(|version| version >= (22, 0, 0))),
-            (Self::TEMPLATES, is_on("strictNgTemplateTypes")),
-            (Self::UNKNOWN_ELEMENTS, is_on("strictUnknownElements")),
-            (Self::UNKNOWN_EVENTS, is_on("strictUnclaimedEventNames")),
+            (Self::TEMPLATES, is_on("strictNgTemplateTypes", (22, 3, 0))),
+            (Self::UNKNOWN_ELEMENTS, is_on("strictUnknownElements", (22, 3, 0))),
+            (Self::UNKNOWN_EVENTS, is_on("strictUnclaimedEventNames", (22, 2, 0))),
         ];
         Options(all.iter().filter(|(_, is_on)| *is_on).fold(0, |bits, (option, _)| bits | option.0))
     }

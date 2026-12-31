@@ -43,7 +43,7 @@ type __VLS_Dom<K extends string> = K extends keyof HTMLElementTagNameMap ? HTMLE
 declare function __VLS_each<T>(list: T): __VLS_Any<T> extends true ? any[] : NonNullable<T> extends Iterable<infer U> ? U[] : any[];
 type __VLS_List<T> = __VLS_Any<typeof __VLS_Class> extends true ? T extends Iterable<any> ? T : any : T;
 declare function __VLS_misused(value: () => void): any;
-declare function __VLS_target<K extends keyof HTMLElementTagNameMap>(target: unknown): asserts target is typeof import(\"@angular/core\") extends { ɵassertType: any } ? HTMLElementTagNameMap[K] : unknown;
+declare function __VLS_target<T>(target: unknown): asserts target is typeof import(\"@angular/core\") extends { ɵassertType: any } ? T : unknown;
 type __VLS_ClassOf<C> = C extends abstract new (...args: any) => infer I ? abstract new () => I : C;
 type __VLS_Common = typeof import(\"@angular/common\");
 type __VLS_Pipe<K extends string> = __VLS_Common extends { [P in K]: new (...args: any) => { transform: infer F } } ? F : any;
@@ -938,7 +938,7 @@ impl<'a> Writer<'a> {
             let is_typed = self.options.has(Options::FULL);
             let after = pipe_before(self.source, pipe).filter(|_| is_typed);
             if let Some(name) = after {
-                let helper = format!("__VLS_pipe_after<{}>()(", lookup("Pipe", name));
+                let helper = format!("__VLS_pipe_after<{}>()(", self.pipe_type(name));
                 self.code.mapped(&helper, start, Kind::ATOM, Feature::None);
                 self.code.push(" ");
             }
@@ -951,7 +951,7 @@ impl<'a> Writer<'a> {
                 self.code.mapped("(", start, Kind::ATOM, Feature::None);
                 if is_typed {
                     let name = if is_identifier(name) { name } else { "" };
-                    let pipe = lookup("Pipe", name);
+                    let pipe = self.pipe_type(name);
                     self.code.push(&format!("{{}} as __VLS_Transform<{pipe}>"));
                 } else {
                     self.code.push("{} as any");
@@ -2101,12 +2101,11 @@ impl<'a> Writer<'a> {
         self.code.push("\n__VLS_nothing;\n");
     }
 
-    /// Writes the function for an event whose `$event` is a `kind`. The target is the element `tag`, if there is one.
-    fn handler(&mut self, kind: &str, tag: Option<&str>, value: Span) {
+    /// Writes the function for an event whose `$event` is a `kind`. The target is a `target`, if that is known.
+    fn handler(&mut self, kind: &str, target: Option<&str>, value: Span) {
         self.code.push(&format!("(($event: {kind}) => {{\n"));
-        if let Some(tag) = tag {
-            let tag = quoted(&tag.to_ascii_lowercase());
-            self.code.push(&format!("__VLS_target<{tag}>($event.target);\n"));
+        if let Some(target) = target {
+            self.code.push(&format!("__VLS_target<{target}>($event.target);\n"));
         }
         for (guard, at) in self.guards.clone() {
             if is_hidden(&guard, &self.declared[at..]) {
@@ -2121,6 +2120,18 @@ impl<'a> Writer<'a> {
         self.is_handler = false;
         self.end(value, "}");
         self.code.push(");\n");
+    }
+
+    /// The class of a pipe, which in a test can be one of the same file.
+    fn pipe_type(&self, name: &str) -> String {
+        let all = lookup("Pipe", name);
+        match &self.own {
+            Some(own) => {
+                let own = quoted(&interface("Pipe", &format!("{name}{own}")));
+                format!("__VLS_Or<__VLS_On<{own}>, {all}>")
+            }
+            None => all,
+        }
     }
 
     /// The type of an event that is not the output of a class.
@@ -2168,14 +2179,20 @@ impl<'a> Writer<'a> {
             .and_then(|event| event.strip_suffix(')'))
             .or_else(|| text.strip_prefix("on-"));
         if let Some(event) = event {
-            let output = quoted(event);
-            // Without content it can only be the element itself. Angular knows that since 20.2.
+            // In `(window:resize)` it is an output of the element's classes, too.
+            let (elsewhere, public) = event.split_once(':').unwrap_or(("", event));
+            let output = quoted(public);
+            // Without content it can only be what listens. Angular knows that since 20.2.
             let tag = element.tag.text(source);
             let has_target = self.options.has(Options::EVENTS)
                 && is_void(tag)
-                && !event.contains(':')
                 && mentions(value.text(source), "target");
             let is_custom = is_own_name(tag);
+            let target = match elsewhere {
+                "window" => "Window & typeof globalThis".to_string(),
+                "document" => "Document".to_string(),
+                _ => format!("HTMLElementTagNameMap[{}]", quoted(&tag.to_ascii_lowercase())),
+            };
             let own = self.event(event, tag);
             let output_type =
                 if self.options.has(Options::OUTPUTS) { "__VLS_Output" } else { "__VLS_AnyOutput" };
@@ -2186,7 +2203,7 @@ impl<'a> Writer<'a> {
                 self.member("__VLS_Component", name, 0);
             }
             let kind = format!("{output_type}<__VLS_Component, __VLS_Directives, {output}, {own}>");
-            self.handler(&kind, has_target.then_some(tag), value);
+            self.handler(&kind, has_target.then_some(&*target), value);
         } else if text.starts_with('[') || text.starts_with("bind-") {
             // An animation can be named without a state.
             if !value.text(source).trim().is_empty() || !text.starts_with("[@") {

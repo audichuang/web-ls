@@ -895,3 +895,37 @@ export class Second { text = ''; count = 1 }
         ]
     );
 }
+
+#[test]
+fn a_template_of_components_with_other_directives_of_the_same_name() {
+    let row = |name: &str| {
+        format!(
+            "import {{ Component, Directive, Input }} from '@angular/core'
+@Directive({{ selector: '[row]' }}) export class Row {{ @Input({{ required: true }}) {name} = 1 }}
+@Component({{ selector: 'app-{name}', templateUrl: './row.html', imports: [Row] }}) export class Of{name} {{}}
+"
+        )
+    };
+    let (user, item) = (row("user"), row("item"));
+    let core = format!("{CORE}{LATEST}");
+    let files = [
+        ("page.html", ""),
+        ("row.html", "/*|*/<p row></p>\n"),
+        ("row.ts", &*user),
+        ("b.ts", &*item),
+    ];
+    let project = project(&core, "", "", &files);
+    let report: tsrs_lsproto::RelatedFullDocumentDiagnosticReport =
+        project.typed(tsrs_lsproto::Method::TEXT_DOCUMENT_DIAGNOSTIC, "");
+    project.close();
+    let messages = report.items.iter().filter_map(|item| item.message.string.as_deref());
+    let mut messages: Vec<&str> = messages.collect();
+    messages.sort_unstable();
+    assert_eq!(
+        messages,
+        [
+            "Required input 'item' from directive Row must be specified. Error occurs in the template of component Ofitem.",
+            "Required input 'user' from directive Row must be specified.",
+        ]
+    );
+}

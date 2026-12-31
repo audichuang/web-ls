@@ -573,3 +573,52 @@ const OUT = ['sent']; const NAMES = OUT.concat()
         assert_eq!(found, expected, "{template}");
     }
 }
+
+#[test]
+fn declarations_that_angular_reads_further() {
+    let source = |template: &str| {
+        // Which elements it is on is not known, so others can be on any.
+        let more = if template.contains("picker") { ", Picker" } else { "" };
+        format!(
+            "import {{ Component, Directive, EventEmitter, Input, Output }} from '@angular/core'
+export type Text = string
+@Directive() export class Sends {{ @Output() change = new EventEmitter<number>() }}
+const HOSTS = [{{ directive: Sends, outputs: ['change'] }}]; const outputs = ['valueChange']
+@Component({{ selector: 'app-box', template: '', hostDirectives: HOSTS }}) export class Box {{}}
+@Component({{ selector: 'app-step', template: '', outputs }})
+export class Step {{ @Input() value = 0; valueChange = new EventEmitter<number>() }}
+@Directive() export class Base {{ @Input() get off(): boolean {{ return false }} set off(v: boolean) {{}} }}
+@Component({{ selector: 'app-heir', template: '' }}) export class Heir extends Base {{ static ngAcceptInputType_off: boolean | '' }}
+@Directive({{ selector: '[pick' + 'er]' }}) export class Picker {{ @Output() picked = new EventEmitter<number>() }}
+@Component({{ selector: 'app-kid', template: '' }}) export class Kid {{
+  @Input() protected get amount(): number {{ return 1 }}
+  protected set amount(v: Text) {{}}
+  @Output() resize = new EventEmitter<number>()
+}}
+@Directive({{ selector: 'map-pin[own]' }}) export class Pin {{}}
+@Directive({{ selector: '[act]', hostDirectives: [Pin] }}) export class Act {{}}
+@Directive({{ selector: 'marquee[pace]', host: {{ '[scrollAmount]': '1' }} }}) export class Pace {{}}
+@Component({{ imports: [Box, Step, Heir, Kid, Act, Pace{more}], template: `/*|*/{template}` }})
+export class Page {{ n = 1; text = ''; num(n: number) {{}}; flag(b: boolean) {{}} }}
+"
+        )
+    };
+    let options =
+        r#"{"strictTemplates":true,"strictUnknownElements":true,"strictUnclaimedEventNames":true}"#;
+    let with = |template: &str, version| errors(project(&source(template), version, options));
+    for (template, expected) in [
+        ("<app-box (change)='num($event)' /><app-step [(value)]='n' /><app-heir off />", vec![]),
+        ("<app-box (change)='text = $event' />", vec!["2322 text"]),
+        ("<button picker (picked)='num($event)'></button>", vec![]),
+        ("<app-kid [amount]='1' (window:resize)='num($event)' />", vec![]),
+        ("<app-kid [amount]='text' />", vec!["2345 text"]),
+        ("<input (document:visibilitychange)='flag($event.target.hidden)'>", vec![]),
+        ("<map-pin act></map-pin>", vec![]),
+        ("<map-pin></map-pin>", vec!["8001 map-pin"]),
+    ] {
+        assert_eq!(with(template, "22.4.0"), expected, "{template}");
+    }
+    let event = "<app-box (noOne)='n = 1' />";
+    assert_eq!(with(event, "22.1.0"), [""; 0]);
+    assert_eq!(with(event, "22.2.0"), ["8030 noOne"]);
+}

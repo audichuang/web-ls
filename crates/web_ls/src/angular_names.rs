@@ -161,6 +161,8 @@ struct Members {
     /// Whether there can be other inputs, and other outputs.
     is_open: bool,
     has_other_outputs: bool,
+    /// The elements that its selectors and those of its host directives name.
+    tags: Vec<String>,
 }
 
 /// A class or a group in the facts of a file.
@@ -392,6 +394,10 @@ impl Reader<'_> {
             exported: class.exported.iter().flatten().map(|name| (name.clone(), false)).collect(),
             has_other_exports: class.exported.is_none(),
             is_open: class.is_open,
+            tags: {
+                let tokens = class.selectors.iter().flat_map(|own| &own.tokens);
+                tokens.filter(|token| is_element(token)).cloned().collect()
+            },
         };
         let key = (place.file.addr(), place.at);
         if around.contains(&key) {
@@ -412,6 +418,7 @@ impl Reader<'_> {
             let members = self.members(&directive, around, hosted);
             result.is_open |= members.is_open && !is_around;
             result.has_other_outputs |= members.has_other_outputs && !is_around;
+            result.tags.extend(members.tags);
             result.outputs.extend(members.outputs.into_iter().filter(|(_, is_host)| *is_host));
             result.outputs.extend(host.outputs.iter().map(|(public, _)| (public.clone(), true)));
             result.has_other_exports |= members.has_other_exports;
@@ -716,9 +723,8 @@ fn check(
     let classes: Vec<&Usable> = scope.classes.iter().filter(is_match).collect();
     // Several can be on it, a component or not.
     let is_known = if options.has(Options::UNKNOWN_ELEMENTS) {
-        let has_tag =
-            |own: &AngularSelector| own.tokens.iter().any(|token| token.eq_ignore_ascii_case(tag));
-        classes.iter().any(|class| class.name.is_some() || class.selectors.iter().any(has_tag))
+        let is_tag = |own: &String| own.eq_ignore_ascii_case(tag);
+        classes.iter().any(|class| class.name.is_some() || class.members.tags.iter().any(is_tag))
     } else {
         !classes.is_empty()
     };
@@ -892,8 +898,9 @@ impl Workspace {
             for &(span, name) in names {
                 let property = property_of(name);
                 let is_missing = |tag: &&&str| {
-                    let is_allowed =
-                        tag.contains(':') || own.schemas.is_custom && tag.contains('-');
+                    let is_allowed = tag.contains(':')
+                        || own.schemas.is_custom && tag.contains('-')
+                        || OLD_ELEMENTS.contains(tag);
                     !is_allowed && !dom.has(tag, property)
                 };
                 if !OLD_PROPERTIES.contains(&name)
@@ -1009,7 +1016,8 @@ impl Workspace {
                 }
                 if at > 0 {
                     for (span, code, mut text) in problems.split_off(known) {
-                        let is_same = |own: &(Span, i32, String)| own.0 == span && own.1 == code;
+                        let is_same =
+                            |own: &(Span, i32, String)| *own == (span, code, text.clone());
                         if !problems[first..].iter().any(is_same) {
                             let _ = write!(text, "{OTHER_COMPONENT}{class}.");
                             problems.push((span, code, text));

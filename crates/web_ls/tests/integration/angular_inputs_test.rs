@@ -196,7 +196,7 @@ export class KidStub { @Input() num: unknown; @Input() stub = 1; @Output() picke
 export class Only { @Input() num = 1 }
 @Pipe({ name: 'shout' })
 export class ShoutPipeStub { transform(value: unknown): any { return value } }
-@Component({ template: '<app-only [num]=\"text\" /><app-kid [stub]=\"text\" (picked)=\"num = $event\" />' })
+@Component({ template: '<app-only [num]=\"text\" /><app-kid [stub]=\"text\" (picked)=\"num = $event\" />{{ (num | shout).own }}' })
 export class Host { text = ''; num = 1 }
 ";
     let config =
