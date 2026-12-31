@@ -9,7 +9,7 @@ categories.workspace = true
 keywords.workspace = true
 repository.workspace = true
 readme.workspace = true
-description = "Language server for TypeScript, JavaScript, stylesheets and markup"
+description = "Language server for TypeScript, JavaScript, React (JSX), Vue 2 and 3, Svelte, Astro, Angular, HTML, CSS, SCSS, Less and Tailwind CSS"
 
 [lints]
 workspace = true

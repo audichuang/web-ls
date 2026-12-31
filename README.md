@@ -1,7 +1,8 @@
 # web-ls
 
-One language server for TypeScript, JavaScript, stylesheets, HTML, and Vue, Svelte, Astro and Angular templates. It is
-built on [tsrs](https://github.com/oxc-project/tsrs), a Rust port of the TypeScript 7 compiler and language server.
+One language server for TypeScript, JavaScript, React (JSX), Vue 2 and 3, Svelte, Astro, Angular, HTML, CSS, SCSS, Less
+and Tailwind CSS, and for `package.json` and `tsconfig.json`. It is built on
+[tsrs](https://github.com/oxc-project/tsrs), a Rust port of the TypeScript 7 compiler and language server.
 
 [What it does and doesn't do](docs/FEATURES.md) · [How it uses tsrs](docs/TSRS.md)
 
