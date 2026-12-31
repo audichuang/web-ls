@@ -285,6 +285,104 @@ fn adds_super_call() {
 }
 
 #[test]
+fn adds_missing_properties() {
+    const TITLE: &str = "Add missing properties";
+    const TYPES: &str = "enum E { X, Y }\ninterface O { a: number; b: string; c?: number; d: boolean; e: E; f: 'x' | 'y'; g: string | null; h: { i: number }; j: (k: string) => void; 'l-m': number[] }\ninterface P { a: number; b: string }\ndeclare function f(p: P): void;\n";
+    let cases = [
+        (
+            "export const o: O = {\n  a: 1, // One.\n};\n",
+            "export const o: O = {\n  a: 1, // One.\n  b: \"\",\n  d: false,\n  e: E.X,\n  f: \"x\",\n  g: \"\",\n  h: {\n    i: 0\n  },\n  j: (k) => {\n    throw new Error(\"Function not implemented.\");\n  },\n  \"l-m\": [],\n};\n",
+        ),
+        ("export const p: P = { a: 1 };\n", "export const p: P = { a: 1, b: \"\" };\n"),
+        ("export const p: P = {};\n", "export const p: P = {\n  a: 0,\n  b: \"\"\n};\n"),
+        (
+            "export const p: P = {\n  a: 1 // One.\n};\n",
+            "export const p: P = {\n  a: 1, // One.\n  b: \"\"\n};\n",
+        ),
+        ("f({ b: 'x' });\n", "f({ b: 'x', a: 0 });\n"),
+        (
+            "type Q = { next: Q; '中-文': number };\nexport const q: Q = {};\n",
+            "type Q = { next: Q; '中-文': number };\nexport const q: Q = {\n  next: {\n    next: undefined,\n    \"中-文\": 0\n  },\n  \"中-文\": 0\n};\n",
+        ),
+        (
+            "export const q: { p: P } = { p: { a: 1 } };\n",
+            "export const q: { p: P } = { p: { a: 1, b: \"\" } };\n",
+        ),
+        (
+            "export function g(): P { return { a: 1 }; }\n",
+            "export function g(): P { return { a: 1, b: \"\" }; }\n",
+        ),
+        (
+            "export const g = (): P => ({ a: 1 });\n",
+            "export const g = (): P => ({ a: 1, b: \"\" });\n",
+        ),
+        (
+            "export let p: P | undefined;\np = { a: 1 };\n",
+            "export let p: P | undefined;\np = { a: 1, b: \"\" };\n",
+        ),
+        (
+            "export const p = { a: 1 } satisfies P;\n",
+            "export const p = { a: 1, b: \"\" } satisfies P;\n",
+        ),
+    ];
+    for (source, expected) in cases {
+        let expected = format!("{TYPES}{expected}");
+        assert_fixes(&[(TITLE, &format!("{TYPES}{source}"), Some(&expected))]);
+    }
+    assert_fixes(&[
+        (TITLE, "export const o: { a: {}; b: number } = {\n  a: {}", None),
+        (
+            TITLE,
+            "class A<T> { a?: T }\nexport const o: { a: A<number> } = {};\n",
+            Some("class A<T> { a?: T }\nexport const o: { a: A<number> } = {\n  a: new A()\n};\n"),
+        ),
+        (
+            TITLE,
+            "class A { private constructor() {} }\nexport const o: { a: A } = {};\n",
+            Some(
+                "class A { private constructor() {} }\nexport const o: { a: A } = {\n  a: undefined\n};\n",
+            ),
+        ),
+        (
+            TITLE,
+            "type U = { k: 'a' } | { k: 'b'; x: number; y: number };\nexport const u: U = { x: 1 };\n",
+            Some(
+                "type U = { k: 'a' } | { k: 'b'; x: number; y: number };\nexport const u: U = { x: 1, k: \"b\", y: 0 };\n",
+            ),
+        ),
+        (
+            TITLE,
+            "class A {}\nexport const o: { a: typeof A; b: A } = {};\n",
+            Some(
+                "class A {}\nexport const o: { a: typeof A; b: A } = {\n  a: undefined,\n  b: new A()\n};\n",
+            ),
+        ),
+        // Nothing is missing in the text: the type of the variable is wrong.
+        (
+            TITLE,
+            &format!("{TYPES}declare const x: {{ a: number }};\nexport const p: P = x;\n"),
+            None,
+        ),
+        (
+            TITLE,
+            "type U = { k: 'a'; x: number; y: number } | { k: 'b'; z: number };\nexport const u: U = { k: 'a' };\n",
+            Some(
+                "type U = { k: 'a'; x: number; y: number } | { k: 'b'; z: number };\nexport const u: U = { k: 'a', x: 0, y: 0 };\n",
+            ),
+        ),
+        (
+            TITLE,
+            "export const o: { a: number; b: { n: number } } = { a: 1, /* c */ };\n",
+            Some(
+                "export const o: { a: number; b: { n: number } } = {\n  a: 1, /* c */\n  b: {\n    n: 0\n  }\n};\n",
+            ),
+        ),
+        (TITLE, "export const o: { a: number } = { get a(): string { return 'b'; } };\n", None),
+        (TITLE, "export const o: { a: number } = {", None),
+    ]);
+}
+
+#[test]
 fn declares_method() {
     const TITLE: &str = "Declare method";
     assert_fixes(&[
@@ -341,4 +439,12 @@ fn declares_method() {
             Some("export class A {\n  static n: number;\n  static m() { this.n = 1; }\n}\n"),
         ),
     ]);
+}
+
+/// The value of an attribute is no object literal.
+#[test]
+fn problem_of_an_attribute() {
+    let file = "/*|*/declare namespace JSX { interface Element {} interface IntrinsicElements { p: { a: { b: number } } } }\nexport const p = <p a=\"b\" />;\n";
+    let config = r#"{"compilerOptions":{"jsx":"preserve","strict":true}}"#;
+    assert_eq!(fix(&[("a.tsx", file), ("tsconfig.json", config)], "Add missing properties"), None);
 }
