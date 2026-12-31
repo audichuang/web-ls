@@ -8,6 +8,7 @@
 //! list that uses the script's variable itself. Features that need a type look at the first, features that look for
 //! the declaration or other uses at the second.
 
+pub mod events;
 mod markup;
 mod script;
 mod template;

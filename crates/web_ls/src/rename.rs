@@ -2,13 +2,14 @@
 
 use tsrs_lsp::extension::Dispatch;
 use tsrs_lsproto::{self as lsproto, Error, Json, Method, RequestMessage, Value};
-use web_mapper::{camelize, capitalize, is_native};
+use web_index::is_plain_script;
+use web_mapper::{Events, Outside, camelize, capitalize, events, is_native};
 use web_syntax::Span;
 use web_syntax::markup::{self, Language};
 
 use crate::Workspace;
 use crate::angular::rename::IN_PACKAGE;
-use crate::angular::{balanced, rename::Target};
+use crate::angular::rename::Target;
 use crate::document::Document;
 use crate::features::failed;
 use crate::imports::imports;
@@ -98,8 +99,13 @@ pub fn finish(
     adjust(workspace, edit);
     workspace.complete_names(edit)?;
     for (uri, edits) in edit.changes.iter_mut().flatten() {
-        let document = crate::path_of(uri).and_then(|path| workspace.document(&path));
-        if let Some(document) = document.filter(|own| own.language == Some(Language::Vue)) {
+        let document = crate::path_of(uri).and_then(|path| {
+            if is_plain_script(&path) {
+                return Some(workspace.other_document(&path, workspace.index.text(&path)?));
+            }
+            workspace.document(&path).filter(|own| own.language == Some(Language::Vue))
+        });
+        if let Some(document) = document {
             check_events(workspace, &document, edits)?;
         }
         let mut ranges: Vec<_> = edits.iter().map(|edit| edit.range).collect();
@@ -119,48 +125,129 @@ fn check_events(
     edits: &[lsproto::TextEdit],
 ) -> Result<(), String> {
     let text = &*document.text;
-    let declared = text.find("defineEmits").and_then(|at| {
-        let open = at + "defineEmits".len() + 1;
-        let content = balanced(text.get(open..)?)?;
-        Some(open..open + content.len())
-    });
+    let is_component = document.language == Some(Language::Vue);
+    let mut declared = None;
     for edit in edits {
         let (start, end) = offsets(document, edit.range);
-        if text[..start].ends_with("v-model:") {
+        if is_component && text[..start].ends_with("v-model:") {
             return Err(format!("'v-model:{}' also needs an event.", &text[start..end]));
         }
-        if !declared.as_ref().is_some_and(|declared| declared.contains(&start)) {
+        let name = text[start..end].trim_matches(['"', '\'']);
+        let files = workspace.index.files_with_extension(".vue").into_iter();
+        let files = files.filter_map(|path| Some((workspace.index.text(&path)?, path)));
+        // Most names are not of events, and to read what the scripts declare takes longer.
+        let pages: Vec<_> = files.filter(|(text, _)| has_listener(text, name)).collect();
+        if pages.is_empty() {
             continue;
         }
-        let name = text[start..end].trim_matches(['"', '\'']);
-        for path in workspace.index.files_with_extension(".vue") {
-            let text = workspace.index.text(&path);
-            if text.is_some_and(|text| listens(workspace, &path, &text, name, document)) {
-                return Err(format!("'{name}' is an event that {path} listens to."));
+        let declared = declared.get_or_insert_with(|| events(text, is_component));
+        let owners = declared.iter().filter(|own| own.names.iter().any(|own| own.contains(&start)));
+        for component in components_with(workspace, &document.path, owners) {
+            for (text, path) in &pages {
+                if listens(workspace, path, text, name, &component) {
+                    return Err(format!("'{name}' is an event that {path} listens to."));
+                }
             }
         }
     }
     Ok(())
 }
 
-/// Whether an element that can be the component has a listener for the event.
-fn listens(
+/// The components that have the events of a script, also through types of other files.
+fn components_with<'a>(
     workspace: &Workspace,
     path: &str,
-    text: &str,
-    event: &str,
-    component: &Document,
-) -> bool {
-    let event = camelize(event);
+    owners: impl Iterator<Item = &'a Events>,
+) -> Vec<String> {
+    let mut components = Vec::new();
+    let mut types = Vec::new();
+    for own in owners {
+        match &own.owner {
+            None => components.push(path.to_string()),
+            Some(name) => types.push((name.clone(), path.to_string())),
+        }
+    }
+    if types.is_empty() {
+        return components;
+    }
+    let index = &workspace.index;
+    let mut files: Vec<String> =
+        index.files_with_extension(".vue").iter().map(ToString::to_string).collect();
+    files.extend(index.plain_scripts().iter().map(ToString::to_string));
+    files.retain(|path| !path.contains("/node_modules/"));
+    let mut next = 0;
+    while let Some((name, from)) = types.get(next).cloned() {
+        next += 1;
+        for path in files.iter().filter(|path| **path != from) {
+            let Some(text) = index.text(path).filter(|text| text.contains(&*name)) else {
+                continue;
+            };
+            for own in events(&text, !is_plain_script(path)) {
+                let is_from =
+                    |own: &Outside| own.name == name && !is_another(workspace, path, own, &from);
+                if !own.outside.iter().any(is_from) {
+                    continue;
+                }
+                match own.owner {
+                    None => components.push(path.clone()),
+                    Some(name) => {
+                        let found = (name, path.clone());
+                        if !types.contains(&found) {
+                            types.push(found);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    components
+}
+
+/// Whether a script imports a type of this name that another file than `from` declares.
+fn is_another(workspace: &Workspace, path: &str, own: &Outside, from: &str) -> bool {
+    workspace.module(path, &own.specifier).is_some_and(|(file, text)| {
+        file != from
+            && events(&text, !is_plain_script(&file))
+                .iter()
+                .any(|declared| declared.owner.as_ref() == Some(&own.name))
+    })
+}
+
+/// Whether the attribute listens to the event. `v-model:name` does to `update:name`.
+fn is_listener(attribute: &str, event: &str) -> bool {
+    let is_name = |own: &str, name: &str| {
+        camelize(own.split('.').next().unwrap_or_default()) == camelize(name)
+    };
+    if let Some(own) = attribute.strip_prefix('@').or_else(|| attribute.strip_prefix("v-on:")) {
+        return is_name(own, event);
+    }
+    let model = event.strip_prefix("update:");
+    model.zip(attribute.strip_prefix("v-model")).is_some_and(|(name, own)| {
+        match own.strip_prefix(':') {
+            Some(own) => is_name(own, name),
+            None => name == "modelValue" && (own.is_empty() || own.starts_with('.')),
+        }
+    })
+}
+
+/// Whether the text can have a listener for the event.
+fn has_listener(text: &str, event: &str) -> bool {
+    ["@", "v-on:", "v-model"].iter().any(|mark| {
+        text.match_indices(mark).any(|(at, _)| {
+            let own = &text[at..];
+            let is_end = |c: char| c.is_whitespace() || matches!(c, '=' | '>' | '/');
+            is_listener(&own[..own.find(is_end).unwrap_or(own.len())], event)
+        })
+    })
+}
+
+/// Whether an element that can be the component has a listener for the event.
+fn listens(workspace: &Workspace, path: &str, text: &str, event: &str, component: &str) -> bool {
     let imported = imports(text);
     markup::parse(text, Language::Vue).elements.iter().any(|element| {
         let tag = element.tag.text(text);
-        let has_listener = element.attributes.iter().any(|own| {
-            let own = own.name.text(text);
-            let name = own.strip_prefix('@').or_else(|| own.strip_prefix("v-on:"));
-            name.is_some_and(|name| camelize(name.split('.').next().unwrap_or_default()) == event)
-        });
-        if !has_listener || is_native(tag) {
+        let mut attributes = element.attributes.iter();
+        if !attributes.any(|own| is_listener(own.name.text(text), event)) || is_native(tag) {
             return false;
         }
         let camel = camelize(tag);
@@ -170,7 +257,7 @@ fn listens(
             // One whose declaration is not known can be this one.
             Some(name) => workspace
                 .declared(path, name)
-                .is_none_or(|own| *own.file == *component.path || !own.file.ends_with(".vue")),
+                .is_none_or(|own| *own.file == *component || !own.file.ends_with(".vue")),
             None => true,
         }
     })

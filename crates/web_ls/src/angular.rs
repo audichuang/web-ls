@@ -102,7 +102,7 @@ impl Cache {
 }
 
 /// The text up to the bracket that closes the one before it. Strings can hold anything.
-pub fn balanced(text: &str) -> Option<&str> {
+fn balanced(text: &str) -> Option<&str> {
     let mut depth = 0;
     let mut quote = None;
     let mut is_escaped = false;
@@ -310,7 +310,7 @@ fn pipe(
 
 /// Whether the text at an offset is in a comment, which starts after a space, a bracket or a comma: `https://` and
 /// `image/*` are none.
-fn is_commented(text: &str, at: usize) -> bool {
+pub fn is_commented(text: &str, at: usize) -> bool {
     let before = &text[..at];
     let is_start = |before: &str| {
         !before.ends_with(|c: char| !c.is_whitespace() && !matches!(c, '{' | '(' | ',' | ';'))
