@@ -1,6 +1,8 @@
 //! Runs the server in-process on a virtual project. `/*|*/` marks the cursor; `/*<*/` and `/*>*/` a selection.
 
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tsrs_lsproto::{self as lsproto, DocumentUri, Json, Method, ResponseMessage, Value};
 use tsrs_vfs::FS;
@@ -32,6 +34,7 @@ pub struct Project {
     end: usize,
     /// The edits the server asked the client to apply.
     applied: Arc<Mutex<Vec<lsproto::WorkspaceEdit>>>,
+    published: Receiver<lsproto::PublishDiagnosticsParams>,
 }
 
 fn position(text: &str, offset: usize) -> lsproto::Position {
@@ -118,6 +121,12 @@ impl Project {
             })
         });
         let (client, close) = new_lsp_client(options, Some(answer));
+        let (publish, published) = channel();
+        *client.on_server_notification.lock().unwrap() = Some(Box::new(move |req| {
+            if req.method == lsproto::TEXT_DOCUMENT_PUBLISH_DIAGNOSTICS_INFO.method {
+                let _ = publish.send(req.unmarshal_params().unwrap());
+            }
+        }));
         let (response, _) = client.send_request(
             lsproto::INITIALIZE_INFO,
             lsproto::InitializeParams::from_json(
@@ -129,8 +138,17 @@ impl Project {
         client.send_notification(lsproto::INITIALIZED_INFO, lsproto::InitializedParams::default());
         client.server.init_complete().wait();
         extension.wait_until_indexed();
-        let project =
-            Project { client, close, fs, files: project_files, path, start, end, applied };
+        let project = Project {
+            client,
+            close,
+            fs,
+            files: project_files,
+            path,
+            start,
+            end,
+            applied,
+            published,
+        };
         let text = project.text(&project.path).to_string();
         project.client.send_notification(
             lsproto::TEXT_DOCUMENT_DID_OPEN_INFO,
@@ -166,6 +184,21 @@ impl Project {
 
     pub fn uri(&self) -> DocumentUri {
         DocumentUri(format!("file://{}", self.path))
+    }
+
+    /// The codes of the problems that the server reports for a file without a request.
+    pub fn published(&self, name: &str) -> Vec<i32> {
+        let path = format!("/p/{name}");
+        loop {
+            let params = self
+                .published
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the server published nothing");
+            if params.uri.file_name() == path && !params.diagnostics.is_empty() {
+                let codes = params.diagnostics.iter();
+                return codes.filter_map(|item| item.code.as_ref()?.integer).collect();
+            }
+        }
     }
 
     /// Writes or removes a file on disk, as another program does.
