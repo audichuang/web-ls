@@ -441,10 +441,217 @@ fn declares_method() {
     ]);
 }
 
+#[test]
+fn removes_unused_parameter() {
+    const TITLE: &str = "Remove unused";
+    assert_fixes(&[
+        (
+            TITLE,
+            "declare const mark: any;\n@mark class A { constructor(a: number, public b: number) {} }\ndeclare function make(c: new (a: number, b: number) => A): A;\nmake(A);\n",
+            None,
+        ),
+        (
+            TITLE,
+            "declare const mark: any;\n@mark class A { constructor(a: number) {} }\ndeclare function inject<T>(c: new (...a: any[]) => T): T;\ninject(A);\n",
+            Some(
+                "declare const mark: any;\n@mark class A { constructor() {} }\ndeclare function inject<T>(c: new (...a: any[]) => T): T;\ninject(A);\n",
+            ),
+        ),
+        (
+            TITLE,
+            "class A { constructor(a: number, public b: number) {} }\nexport const C = A.bind(null, 0);\n",
+            None,
+        ),
+        (
+            TITLE,
+            "declare function read<T>(o: { f: (a: T) => void }): T;\nexport const n = read({ f: (a: number) => {} });\n",
+            None,
+        ),
+        (
+            TITLE,
+            "const f = function g(a: number, b: number): number { return b ? g(0, b - 1) : 0; };\nf(0, 3);\n",
+            None,
+        ),
+        (
+            TITLE,
+            "function f({ b }: { b: number }, a: number) { return b; }\nf({ b: 1 }, 2);\n",
+            Some("function f({ b }: { b: number }) { return b; }\nf({ b: 1 });\n"),
+        ),
+        (TITLE, "function f(a: number, b = arguments.length) { return b; }\nf(1);\n", None),
+        (
+            TITLE,
+            "declare const mark: any;\n@mark class A { constructor(a: number, public b: number) {} }\nconst C = A;\nnew C(1, 2);\n",
+            None,
+        ),
+        (
+            TITLE,
+            "declare const mark: any;\n@mark class A { constructor(a: number) {} }\nexport const all = [A];\n",
+            Some(
+                "declare const mark: any;\n@mark class A { constructor() {} }\nexport const all = [A];\n",
+            ),
+        ),
+        (
+            TITLE,
+            "declare function read<T>(f: (a: T) => void): T;\nexport const n = read((a: number) => {});\n",
+            None,
+        ),
+        (
+            TITLE,
+            "declare function read<T>(f: (a: T[]) => void): T;\nexport const n = read((a: number[]) => {});\n",
+            None,
+        ),
+        (
+            TITLE,
+            "declare function map<T>(f: (a: number, b: number) => T): T;\nmap((a, b: number) => a);\n",
+            Some("declare function map<T>(f: (a: number, b: number) => T): T;\nmap((a) => a);\n"),
+        ),
+        (
+            TITLE,
+            "export const f: (a: number) => number = a => 1;\n",
+            Some("export const f: (a: number) => number = () => 1;\n"),
+        ),
+        (TITLE, "function f(a: number,) {}\nf(1,);\n", Some("function f() {}\nf();\n")),
+        (TITLE, "let n = 0;\nfunction f(a = ++n) {}\nf();\n", None),
+        (
+            TITLE,
+            "declare const mark: any;\nclass A { constructor(@mark a?: number) {} }\nnew A();\n",
+            None,
+        ),
+        (TITLE, "let n = 0;\nfunction f(a: any) {}\nf({ b: ++n });\n", None),
+        (
+            TITLE,
+            "function f(a: any) {}\nf({ b: 1, c: [2], d() {} });\n",
+            Some("function f() {}\nf();\n"),
+        ),
+        (
+            TITLE,
+            "function f(this: void, a: number, b: number) { return b; }\nf(1, 2);\n",
+            Some("function f(this: void, b: number) { return b; }\nf(2);\n"),
+        ),
+        (TITLE, "function f(a: number) { return arguments[0]; }\nf(1);\n", None),
+        (
+            TITLE,
+            "class A { constructor(a: number, public b: number) {} }\nconst C = A;\nnew C(1, 2);\n",
+            None,
+        ),
+        (TITLE, "const f = ((a: number) => 1) satisfies (a: number) => number;\nf(1);\n", None),
+        (
+            TITLE,
+            "const f = { g: (a: number) => 1 } satisfies { g(a: number): number };\nf.g(1);\n",
+            None,
+        ),
+        (TITLE, "function f<T>(a: T): T[] { return []; }\nf(1);\n", None),
+        (
+            TITLE,
+            "export function f(a: number, b: string) { return b; }\nf(1, 'x');\n",
+            Some("export function f(b: string) { return b; }\nf('x');\n"),
+        ),
+        // Callbacks get their arguments from elsewhere: only the last can go.
+        (
+            TITLE,
+            "declare function each(f: (a: number, b: number) => void): void;\neach((a, b) => { a; });\n",
+            Some(
+                "declare function each(f: (a: number, b: number) => void): void;\neach((a) => { a; });\n",
+            ),
+        ),
+        (
+            TITLE,
+            "declare function each(f: (a: number, b: number) => void): void;\neach((a, b) => { b; });\n",
+            None,
+        ),
+        (
+            TITLE,
+            "declare function each(f: (a: number) => void): void;\nfunction g(a: number) {}\neach(g);\n",
+            None,
+        ),
+        (
+            TITLE,
+            "const f = (a: number, b: number) => b;\nf(1, 2);\n",
+            Some("const f = (b: number) => b;\nf(2);\n"),
+        ),
+        (
+            TITLE,
+            "class A { constructor(a: number, private b: string) {} }\nclass B extends A { constructor() { super(1, 'x'); } }\nnew A(2, 'y');\nnew B();\n",
+            Some(
+                "class A { constructor(private b: string) {} }\nclass B extends A { constructor() { super('x'); } }\nnew A('y');\nnew B();\n",
+            ),
+        ),
+        // Another class decides about the parameters.
+        (
+            TITLE,
+            "class A { m(a: number) { a; } }\nexport class B extends A { m(a: number) {} }\n",
+            None,
+        ),
+        (
+            TITLE,
+            "class A { m(a: number) {} }\nexport class B extends A { m(a: number) { a; } }\n",
+            None,
+        ),
+        (
+            TITLE,
+            "interface I { n(): void }\nexport class B implements I { n() {} m(a: number) {} }\n",
+            Some("interface I { n(): void }\nexport class B implements I { n() {} m() {} }\n"),
+        ),
+        // The argument does something.
+        (TITLE, "declare function g(): number;\nfunction f(a: number) {}\nf(g());\n", None),
+        (TITLE, "function f(...a: number[]) {}\nf(1, 2);\n", None),
+        (TITLE, "(function (a: number) {})(1);\n", None),
+        (TITLE, "function f(a: number) {}\n(f as any).call(null, 1);\n", None),
+        // The result is the callback itself, and called with an argument.
+        (
+            TITLE,
+            "declare function same<T extends (...a: any[]) => any>(f: T): T;\nsame((a: number) => {})(1);\n",
+            None,
+        ),
+        (
+            TITLE,
+            "declare function same<T extends (...a: any[]) => any>(f: T): T;\nfunction f(a: number) {}\nsame(f)(1);\n",
+            None,
+        ),
+        (
+            TITLE,
+            "declare function map<T>(f: (a: number, b: number) => T): T;\nmap((a, b) => a);\n",
+            Some("declare function map<T>(f: (a: number, b: number) => T): T;\nmap((a) => a);\n"),
+        ),
+        (TITLE, "export class A { set a(b: number) {} }\n", None),
+    ]);
+}
+
 /// The value of an attribute is no object literal.
 #[test]
 fn problem_of_an_attribute() {
     let file = "/*|*/declare namespace JSX { interface Element {} interface IntrinsicElements { p: { a: { b: number } } } }\nexport const p = <p a=\"b\" />;\n";
     let config = r#"{"compilerOptions":{"jsx":"preserve","strict":true}}"#;
     assert_eq!(fix(&[("a.tsx", file), ("tsconfig.json", config)], "Add missing properties"), None);
+}
+
+/// A template calls the method, too.
+#[test]
+fn removes_unused_parameter_of_component() {
+    const PAGE: &str = "<button (click)=\"save(1)\">a</button>";
+    const CHANGED: &str = "<button (click)=\"save()\">a</button>";
+    for option in ["templateUrl: './user.html'".to_string(), format!("template: '{PAGE}'")] {
+        let class = format!(
+            "import {{ Component }} from '@angular/core'\n@Component({{ {option} }})\nexport class User {{ /*|*/save(a: number) {{}} }}\n"
+        );
+        let project = Project::new(&[
+            ("package.json", r#"{"dependencies":{"@angular/core":"^20.0.0"}}"#),
+            (
+                "node_modules/@angular/core/index.d.ts",
+                "export declare function Component(options: any): (target: any) => any\n",
+            ),
+            ("user.html", if option.contains("Url") { PAGE } else { "" }),
+            ("user.ts", &class),
+        ]);
+        let report: lsproto::RelatedFullDocumentDiagnosticReport =
+            project.typed(Method::TEXT_DOCUMENT_DIAGNOSTIC, "");
+        let diagnostics = tsrs_core::json::marshal(&report.items.to_json()).unwrap();
+        let actions = project.code_actions("quickfix", &diagnostics);
+        let action = actions.into_iter().find(|action| action.title == "Remove unused 'a'");
+        let edits = project.apply(action.expect("no fix").edit.unwrap());
+        project.close();
+        let edited: String = edits.into_iter().map(|(_, text)| text).collect();
+        assert!(edited.contains(CHANGED), "{edited}");
+        assert!(edited.contains("save() {}"), "{edited}");
+    }
 }
