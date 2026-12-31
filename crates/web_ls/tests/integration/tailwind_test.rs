@@ -216,6 +216,69 @@ fn swatches() {
     }
 }
 
+/// The problems of the file as the text they are at, their code and message.
+fn problems(files: &[(&str, &str)]) -> Vec<String> {
+    let project = Project::new(files);
+    let report: lsproto::RelatedFullDocumentDiagnosticReport =
+        project.typed(Method::TEXT_DOCUMENT_DIAGNOSTIC, "");
+    let items =
+        report.items.into_iter().filter(|item| item.source.as_deref() == Some("tailwindcss"));
+    let shown = items.map(|item| {
+        let code = item.code.unwrap().string.unwrap();
+        format!("{}: {code}: {}", project.marked(item.range), item.message.string.unwrap())
+    });
+    let shown = shown.collect();
+    project.close();
+    shown
+}
+
+#[test]
+fn conflicts() {
+    let two = [
+        "p-2: cssConflict: 'p-2' applies the same CSS properties as 'p-4'.",
+        "p-4: cssConflict: 'p-4' applies the same CSS properties as 'p-2'.",
+    ];
+    for (name, source) in [
+        ("a.html", "/*|*/<p class=\"p-2 flex p-4\"></p>\n"),
+        ("a.html", "/*|*/<p [ngClass]=\"b ? 'p-2 p-4' : 'p-3'\"></p>\n"),
+        ("a.vue", "/*|*/<template><p class=\"p-2 p-4\" /></template>\n"),
+        ("a.tsx", "/*|*/const a = <p className=\"p-2 p-4\" />;\n"),
+        ("b.css", "/*|*/.b { @apply p-2 p-4; }\n"),
+    ] {
+        assert_eq!(problems(&[PACKAGE, THEMED, IMPORTED, (name, source)]), two, "{source}");
+        assert!(problems(&[(name, source)]).is_empty(), "{source}");
+        assert!(problems(&[PACKAGE, (name, source)]).is_empty(), "{source}");
+    }
+    for classes in [
+        "p-2 md:p-4",
+        "p-2 px-4",
+        "text-red-500 text-sm",
+        "text-sm leading-4",
+        "border border-red-500",
+        "unknown unknown",
+        "shadow-sm shadow-red-500",
+    ] {
+        let source = format!("/*|*/<p class=\"{classes}\"></p>\n");
+        let found = problems(&[PACKAGE, THEMED, IMPORTED, ("a.html", &source)]);
+        assert!(found.is_empty(), "{classes}: {found:?}");
+    }
+    // Tailwind's own with what a stylesheet adds to them.
+    let theme = (
+        "app.css",
+        "@import \"tailwindcss\";\n@utility w-4 { height: 1rem }\n@utility twice { top: 0 }\n@utility twice { left: 0 }\n\
+         @utility both { top: 0; left: 0 }\n\
+         @utility m-* { & > a { margin: --value(integer)px } & > b { margin: --value([length]) } }\n",
+    );
+    for (classes, count) in [("size-4 w-4", 2), ("twice both", 2), ("m-4 m-[3px]", 0)] {
+        let source = format!("/*|*/<p class=\"{classes}\"></p>\n");
+        let found = problems(&[PACKAGE, theme, ("a.html", &source)]);
+        assert_eq!(found.len(), count, "{classes}: {found:?}");
+    }
+    let old = ("package.json", r#"{ "devDependencies": { "tailwindcss": "^3.4.0" } }"#);
+    let found = problems(&[old, THEME, ("a.html", "/*|*/<p class=\"p-2 p-4\"></p>\n")]);
+    assert!(found.is_empty(), "{found:?}");
+}
+
 #[test]
 fn families() {
     let theme = (
@@ -261,6 +324,9 @@ fn families() {
         let found = complete(&[PACKAGE, theme, ("a.html", &source)]);
         assert!(found.iter().any(|(name, _)| name == expected), "{typed}: {found:?}");
     }
+    let source = "/*|*/<p class=\"pace-2 pace-4 glow-brand\"></p>\n";
+    let found = problems(&[PACKAGE, theme, ("a.html", source)]);
+    assert_eq!(found.len(), 2, "{found:?}");
 }
 
 #[test]
@@ -292,6 +358,113 @@ fn hover_of_own_classes() {
 }
 
 #[test]
+fn canonical_names() {
+    for (class, better) in [
+        ("p-[16px]", "p-4"),
+        ("md:hover:mt-[0.5rem]", "md:hover:mt-2"),
+        ("w-[calc(1rem+4px)]", "w-5"),
+        ("aspect-[2/0.5]", "aspect-2/0.5"),
+        ("bg-[var(--primary)]", "bg-(--primary)"),
+        ("bg-[#FFF]", "bg-white"),
+        ("bg-(--surface)", "bg-surface"),
+        ("bg-black/[0.5]", "bg-black/50"),
+        ("text-red-500/100", "text-red-500"),
+        ("rounded-[2px]", "rounded-xs"),
+        ("[padding:16px]", "p-4"),
+        ("[color:var(--a)]/50", "text-(--a)/50"),
+        ("[transform:none]", "transform-none"),
+        ("!flex", "flex!"),
+        ("[&:first-child]:flex", "first:flex"),
+        ("[@media_(width>=48rem)]:flex", "md:flex"),
+        ("data-[open]:flex", "data-open:flex"),
+        ("start-4", "inset-s-4"),
+        ("break-words", "wrap-break-word"),
+        ("flex-shrink", "shrink"),
+        ("bg-gradient-to-r", "bg-linear-to-r"),
+    ] {
+        let source = format!("/*|*/<p class=\"flex-1 {class}\"></p>\n");
+        let message = format!(
+            "{class}: suggestCanonicalClasses: The class `{class}` can be written as `{better}`"
+        );
+        assert_eq!(problems(&[PACKAGE, THEMED, IMPORTED, ("a.html", &source)]), [message]);
+    }
+    for class in [
+        "p-4",
+        "rounded",
+        "p-[13.3px]",
+        "bg-(--primary)",
+        "w-[calc(100%-1px)]",
+        "data-[a_b]:flex",
+        "text-[theme(colors.red.500)]",
+        "[&>p]:flex",
+        "bg-[#123]",
+    ] {
+        let source = format!("/*|*/<p class=\"{class}\"></p>\n");
+        let found = problems(&[PACKAGE, THEMED, IMPORTED, ("a.html", &source)]);
+        assert!(found.is_empty(), "{class}: {found:?}");
+    }
+}
+
+#[test]
+fn blocked_classes() {
+    let theme = ("app.css", "@import \"tailwindcss\";\n@source not inline(\"m-1 table\");\n");
+    let html = ("a.html", "/*|*/<p class=\"m-1 m-2 table\"></p>\n");
+    let expected = ["m-1", "table"].map(|class| {
+        format!(
+            "{class}: usedBlocklistedClass: The class \"{class}\" will not be generated as it has been blocklisted"
+        )
+    });
+    assert_eq!(problems(&[PACKAGE, theme, html]), expected);
+}
+
+#[test]
+fn rules() {
+    let css = "invalidTailwindDirective: '@tailwind";
+    let removed = "is no longer available in v4. Use";
+    let path = "invalidConfigPath:";
+    let config = "does not exist in your theme config.";
+    let directory = "invalidSourceDirective: The source directive requires a path to a directory.";
+    for (rule, expected) in [
+        ("@tailwind utilities;", None),
+        ("@tailwind utilities source(none);", None),
+        ("@tailwind base;", Some(format!("base: {css} base' {removed} '@import \"tailwindcss/preflight\"' instead."))),
+        ("@tailwind components;", Some(format!("components: {css} components' {removed} '@tailwind utilities' instead."))),
+        ("@tailwind foo;", Some("foo: invalidTailwindDirective: 'foo' is not a valid value.".to_string())),
+        ("@source \"../**/*.html\"; @source not './a';", None),
+        ("@source inline(\"{hover:,}p-{1,2}\");", None),
+        ("@source \"\";", Some(format!("\"\": {directory}"))),
+        ("@source x;", Some("x: invalidSourceDirective: `@source x;` is invalid.".to_string())),
+        ("@source none;", Some("none: invalidSourceDirective: `@source none;` is not valid. Did you mean to use `source(none)` on an `@import`?".to_string())),
+        ("@import \"./b.css\" source(no);", Some("no: invalidSourceDirective: `source(no)` is invalid. Did you mean `source(none)`?".to_string())),
+        ("@source \"C:\\\\x\";", Some("\"C:\\\\x\": invalidSourceDirective: POSIX-style paths are required with `source(…)` but `C:\\x` is a Windows-style path.".to_string())),
+        ("@screen md { a { color: red } }", Some(format!("md: invalidScreen: The screen 'md' {config}"))),
+        ("@variant dark (&:is(.dark *));", Some("@variant: deprecatedAtRule: `@variant` is deprecated for defining custom variants. Use `@custom-variant` instead.".to_string())),
+        ("a { @variant dark { color: red } }", None),
+        ("a { color: theme(colors.red.500); width: theme('spacing[1.5]') }", None),
+        ("a { color: theme(colors.leaf / 50%, red); width: theme(height.screen) }", None),
+        ("a { color: --theme(--color-leaf); width: theme(--spacing) }", None),
+        ("a { color: theme(colors.red.555) }", Some(format!("colors.red.555: {path} 'colors.red.555' {config}"))),
+        ("a { color: theme(nope) }", Some(format!("nope: {path} 'nope' {config}"))),
+        ("a { color: theme(--color-lea) }", Some(format!("--color-lea: {path} '--color-lea' does not exist in your theme. Did you mean '--color-leaf'?"))),
+        ("a { color: theme(--unlike-any-other-name) }", Some(format!("--unlike-any-other-name: {path} '--unlike-any-other-name' does not exist in your theme."))),
+        ("/* a { color: theme(nope) } @source x; */", None),
+    ] {
+        for (name, source) in [
+            ("b.css", format!("/*|*/{rule}\n")),
+            ("b.vue", format!("/*|*/<template><p /></template>\n<style>{rule}</style>\n")),
+        ] {
+            let found = problems(&[PACKAGE, THEMED, IMPORTED, (name, &source)]);
+            assert_eq!(found, Vec::from_iter(expected.clone()), "{source}");
+            assert!(problems(&[(name, &source)]).is_empty(), "{source}");
+        }
+    }
+    // A script can add to the theme.
+    let scripted = ("app.css", "@import \"tailwindcss\";\n@config \"./a.js\";\n");
+    let found = problems(&[PACKAGE, scripted, ("b.css", "/*|*/a { color: theme(nope) }\n")]);
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
 fn color_presentations() {
     let color = r#"{"red":1,"green":0,"blue":0,"alpha":1}"#;
     for (class, expected) in [
@@ -319,10 +492,104 @@ fn color_presentations() {
 }
 
 #[test]
+fn fixes() {
+    for (name, source, title, expected) in [
+        (
+            "a.html",
+            "<p class=\"p-/*|*/2 flex p-4\"></p>\n",
+            "Delete 'p-4'",
+            "<p class=\"p-2 flex\"></p>\n",
+        ),
+        (
+            "a.html",
+            "<p class=\"p-2 p-4 flex p-6 p-/*|*/8\"></p>\n",
+            "Delete 'p-2', 'p-4' and 'p-6'",
+            "<p class=\"flex p-8\"></p>\n",
+        ),
+        (
+            "a.tsx",
+            "const a = <p className=\"p-/*|*/2 flex p-4\" />;\n",
+            "Delete 'p-4'",
+            "const a = <p className=\"p-2 flex\" />;\n",
+        ),
+        (
+            "a.html",
+            "<p class=\"flex p-/*|*/[16px]\"></p>\n",
+            "Replace with 'p-4'",
+            "<p class=\"flex p-4\"></p>\n",
+        ),
+        (
+            "b.css",
+            "a { color: theme(--color-/*|*/bran) }\n",
+            "Replace with '--color-brand'",
+            "a { color: theme(--color-brand) }\n",
+        ),
+    ] {
+        let project = Project::new(&[PACKAGE, THEME, (name, source)]);
+        let actions = project.code_actions("quickfix", "[]");
+        let action = actions.into_iter().find(|action| action.title == title);
+        let edit = action.expect(title).edit.unwrap();
+        assert_eq!(project.apply(edit), [(name.to_string(), expected.to_string())]);
+        project.close();
+    }
+}
+
+#[test]
 fn old_version() {
     let old = ("package.json", r#"{ "devDependencies": { "tailwindcss": "^3.4.0" } }"#);
     let found = complete(&[old, ("a.html", "<p class=\"p-/*|*/\"></p>\n")]);
     assert!(found.is_empty(), "{found:?}");
+}
+
+/// What Tailwind's own server does not report, or reports with a class that does not work.
+#[test]
+fn no_suggestions() {
+    let theme = (
+        "app.css",
+        "@import \"tailwindcss\";\n@theme { --breakpoint-md: 54rem }\n@custom-variant child (&.child);\n\
+         @utility bg-gradient-to-logo { color: red }\n@source not inline(\"hover:p-4\");\n\
+         @theme { --breakpoint-pad: 30rem }\n@custom-variant pad (&.pad);\n\
+         @custom-variant max-pad (&.max);\n@custom-variant wide { @media (width >= 48rem) { @slot; } }\n\
+         @source not inline(\"{,hover:}mt-{1..3} {hover:,}m-{0..8..4}\");\n",
+    );
+    for class in [
+        "[@media_(width>=48rem)]:flex",
+        "[&[aria-sort=none]]:flex",
+        "[&:nth-last-of-type(2)]:flex",
+        "[&_.child]:flex",
+        "bg-gradient-to-logo",
+        "hover:p-[16px]",
+        "group-md:p-2 group-md:p-4",
+        "group-wide:p-2 group-wide:p-4",
+        "not-focus/nav:p-2 not-focus/nav:p-4",
+        "max-[30rem]:flex",
+        "hover:mt-[8px]",
+    ] {
+        let source = format!("/*|*/<p class=\"{class}\"></p>\n");
+        assert_eq!(problems(&[PACKAGE, theme, ("a.html", &source)]), [""; 0], "{class}");
+    }
+    for (class, better) in [
+        ("[@media_(width>=54rem)]:flex", "md:flex"),
+        ("[&.child]:flex", "child:flex"),
+        ("min-[30rem]:flex", "min-pad:flex"),
+        ("focus:p-[16px]", "focus:p-4"),
+    ] {
+        let source = format!("/*|*/<p class=\"{class}\"></p>\n");
+        let found = problems(&[PACKAGE, theme, ("a.html", &source)]);
+        assert!(matches!(&*found, [one] if one.ends_with(&format!("`{better}`"))), "{found:?}");
+    }
+    for (name, source) in [
+        ("a.html", "/*|*/<p class=!flex></p>\n"),
+        ("b.css", "/*|*/.x { @apply p-2 /* p-4 */; }\n"),
+        ("b.css", "/*|*/.x { color: --theme(--color-red-500 inline) }\n"),
+        ("b.css", "/*|*/@import \"./source(theme).css\";\n"),
+        ("b.css", "/*|*/@import \"./w.css\" supports(font-family: \"my source(foo)\");\n"),
+        ("a.html", "/*|*/<script>const className = \"p-2 p-4\"</script>\n"),
+        ("b.css", "/*|*/@import \"./w.css\" supports(background: url(\"resource(foo).png\"));\n"),
+    ] {
+        let found = problems(&[PACKAGE, THEME, (name, source)]);
+        assert!(found.is_empty(), "{source}: {found:?}");
+    }
 }
 
 /// Each stylesheet that loads Tailwind is for the files around it.
@@ -353,6 +620,20 @@ fn several_stylesheets() {
         let found = complete(&[PACKAGE, a, b, ("a.html", &source)]);
         assert!(found.iter().any(|(name, _)| name == expected), "{typed}: {found:?}");
     }
+    // The one that imports a stylesheet is for it, wherever it is.
+    let entry = (
+        "one/app.css",
+        "@charset \"UTF-8\"; @import \"../two/part.css\"; @import \"tailwindcss\";\n@theme { --color-one: #111111 }\n",
+    );
+    let part = ("two/part.css", "/*|*/a { color: --theme(--color-one) }\n");
+    assert_eq!(problems(&[PACKAGE, entry, two, part]), [""; 0]);
+    let part = ("two/part.css", "/*|*/a { color: --theme(--color-two) }\n");
+    assert_eq!(problems(&[PACKAGE, entry, two, part]).len(), 1);
+    let own = (
+        "two/app.css",
+        "/*|*/@import \"tailwindcss\";\n@theme { --color-two: #222222 }\na { color: --theme(--color-two) }\n",
+    );
+    assert_eq!(problems(&[PACKAGE, one, own]), [""; 0]);
 }
 
 #[test]
@@ -442,6 +723,7 @@ fn unusual_text() {
         let source = format!("/*|*/{source}\n");
         let start = std::time::Instant::now();
         let files = [PACKAGE, ("app.css", &*theme), (name, &*source)];
+        problems(&files);
         colors(&files);
         let time = start.elapsed();
         assert!(time.as_secs() < 20, "{}: {time:?}", source.chars().take(60).collect::<String>());
@@ -498,6 +780,9 @@ fn colors_of_variables() {
         steps.concat(),
     );
     let html = ("a.html", "/*|*/<p class=\"bg-ink bg-card\"></p>\n");
+    // `--text-md` is not a color.
+    let css = ("b.css", "/*|*/a { color: theme(colors.md) }\n");
+    assert_eq!(problems(&[PACKAGE, ("app.css", &theme), css]).len(), 1);
     let expected = ["bg-ink 0 0 255 1", "bg-card 18 52 86 1"];
     assert_eq!(colors(&[PACKAGE, ("app.css", &theme), html]), expected);
 }

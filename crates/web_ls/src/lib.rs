@@ -314,7 +314,8 @@ impl WebExtension {
             return None;
         }
         let (message, method) = (scripts::request(uri, req), req.method);
-        let restore = move |result| scripts::restore(&document, method, result);
+        let workspace = workspace.clone();
+        let restore = move |result| scripts::restore(&workspace, &document, method, result);
         Some(Dispatch::Redirect(Box::new(message), Some(Box::new(restore))))
     }
 
@@ -357,6 +358,31 @@ impl WebExtension {
             return None;
         }
         workspace.document(path)
+    }
+
+    /// What this crate checks of a file the TypeScript server has: a component, the template and styles in a script, or
+    /// a script with JSX.
+    fn checked_document(
+        workspace: &Workspace,
+        ls: &LanguageService,
+        uri: &DocumentUri,
+    ) -> Option<Document> {
+        let path = path_of(uri)?;
+        let kind = FileKind::from_path(&path)?;
+        // The classes of JSX in an HTML file are found in the file itself.
+        if kind == FileKind::Script
+            && !is_plain_script(&path)
+            && (scripts::is_of_html(&path) || !workspace.uses_tailwind(&path))
+        {
+            return None;
+        }
+        let text = ls.get_program_and_file(uri).1.original_text();
+        if is_plain_script(&path) {
+            return text
+                .contains("@Component")
+                .then(|| workspace.inline_document(&path, text.into()))?;
+        }
+        workspace.document_with_text(&path, text.into())
     }
 
     /// The document of a request the TypeScript server handles, if this crate indexes it.
@@ -474,13 +500,14 @@ impl Workspace {
                 formatting::format(document, self.is_angular(document), params.options).to_json()
             }
             Method::TEXT_DOCUMENT_DIAGNOSTIC => {
-                let items = check::diagnostics(document);
+                let items = check::diagnostics(self, document);
                 lsproto::RelatedFullDocumentDiagnosticReport { items, ..Default::default() }
                     .to_json()
             }
             Method::TEXT_DOCUMENT_CODE_ACTION => {
                 let params = req.unmarshal_params::<lsproto::CodeActionParams>()?;
-                let actions = check::fixes(document, params.range, params.context.only.as_deref());
+                let only = params.context.only.as_deref();
+                let actions = check::fixes(self, document, params.range, only);
                 lsproto::CodeActionResponse { command_or_code_action_array: Some(actions) }
                     .to_json()
             }
@@ -875,11 +902,12 @@ impl Extension for WebExtension {
             let code_action = Some(action);
             actions.push(lsproto::CommandOrCodeAction { code_action, ..Default::default() });
         }
-        if let Some(path) = path_of(&params.text_document.uri)
-            && FileKind::from_path(&path) == Some(FileKind::Markup)
-            && let Some(document) = self.workspace().and_then(|own| own.document(&path))
+        if let Some(workspace) = self.workspace()
+            && let Some(document) =
+                Self::checked_document(&workspace, ls, &params.text_document.uri)
         {
-            actions.extend(check::fixes(&document, params.range, params.context.only.as_deref()));
+            let only = params.context.only.as_deref();
+            actions.extend(check::fixes(&workspace, &document, params.range, only));
         }
         match self.index.get() {
             Some(index) => lint::code_actions(ctx, ls, index, params, actions),
@@ -916,26 +944,12 @@ impl Extension for WebExtension {
             },
             diagnostics,
         );
-        // The styles of components, whose scripts and templates the language service checks.
-        if let Some(path) = path_of(uri)
-            && FileKind::from_path(&path) == Some(FileKind::Markup)
-            && let Some(workspace) = self.workspace()
+        // The styles and classes of components, whose scripts and templates the language service checks.
+        if let Some(workspace) = self.workspace()
+            && let Some(document) = Self::checked_document(&workspace, ls, uri)
         {
-            let (_, file) = ls.get_program_and_file(uri);
-            if let Some(document) = workspace.document_with_text(&path, file.original_text().into())
-            {
-                diagnostics.extend(check::diagnostics(&document));
-                diagnostics.extend(workspace.missing_pipes(&document));
-            }
-        }
-        if let Some(path) = path_of(uri).filter(|path| is_plain_script(path))
-            && let Some(workspace) = self.workspace()
-        {
-            let text = ls.get_program_and_file(uri).1.original_text();
-            if text.contains("@Component")
-                && let Some(document) = workspace.inline_document(&path, text.into())
-            {
-                diagnostics.extend(check::diagnostics(&document));
+            diagnostics.extend(check::diagnostics(&workspace, &document));
+            if document.kind == FileKind::Markup {
                 diagnostics.extend(workspace.missing_pipes(&document));
             }
         }

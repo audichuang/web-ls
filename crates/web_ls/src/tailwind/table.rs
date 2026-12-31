@@ -6,6 +6,8 @@ use rustc_hash::FxHashMap;
 
 pub struct Class {
     pub declarations: &'static str,
+    /// The rules, each as its context and the properties it sets.
+    pub sets: &'static str,
     /// An old name, which is not offered.
     pub is_hidden: bool,
 }
@@ -15,6 +17,7 @@ pub struct Utility {
     /// The namespaces of the theme that have its values, numbers it takes, and letters of the shapes and hints.
     pub kinds: &'static str,
     pub declarations: &'static str,
+    pub sets: &'static str,
     pub flags: &'static str,
     /// The numbers that completion offers.
     pub values: &'static str,
@@ -46,9 +49,12 @@ pub struct Variant {
     pub compounds: &'static str,
     pub values: &'static str,
     pub dash: &'static str,
+    /// The selector or query, if it is only one.
+    pub rule: &'static str,
 }
 
 pub struct Table {
+    pub version: &'static str,
     pub theme: Vec<(&'static str, &'static str)>,
     /// In the order of the file, for completion.
     pub names: Vec<&'static str>,
@@ -68,6 +74,7 @@ pub fn table() -> &'static Table {
 
 fn read(data: &'static str) -> Table {
     let mut table = Table {
+        version: "",
         theme: Vec::new(),
         names: Vec::new(),
         classes: FxHashMap::default(),
@@ -77,42 +84,52 @@ fn read(data: &'static str) -> Table {
         variant_names: Vec::new(),
         variants: FxHashMap::default(),
     };
-    let mut values = Vec::new();
+    let (mut sets, mut values) = (Vec::new(), Vec::new());
     for line in data.split_terminator('\n') {
         let mut fields = line.split('\t');
         let mut next = || fields.next().unwrap_or_default();
+        let find = |list: &[&'static str], index: &str| -> &'static str {
+            index.parse().ok().and_then(|index: usize| list.get(index).copied()).unwrap_or_default()
+        };
         match next() {
+            "V" => table.version = next(),
             "t" => table.theme.push((next(), next())),
+            "s" => sets.push(next()),
             "l" => values.push(next()),
             "o" => table.old_paths.push((next(), next())),
             "c" => {
                 let name = next();
                 table.names.push(name);
-                let (declarations, _, flags) = (next(), next(), next());
-                table.classes.insert(name, Class { declarations, is_hidden: !flags.is_empty() });
+                let class = Class {
+                    declarations: next(),
+                    sets: find(&sets, next()),
+                    is_hidden: !next().is_empty(),
+                };
+                table.classes.insert(name, class);
             }
             "f" => {
                 let root = next();
                 if table.roots.last() != Some(&root) {
                     table.roots.push(root);
                 }
-                let (kinds, declarations, _, flags) = (next(), next(), next(), next());
                 table.utilities.entry(root).or_default().push(Utility {
-                    kinds,
-                    declarations,
-                    flags,
-                    values: next()
-                        .parse()
-                        .ok()
-                        .and_then(|i: usize| values.get(i).copied())
-                        .unwrap_or_default(),
+                    kinds: next(),
+                    declarations: next(),
+                    sets: find(&sets, next()),
+                    flags: next(),
+                    values: find(&values, next()),
                 });
             }
             "v" => {
                 let name = next();
                 table.variant_names.push(name);
-                let variant =
-                    Variant { kinds: next(), compounds: next(), values: next(), dash: next() };
+                let variant = Variant {
+                    kinds: next(),
+                    compounds: next(),
+                    values: next(),
+                    dash: next(),
+                    rule: next(),
+                };
                 table.variants.insert(name, variant);
             }
             _ => {}
