@@ -1,14 +1,31 @@
 //! Fixes for members and calls that a class needs.
 
-use tsrs_ast::{self as ast, Kind, ModifierFlags};
-use tsrs_checker::get_declaration_modifier_flags_from_symbol_exported;
+use tsrs_ast::{self as ast, Kind, ModifierFlags, Node};
+use tsrs_checker::{ContextFlags, get_declaration_modifier_flags_from_symbol_exported};
+use tsrs_core::P;
 use tsrs_lsproto::{CodeActionKind, Error};
 
+use crate::extract_function::{mentions_type_parameter, printed};
+use crate::move_to_file::quote_of;
 use crate::quick_fixes::{Fix, Problem};
 use crate::{
-    Edit, Refactoring, indentation_at, indentation_unit, inside_braces, is_script_with_types,
-    new_line_of, start_of,
+    Edit, Refactoring, end_of, indentation_at, indentation_unit, inside_braces,
+    is_script_with_types, new_line_of, start_of,
 };
+
+/// `this.name` with the class that `this` is of, and whether it is the class itself rather than an instance.
+pub fn own_access(name: P<Node>) -> Option<(P<Node>, P<Node>, bool)> {
+    let access = name.parent()?;
+    if access.kind() != Kind::PropertyAccessExpression
+        || access.as_property_access_expression().expression.kind() != Kind::ThisKeyword
+        || name.kind() != Kind::Identifier
+    {
+        return None;
+    }
+    let member = ast::get_this_container(access, false, false);
+    let class = member.parent().filter(|&parent| ast::is_class_like(parent))?;
+    Some((access, class, ast::is_static(member)))
+}
 
 impl Problem<'_> {
     /// Declares the abstract members of the base that the class does not have.
@@ -101,5 +118,55 @@ impl Problem<'_> {
             Edit::insert(open, format!(" {call}"))
         };
         Some(("Add missing 'super()' call".to_string(), vec![edit]))
+    }
+
+    /// `this.f(a, 1)` where the class has no `f`.
+    pub fn declare_method(&self) -> Option<Fix> {
+        let file = self.selection.file;
+        let text = self.text();
+        let name = self.node();
+        let (access, class, is_static) = own_access(name)?;
+        let call = access.parent().filter(|call| {
+            call.kind() == Kind::CallExpression && call.expression() == Some(access)
+        })?;
+        if !call.type_arguments().is_empty() {
+            return None;
+        }
+        let parameters = self.parameters_for(call, class)?;
+        let user = call.parent()?;
+        let user = if user.kind() == Kind::AwaitExpression { user.parent()? } else { user };
+        let result = if user.kind() == Kind::ExpressionStatement || !is_script_with_types(file) {
+            String::new()
+        } else {
+            let program = self.selection.ls.get_program();
+            let mut checker = program.get_type_checker_for_file(self.selection.ctx, file);
+            let kind = checker
+                .get_contextual_type_exported(call, ContextFlags::None)
+                .filter(|&kind| !mentions_type_parameter(kind))
+                .and_then(|kind| printed(self.selection, &mut checker, kind, class));
+            format!(": {}", kind.as_deref().unwrap_or("any"))
+        };
+        let new_line = new_line_of(text);
+        let unit = indentation_unit(text);
+        let quote = quote_of(file);
+        let member = ast::find_ancestor(access, |node| node.parent() == Some(class))?;
+        let follows = matches!(
+            member.kind(),
+            Kind::MethodDeclaration | Kind::Constructor | Kind::GetAccessor | Kind::SetAccessor
+        );
+        let next = if follows { member } else { *class.members().first()? };
+        let start = tsrs_scanner::get_token_pos_of_node(next, file, true);
+        let indentation = indentation_at(text, start);
+        let method = format!(
+            "{}{}({parameters}){result} {{{new_line}{indentation}{unit}throw new Error({quote}Method not implemented.{quote});{new_line}{indentation}}}",
+            if is_static { "static " } else { "" },
+            name.text(),
+        );
+        let edit = if follows {
+            Edit::insert(end_of(member), format!("{new_line}{indentation}{method}"))
+        } else {
+            Edit::insert(start, format!("{method}{new_line}{indentation}"))
+        };
+        Some((format!("Declare method '{}'", name.text()), vec![edit]))
     }
 }

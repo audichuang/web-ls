@@ -283,3 +283,62 @@ fn adds_super_call() {
         ),
     ]);
 }
+
+#[test]
+fn declares_method() {
+    const TITLE: &str = "Declare method";
+    assert_fixes(&[
+        (TITLE, "export class A {\n  m() {\n    this.n<string>(1);\n  }\n}\n", None),
+        (
+            TITLE,
+            "export class A {\n  m(x: number, x2: number) {\n    this.n(x, x2, x);\n  }\n}\n",
+            Some(
+                "export class A {\n  m(x: number, x2: number) {\n    this.n(x, x2, x);\n  }\n  n(x: number, x2: number, x3: number) {\n    throw new Error(\"Method not implemented.\");\n  }\n}\n",
+            ),
+        ),
+        (
+            TITLE,
+            "export class A {\n  m() {\n    this.n(eval);\n  }\n}\n",
+            Some(
+                "export class A {\n  m() {\n    this.n(eval);\n  }\n  n(arg0: any) {\n    throw new Error(\"Method not implemented.\");\n  }\n}\n",
+            ),
+        ),
+        (
+            TITLE,
+            "export class A {\n  a = 1;\n  m(b: string) {\n    this.n(b, 1);\n  }\n  o() {}\n}\n",
+            Some(
+                "export class A {\n  a = 1;\n  m(b: string) {\n    this.n(b, 1);\n  }\n  n(b: string, arg1: number) {\n    throw new Error(\"Method not implemented.\");\n  }\n  o() {}\n}\n",
+            ),
+        ),
+        (
+            TITLE,
+            "export class A {\n  m() {\n    this.n(undefined);\n  }\n}\n",
+            Some(
+                "export class A {\n  m() {\n    this.n(undefined);\n  }\n  n(arg0: undefined) {\n    throw new Error(\"Method not implemented.\");\n  }\n}\n",
+            ),
+        ),
+        // The value is used.
+        (
+            TITLE,
+            "export class A {\n  a: number = this.n();\n}\n",
+            Some(
+                "export class A {\n  n(): number {\n    throw new Error(\"Method not implemented.\");\n  }\n  a: number = this.n();\n}\n",
+            ),
+        ),
+        (
+            TITLE,
+            "export class A {\n  static m() {\n    if (this.n()) {}\n  }\n}\n",
+            Some(
+                "export class A {\n  static m() {\n    if (this.n()) {}\n  }\n  static n(): any {\n    throw new Error(\"Method not implemented.\");\n  }\n}\n",
+            ),
+        ),
+        // `this` is the object, not the class.
+        (TITLE, "export class A {\n  a = { m() { this.n(); } };\n}\n", None),
+        ("Declare property", "export class A {\n  a = { m() { this.n = 1; } };\n}\n", None),
+        (
+            "Declare property",
+            "export class A {\n  static m() { this.n = 1; }\n}\n",
+            Some("export class A {\n  static n: number;\n  static m() { this.n = 1; }\n}\n"),
+        ),
+    ]);
+}

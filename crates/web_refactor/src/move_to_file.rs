@@ -715,7 +715,7 @@ fn specifier_extension(selection: &Selection) -> &'static str {
         })
 }
 
-fn quote_of(file: P<SourceFile>) -> char {
+pub fn quote_of(file: P<SourceFile>) -> char {
     file.statements()
         .nodes()
         .iter()
