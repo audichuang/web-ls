@@ -211,92 +211,8 @@ const KNOWN: &[(&str, &[Known])] = &[
         ],
     ),
     (
-        "The inputs and outputs of host directives are not known",
+        "An input or output that host directives give several names is not reported",
         &[
-            (
-                "should check component listening to output from host directive",
-                &["no 11:36-42 2345 $event"],
-            ),
-            (
-                "should check component listening to own output and from host directive",
-                &["no 11:42-48 2345 $event"],
-            ),
-            (
-                "should check directive listening to output from host directive",
-                &["no 10:36-42 2345 $event"],
-            ),
-            (
-                "should check directive listening to own output and from host directive",
-                &["no 10:42-48 2345 $event"],
-            ),
-            (
-                "input coercion > should type check inputs with a transform function coming from a host directive",
-                &["no 15:26-29 2322 val"],
-            ),
-            (
-                "host directives > should check bindings to host directive inputs",
-                &["no 19:24-29 2322 input", "no 19:46-51 2322 alias"],
-            ),
-            (
-                "host directives > should check bindings to host directive outputs",
-                &["no 24:40-46 2345 $event", "no 25:40-46 2345 $event"],
-            ),
-            (
-                "host directives > should not pick up host directive inputs/outputs that have not been exposed",
-                &["no 19:73-79 2345 $event"],
-            ),
-            (
-                "host directives > should check bindings to inherited host directive inputs",
-                &["no 22:24-29 2322 input", "no 22:46-51 2322 alias"],
-            ),
-            (
-                "host directives > should check bindings to inherited host directive outputs",
-                &["no 27:40-46 2345 $event", "no 28:40-46 2345 $event"],
-            ),
-            (
-                "host directives > should check bindings to aliased host directive inputs",
-                &["no 19:24-37 2322 ownInputAlias", "no 19:54-65 2322 customAlias"],
-            ),
-            (
-                "host directives > should check bindings to aliased host directive outputs",
-                &["no 24:46-52 2345 $event", "no 25:43-49 2345 $event"],
-            ),
-            (
-                "host directives > should check bindings to inherited host directive inputs 2",
-                &["no 24:24-29 2322 input", "no 24:46-51 2322 alias"],
-            ),
-            (
-                "host directives > should check bindings to inherited host directive outputs 2",
-                &["no 29:40-46 2345 $event", "no 30:40-46 2345 $event"],
-            ),
-            (
-                "host directives > generic host directive used by hosts that expose different inputs > should infer the type when the host exposing more inputs comes first",
-                &["no 30:64-70 2345 $event"],
-            ),
-            (
-                "ngtsc module scopes > diagnostics > ngtsc host directives compilation > de-duplication > should expose original inputs if a directive matches both as a host directive and through the template",
-                &["no 18:42-65 NG8002 [valueAlias]=\"greeting\""],
-            ),
-            (
-                "ngtsc module scopes > diagnostics > ngtsc host directives compilation > de-duplication > should expose original outputs if a directive matches both as a host directive and through the template",
-                &["no 18:84-90 2345 $event"],
-            ),
-            (
-                "ngtsc module scopes > diagnostics > ngtsc host directives compilation > de-duplication > should combine inputs configuration if host directive is exposed multiple times with non-conflicting configurations",
-                &["no 24:24-29 2322 value", "no 24:43-53 2322 otherAlias"],
-            ),
-            (
-                "ngtsc module scopes > diagnostics > ngtsc host directives compilation > de-duplication > should combine inputs configuration if host directive is exposed multiple times with identical configurations",
-                &["no 23:24-29 2322 value"],
-            ),
-            (
-                "ngtsc module scopes > diagnostics > ngtsc host directives compilation > de-duplication > should combine output configuration if host directive is exposed multiple times with non-conflicting configurations",
-                &["no 24:48-54 2345 $event", "no 24:85-91 2345 $event"],
-            ),
-            (
-                "ngtsc module scopes > diagnostics > ngtsc host directives compilation > de-duplication > should combine outputs configuration if host directive is exposed multiple times with identical configurations",
-                &["no 23:48-54 2345 $event"],
-            ),
             (
                 "ngtsc module scopes > diagnostics > ngtsc host directives compilation > validations > should produce a diagnostic if an input is exposed under multiple names in a chain of host directives",
                 &["no 22:15-18 NG8024 div"],
@@ -314,6 +230,33 @@ const KNOWN: &[(&str, &[Known])] = &[
                 &["no 19:15-18 NG8024 div"],
             ),
         ],
+    ),
+    (
+        "Of outputs with one name, the one of the class hides that of its host directive",
+        &[
+            (
+                "should check component listening to own output and from host directive",
+                &["no 11:42-48 2345 $event"],
+            ),
+            (
+                "should check directive listening to own output and from host directive",
+                &["no 10:42-48 2345 $event"],
+            ),
+        ],
+    ),
+    (
+        "The parameters of a generic host directive are not known",
+        &[(
+            "host directives > generic host directive used by hosts that expose different inputs > should infer the type when the host exposing more inputs comes first",
+            &["no 30:64-70 2345 $event"],
+        )],
+    ),
+    (
+        "The names of a host directive are known where its own selector matches, too",
+        &[(
+            "ngtsc module scopes > diagnostics > ngtsc host directives compilation > de-duplication > should expose original inputs if a directive matches both as a host directive and through the template",
+            &["no 18:42-65 NG8002 [valueAlias]=\"greeting\""],
+        )],
     ),
     (
         "Elements with a namespace are not looked up",

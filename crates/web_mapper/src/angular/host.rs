@@ -22,7 +22,7 @@ struct Host {
     events: &'static str,
     /// Its own outputs and their members, which come before the events of the element. None if some names are unknown.
     outputs: Option<Vec<(String, &'static str)>>,
-    /// What the global interfaces have about the class, if it can inherit outputs.
+    /// What the global interfaces have about the class, if it can have outputs of others.
     inherits: Option<String>,
     /// Whether an event with an unknown name can be an output that is not known here.
     is_open: bool,
@@ -251,7 +251,7 @@ impl Host {
         };
         match &self.inherits {
             Some(class) if has_outputs => {
-                format!("__VLS_Or<__VLS_OutputOf<{class}, {name}>, {event}>")
+                format!("__VLS_Or<__VLS_OutputOf<__VLS_With<{class}>, {name}>, {event}>")
             }
             Some(class) => format!("__VLS_AnyOutput<{class}, never, {name}, {event}>"),
             None => event,
@@ -318,6 +318,10 @@ fn hosts(file: P<SourceFile>) -> Option<(Vec<Host>, Template<'static>)> {
         let selectors = angular_selector::parse(selector.unwrap_or_default());
         let mut tags = selectors.iter().flat_map(|selector| &selector.tokens);
         let tag = tags.find(|token| angular_selector::is_element(token)).map(String::as_str);
+        let is_open = is_heir
+            || options.is_some_and(|options| {
+                angular_types::property(options, "hostDirectives").is_some()
+            });
         hosts.push(Host {
             name: name.text(),
             class: format!("import({module}).{exported}"),
@@ -332,11 +336,8 @@ fn hosts(file: P<SourceFile>) -> Option<(Vec<Host>, Template<'static>)> {
             } else {
                 Some(Vec::new())
             },
-            inherits: (is_heir && has_events).then(|| angular_types::entry(file, class, name)),
-            is_open: is_heir
-                || options.is_some_and(|options| {
-                    angular_types::property(options, "hostDirectives").is_some()
-                }),
+            inherits: (is_open && has_events).then(|| angular_types::entry(file, class, name)),
+            is_open,
             parameters: class.type_parameters().len(),
             bindings,
         });

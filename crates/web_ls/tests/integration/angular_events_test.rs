@@ -11,6 +11,8 @@ export class Tip { @Output() picked = new EventEmitter<number>() }
 export class Outer {}
 @Directive({ selector: '[heir]' })
 export class Heir extends Outer {}
+@Directive({ selector: '[open]', hostDirectives: [Missing] })
+export class Open {}
 @Component({ selector: 'app-kid', template: '' })
 export class Kid { @Output() picked = new EventEmitter<number>() }
 @Component({ selector: 'app-rows', template: '' })
@@ -61,8 +63,12 @@ fn events_that_no_class_has() {
             "<app-rows (key)=\"num($event)\" /><app-rows [items]=\"[]\" (chosen)=\"num($event)\" />",
             "",
         ),
-        // The outputs of host directives and of what is not found are not known here.
         ("<p outer (chosen)=\"num($event)\"></p><p heir (chosen)=\"num($event)\"></p>", ""),
+        ("<p outer (chosen)=\"text($event)\"></p>", "'number'"),
+        ("<p heir (chosen)=\"text($event)\"></p>", "'number'"),
+        ("<p outer (picked)=\"num($event)\"></p>", "'Event'"),
+        // What is not found can have any.
+        ("<p open (gone)=\"num($event)\"></p>", ""),
         ("<app-other (gone)=\"num($event)\" />", ""),
     ] {
         let project = Project::new(&[

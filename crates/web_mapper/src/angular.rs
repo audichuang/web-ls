@@ -36,8 +36,8 @@ use blocks::{Found, LOOP_VARIABLES, Scope};
 const HELPERS: &str = "\
 declare function $any(value: any): any;
 declare function $safeNavigationMigration<T>(value: T): T;
-type __VLS_Event<K extends string, M, E, H> = K extends keyof M ? M[K] : true extends __VLS_Hosting<E> ? any : __VLS_Unclaimed<__VLS_Found<\"__VLS_Plain_all\", H>, K, Event>;
-type __VLS_Hosting<E, S = never> = E extends { hosts: any } ? true : E extends { parent: any; name: infer Q } ? [__VLS_Parent<E, S | Q>] extends [never] ? true : __VLS_Hosting<__VLS_Parent<E, S | Q>, S | Q> : never;
+type __VLS_Event<K extends string, M, E, H> = K extends keyof M ? M[K] : true extends __VLS_Open<E> ? any : __VLS_Unclaimed<__VLS_Found<\"__VLS_Plain_all\", H>, K, Event>;
+type __VLS_Open<E, S = never> = E extends { via: infer V } ? [V] extends [never] ? true : never : E extends { parent: any; name: infer Q } ? [__VLS_Parent<E, S | Q>] extends [never] ? true : __VLS_Open<__VLS_Parent<E, S | Q>, S | Q> : never;
 type __VLS_Dom<K extends string> = K extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[K] : K extends keyof HTMLElementDeprecatedTagNameMap ? HTMLElementDeprecatedTagNameMap[K] : HTMLElement;
 declare function __VLS_each<T>(list: T): __VLS_Any<T> extends true ? any[] : NonNullable<T> extends Iterable<infer U> ? U[] : any[];
 type __VLS_List<T> = __VLS_Any<typeof __VLS_Class> extends true ? T extends Iterable<any> ? T : any : T;
@@ -1901,7 +1901,8 @@ impl<'a> Writer<'a> {
         given: Option<&[(String, Given)]>,
     ) {
         self.code.push(&format!("type {prefix}Host = {};\n", union(&classes.tokens)));
-        let found = |names: &[String]| format!("__VLS_Found<{}, {prefix}Host>", union(names));
+        let found =
+            |names: &[String]| format!("__VLS_With<__VLS_Found<{}, {prefix}Host>>", union(names));
         let own = given.filter(|_| !classes.component.is_empty());
         self.make(&format!("{prefix}Component"), &found(&classes.component), own);
         let own = given.filter(|given| classes.is_telling && !given.is_empty());
@@ -1943,7 +1944,7 @@ impl<'a> Writer<'a> {
             return Some("__VLS_Directives");
         }
         classes.directives.retain(|directive| !classes.native.contains(directive));
-        let rest = format!("__VLS_Found<{}, __VLS_Host>", union(&classes.directives));
+        let rest = format!("__VLS_With<__VLS_Found<{}, __VLS_Host>>", union(&classes.directives));
         let rest = if is_made {
             format!("__VLS_Typed<{rest}, typeof {prefix}Directives_made>")
         } else {

@@ -22,6 +22,16 @@ declare class Panel<T> {
   set own(value: Own)
   static ɵcmp: i0.ɵɵComponentDeclaration<Panel<any>, \"ui-panel\", never, { \"wide\": { \"alias\": \"wide\"; \"required\": false; }; \"rows\": { \"alias\": \"rows\"; \"required\": false; }; \"size\": { \"alias\": \"uiSize\"; \"required\": false; }; \"item\": { \"alias\": \"item\"; \"required\": false; }; \"own\": { \"alias\": \"own\"; \"required\": false; }; }, {}, never, never, true, never>;
 }
+export declare class Flagged {
+  flag: boolean
+  static ɵdir: i0.ɵɵDirectiveDeclaration<Flagged, never, never, { \"flag\": { \"alias\": \"flag\"; \"required\": false; }; }, {}, never, never, true, never>;
+}
+export declare class UiHost {
+  get lines(): boolean
+  set lines(value: boolean)
+  protected static ngAcceptInputType_lines: boolean | ''
+  static ɵcmp: i0.ɵɵComponentDeclaration<UiHost, \"ui-host\", never, { \"lines\": { \"alias\": \"lines\"; \"required\": false; }; }, {}, never, never, true, [{ directive: typeof Flagged; inputs: { \"flag\": \"uiFlag\"; }; outputs: {}; }]>;
+}
 export { Panel as P };
 ";
 const KINDS: &str = "export type Mode = 'a' | 'b'
@@ -68,18 +78,25 @@ fn found(template: &str) -> Vec<String> {
 }
 
 fn with(kid: &str, template: &str) -> Vec<String> {
+    with_files(kid, &[], template)
+}
+
+fn with_files(kid: &str, files: &[(&str, &str)], template: &str) -> Vec<String> {
     let config =
         CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
-    errors(Project::new(&[
+    let page = format!("/*|*/{template}\n");
+    let mut all = vec![
         ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
         ("node_modules/ui/index.d.ts", PACKAGE),
         ("node_modules/ui/text.d.ts", "export type Text = number | '1'\n"),
-        ("tsconfig.json", &config),
+        ("tsconfig.json", &*config),
         ("kinds.ts", KINDS),
         ("kid.ts", kid),
         ("page.ts", PAGE),
-        ("page.html", &format!("/*|*/{template}\n")),
-    ]))
+        ("page.html", &page),
+    ];
+    all.extend_from_slice(files);
+    errors(Project::new(&all))
 }
 
 #[test]
@@ -257,4 +274,44 @@ export class Kid { @Input() 'other-tabs' = '' }
     assert_eq!(with(kid, template), ["2345 one", "2345 text", "2345 one", "2345 one"]);
     let template = "<p tip [aria-label]=\"text\" [some.xs]=\"one\" [list$]=\"text\"></p><p [aria-label]=\"one\"></p>";
     assert_eq!(with(kid, template), [""; 0]);
+}
+
+#[test]
+fn inputs_of_host_directives() {
+    let kid = "import { Component, Directive, Input } from '@angular/core'
+import { Far } from './far'
+import * as far from './far'
+@Directive({ selector: '[near]', hostDirectives: [{ directive: Far, inputs: ['size'] }] })
+export class Near { @Input() near = '' }
+@Component({ selector: 'app-kid', template: '', hostDirectives: [{ directive: Near, inputs: ['near: name'] }, { directive: far.Far, inputs: ['size: own'] }] })
+export class Kid { @Input() num = 1 }
+@Component({ selector: 'app-heir', template: '' })
+export class Heir extends Kid {}
+";
+    let far = (
+        "far.ts",
+        "import { Directive, Input } from '@angular/core'
+@Directive()
+export class Far { @Input() size = 1; @Input() hidden = 1 }
+",
+    );
+    for (template, expected) in [
+        (
+            "<app-kid name=\"a\" [own]=\"one\" [size]=\"one\" [num]=\"one\" /><p near=\"a\" [size]=\"one\"></p>",
+            vec![],
+        ),
+        (
+            "<app-kid [name]=\"one\" [own]=\"text\" size=\"b\" />",
+            vec!["2345 one", "2345 text", "1360 b"],
+        ),
+        (
+            "<app-heir [name]=\"one\" [own]=\"text\" [size]=\"flag\" />",
+            vec!["2345 one", "2345 text", "2345 flag"],
+        ),
+        ("<p near [size]=\"text\"></p>", vec!["2345 text"]),
+        ("<ui-host [uiFlag]=\"text\" lines />", vec!["2345 text"]),
+        ("<ui-host [lines]=\"text\" />", vec!["2345 text"]),
+    ] {
+        assert_eq!(with_files(kid, &[far], template), expected, "{template}");
+    }
 }

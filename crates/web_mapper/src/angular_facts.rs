@@ -544,7 +544,7 @@ fn public(members: Vec<(String, &'static str)>) -> Vec<(String, String)> {
 }
 
 /// The names in `["name", "name: alias"]`, each after its alias. None if there is something else in the list.
-fn strings(list: P<SyntaxNode>) -> Option<Vec<(String, String)>> {
+pub fn strings(list: P<SyntaxNode>) -> Option<Vec<(String, String)>> {
     let list = Some(bare(list)).filter(|list| list.kind() == SyntaxKind::ArrayLiteralExpression)?;
     let names = list.elements().iter().map(|&item| {
         let text = Some(bare(item)).filter(|&item| ast::is_string_literal_like(item))?.text();

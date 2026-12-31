@@ -47,7 +47,6 @@ impl Options {
     pub const HOST: Options = Options(1 << 14);
     /// Two components on one element are a mistake.
     pub const ONE_COMPONENT: Options = Options(1 << 15);
-
     /// `<ng-template>` only has the inputs of its directives.
     pub const TEMPLATES: Options = Options(1 << 16);
     /// A directive on an element that is not known does not make it known.
