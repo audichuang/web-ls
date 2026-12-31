@@ -6,6 +6,7 @@ use tsrs_core::tspath;
 use web_index::is_plain_script;
 
 use crate::Workspace;
+use crate::angular::is_commented;
 use crate::imports::imported;
 use crate::project::package_of;
 
@@ -23,14 +24,19 @@ fn is_part(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '$')
 }
 
-fn has_word(text: &str, word: &str) -> bool {
-    text.match_indices(word).any(|(at, _)| {
-        !text[..at].ends_with(is_part) && !text[at + word.len()..].starts_with(is_part)
+fn words<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
+    text.match_indices(word).map(|(at, _)| at).filter(move |at| {
+        !text[..*at].ends_with(is_part) && !text[at + word.len()..].starts_with(is_part)
     })
 }
 
+/// Where the code has the words: a comment can have a declaration that is no longer there.
+fn in_code<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
+    words(text, word).filter(|&at| !is_commented(text, at))
+}
+
 fn declares(text: &str, class: &str) -> bool {
-    text.contains(class) && has_word(text, &format!("class {class}"))
+    text.contains(class) && in_code(text, &format!("class {class}")).next().is_some()
 }
 
 impl Workspace {
@@ -41,24 +47,44 @@ impl Workspace {
 
     fn declared_within(&self, path: &str, name: &str, steps: usize) -> Option<Declared> {
         let text = self.index.text(path)?;
-        if let Some(own) = imported(&text).iter().find(|own| own.name == name) {
+        let imported = imported(&text);
+        let mut own = imported.iter().filter(|own| own.name == name);
+        if let Some(own) = own.find(|own| !is_commented(&text, own.start)) {
             return self.exported(path, own.specifier, own.original, steps.checked_sub(1)?);
         }
         declares(&text, name).then(|| Declared { name: name.to_string(), file: path.into() })
     }
 
-    /// What a module exports as `name`.
-    fn exported(&self, from: &str, specifier: &str, name: &str, steps: usize) -> Option<Declared> {
+    /// The file that an import is from. For an alias such as `@/name`, the only one that ends with the rest of the path.
+    pub(crate) fn module(&self, from: &str, specifier: &str) -> Option<(String, Arc<str>)> {
         if !specifier.starts_with('.') {
-            return self.aliased(from, specifier, name);
+            let (_, rest) =
+                specifier.split_once('/').filter(|_| !self.is_package(from, specifier))?;
+            let ends = [format!("/{rest}"), format!("/{rest}.ts"), format!("/{rest}/index.ts")];
+            let components =
+                self.index.files_with_extension(".vue").into_iter().map(|path| Box::from(&*path));
+            let scripts = self.index.plain_scripts().into_iter();
+            let mut files = scripts.chain(components).filter(|path| {
+                !path.contains("/node_modules/") && ends.iter().any(|end| path.ends_with(end))
+            });
+            let file = files.next().filter(|_| files.next().is_none())?;
+            return self.index.text(&file).map(|text| (file.to_string(), text));
         }
         let path = tspath::resolve_path(&tspath::get_directory_path(from), &[specifier]);
         let path = path.strip_suffix(".js").unwrap_or(&path);
         let files = [path.to_string(), format!("{path}.ts"), format!("{path}/index.ts")];
-        let (path, text) =
-            files.into_iter().find_map(|path| self.index.text(&path).map(|text| (path, text)))?;
+        files.into_iter().find_map(|path| self.index.text(&path).map(|text| (path, text)))
+    }
+
+    /// What a module exports as `name`.
+    fn exported(&self, from: &str, specifier: &str, name: &str, steps: usize) -> Option<Declared> {
+        if !specifier.starts_with('.') {
+            return self.aliased(from, specifier, name, steps.checked_sub(1)?);
+        }
+        let (path, text) = self.module(from, specifier)?;
         if name == "default" {
-            let own = text.split_once("export default class ").map(|(_, rest)| rest);
+            let mark = "export default class";
+            let own = in_code(&text, mark).next().map(|at| text[at + mark.len()..].trim_start());
             let class = own.and_then(|rest| rest.split([' ', '{', '<']).next());
             let is_file = !is_plain_script(&path);
             let name = if is_file { name } else { class? };
@@ -74,8 +100,8 @@ impl Workspace {
             rest[1..].split(quote).next().map(str::to_string)
         };
         let exports = || {
-            let mark = "export ";
-            text.match_indices(mark).map(|(at, _)| &text[at + mark.len()..])
+            let mark = "export";
+            in_code(&text, mark).map(|at| text[at + mark.len()..].trim_start())
         };
         // A name that a file exports itself hides those of `export *`.
         let own = exports().find_map(|rest| {
@@ -102,19 +128,16 @@ impl Workspace {
 
     /// What is neither a relative path nor a package is an alias of the project: that is known if one class has the
     /// name, and no other is exported under it.
-    fn aliased(&self, from: &str, specifier: &str, name: &str) -> Option<Declared> {
-        let package = package_of(specifier);
-        let mut directory = tspath::get_directory_path(from);
-        loop {
-            let manifest = ["node_modules", package, "package.json"];
-            if self.index.text(&tspath::combine_paths(&directory, &manifest)).is_some() {
-                return None;
+    fn aliased(&self, from: &str, specifier: &str, name: &str, steps: usize) -> Option<Declared> {
+        if self.is_package(from, specifier) {
+            return None;
+        }
+        if let Some((file, _)) = self.module(from, specifier) {
+            let own = format!("./{}", tspath::get_base_file_name(&file));
+            let component = self.exported(&file, &own, name, steps);
+            if let Some(own) = component.filter(|own| !is_plain_script(&own.file)) {
+                return Some(own);
             }
-            let parent = tspath::get_directory_path(&directory);
-            if parent == directory {
-                break;
-            }
-            directory = parent;
         }
         if self.scripts_with(&format!("as {name}")).next().is_some() {
             return None;
@@ -127,13 +150,29 @@ impl Workspace {
         files.next().is_none().then(|| Declared { name: name.to_string(), file })
     }
 
-    fn scripts_with(&self, words: &str) -> impl Iterator<Item = Arc<str>> {
+    fn is_package(&self, from: &str, specifier: &str) -> bool {
+        let package = package_of(specifier);
+        let mut directory = tspath::get_directory_path(from);
+        loop {
+            let manifest = ["node_modules", package, "package.json"];
+            if self.index.text(&tspath::combine_paths(&directory, &manifest)).is_some() {
+                return true;
+            }
+            let parent = tspath::get_directory_path(&directory);
+            if parent == directory {
+                return false;
+            }
+            directory = parent;
+        }
+    }
+
+    fn scripts_with(&self, name: &str) -> impl Iterator<Item = Arc<str>> {
         self.index
             .plain_scripts()
             .into_iter()
             .filter(|path| !path.contains("/node_modules/"))
             .filter_map(|path| self.index.text(&path))
-            .filter(move |text| text.contains(words) && has_word(text, words))
+            .filter(move |text| text.contains(name) && words(text, name).next().is_some())
     }
 
     /// Whether a script imports this class under its name, not another one. None if that is not known.

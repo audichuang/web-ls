@@ -12,6 +12,8 @@ pub struct Imported<'a> {
     /// The name that the module exports it with: `default` and `*`, too.
     pub original: &'a str,
     pub specifier: &'a str,
+    /// Where the declaration starts.
+    pub start: usize,
 }
 
 pub fn imported(script: &str) -> Vec<Imported<'_>> {
@@ -20,6 +22,7 @@ pub fn imported(script: &str) -> Vec<Imported<'_>> {
     while let Some(at) = rest.find("import") {
         let is_start = rest[..at].trim_end_matches([' ', '\t']).ends_with(['\n', ';', '>'])
             || rest[..at].trim().is_empty();
+        let start = script.len() - rest.len() + at;
         rest = &rest[at + "import".len()..];
         if !is_start || !rest.starts_with([' ', '{', '*']) {
             continue;
@@ -51,7 +54,7 @@ pub fn imported(script: &str) -> Vec<Imported<'_>> {
                     _ if is_default => "default",
                     original => original,
                 };
-                found.push(Imported { name: name.trim(), original, specifier });
+                found.push(Imported { name: name.trim(), original, specifier, start });
             }
         }
         rest = after;

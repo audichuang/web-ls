@@ -884,3 +884,193 @@ fn inputs_that_directives_of_packages_have_too() {
     // An input of a package's component is not on this element.
     assert_eq!(run("si/*|*/ze", "<app-item size=\"1\" />\n").unwrap().len(), 2);
 }
+
+#[test]
+fn events_where_other_text_has_the_name_of_the_function() {
+    let page = "<script setup lang=\"ts\">\nimport Card from './Card.vue'\n</script>\n<template><Card @picked=\"1\" /></template>\n";
+    let run = |before: &str, call: &str| {
+        let card = format!(
+            "<script setup lang=\"ts\">\n{before}\nconst emit = {call}\n// defineEmits is a macro\n</script>\n<template><p /></template>\n"
+        );
+        rename(&[VUE, ("Card.vue", &card), ("Page.vue", page)], "other")
+    };
+    let call = "defineEmits<{ pi/*|*/cked: [] }>()";
+    for (before, call) in [
+        ("", call),
+        ("import { defineEmits } from 'vue'", call),
+        ("// defineEmits: see docs", call),
+        ("// defineEmits(['a']) was here", call),
+        ("// defineEmits(", call),
+        ("/* defineEmits<{ a: [] }>() */", call),
+        ("const text = 'defineEmits('", call),
+        ("import { defineEmits } from 'vue'", "defineEmits <{ pi/*|*/cked: [] }>()"),
+        (
+            "import { defineEmits } from 'vue'",
+            "defineEmits<{ (e: 'pi/*|*/cked', a: () => void): void }>()",
+        ),
+    ] {
+        match run(before, call) {
+            Err(refused) => assert!(refused.contains("listens to"), "{before} {call}: {refused}"),
+            Ok(changed) => panic!("{before} {call}: {changed:?}"),
+        }
+    }
+}
+
+#[test]
+fn declarations_that_comments_have_too() {
+    let card =
+        "<script setup lang=\"ts\">\nconst emit = defineEmits<{ pi/*|*/cked: [] }>()\n</script>\n";
+    let old = card.replace("/*|*/", "");
+    let page = "<script setup lang=\"ts\">\n/*\nimport Card from './Old.vue'\n*/\nimport Card from './Card.vue'\n</script>\n<template><Card @picked=\"1\" /></template>\n";
+    let files = [VUE, ("Card.vue", card), ("Old.vue", &old), ("Page.vue", page)];
+    let refused = rename(&files, "other").unwrap_err();
+    assert!(refused.contains("Page.vue listens to"), "{refused}");
+
+    let run = |import: &str, base: &str, more: (&str, &str)| {
+        let own = format!(
+            "{HEAD}{import}\n@Component({{ selector: 'app-b', template: '' }})\nexport class B extends Base {{}}\n@Component({{ selector: 'app-p', template: '<app-b [size]=\"1\" />', imports: [B] }})\nexport class P {{}}\n"
+        );
+        rename(&angular(&[("base.ts", base), ("b.ts", &own), more]), "other")
+    };
+    let class =
+        |export: &str| format!("{HEAD}{export} class Base {{ @Input('si/*|*/ze') width = 1 }}\n");
+    let old = ("old.ts", "export class Base { size = 2 }\n");
+    let index = ("index.ts", "// The class Base of all\nexport { Base } from './base'\n");
+    let moved = ("index.ts", "// export { Base } from './old'\nexport { Base } from './base'\n");
+    let default = class("// export default class Old {}\nexport default");
+    let commented = "/*\nimport { Base } from './old'\n*/\nimport { Base } from './base'";
+    for (import, base, more) in [
+        ("import Base from './base'", &default, old),
+        (commented, &class("export"), old),
+        ("import { Base } from './index'", &class("export"), index),
+        ("import { Base } from './index'", &class("export"), moved),
+    ] {
+        match run(import, base, more) {
+            Ok(changed) => assert!(
+                changed.iter().any(|line| line.contains("<app-b [other]")),
+                "{import}: {changed:?}"
+            ),
+            Err(refused) => panic!("{import}: {refused}"),
+        }
+    }
+}
+
+#[test]
+fn events_whose_type_has_its_own_declaration() {
+    let page = "<script setup lang=\"ts\">\nimport Card from './Card.vue'\n</script>\n<template><Card @picked=\"1\" @label=\"1\" v-model:open=\"x\" /></template>\n";
+    let run = |script: &str, more: &[(&str, &str)]| {
+        let card = format!("{script}\n<template><p /></template>\n");
+        rename(&[&[VUE, ("Card.vue", &card), ("Page.vue", page)], more].concat(), "other")
+    };
+    let setup = |types: &str, emits: &str| {
+        format!(
+            "<script setup lang=\"ts\">\n{types}\nconst emit = defineEmits<{emits}>()\n</script>"
+        )
+    };
+    let normal = format!(
+        "<script lang=\"ts\">\nexport interface Emits {{ pi/*|*/cked: [] }}\n</script>\n{}",
+        setup("", "Emits")
+    );
+    for script in [
+        setup("type Emits = { pi/*|*/cked: [] }", "Emits"),
+        setup("interface Emits { (e: 'pi/*|*/cked', id: number): void }", "Emits"),
+        setup("type Emits = (e: 'a' | 'pi/*|*/cked') => void", "Emits"),
+        setup("type Name = 'a' | 'pi/*|*/cked'\ntype Emits = { (e: Name): void }", "Emits"),
+        setup("type A = { pi/*|*/cked: [] }\ntype B = { b: [] }", "A & B"),
+        setup("interface B { pi/*|*/cked: [] }\ninterface A extends B { a: [] }", "A"),
+        setup("type A = { pi/*|*/cked: []; a: [] }\ntype B = Omit<A, 'a'>", "B"),
+        setup("type Emits<T> = { pi/*|*/cked: [value: T] }", "Emits<string>"),
+        setup("", "{ /* 1) or 2) */ pi/*|*/cked: [] }"),
+        normal,
+    ] {
+        match run(&script, &[]) {
+            Err(refused) => assert!(refused.contains("Page.vue listens to"), "{script}: {refused}"),
+            Ok(changed) => panic!("{script}: {changed:?}"),
+        }
+    }
+    // The other side of `v-model:open`.
+    let refused = run(&setup("type Emits = { 'upd/*|*/ate:open': [] }", "Emits"), &[]);
+    assert!(refused.unwrap_err().contains("Page.vue listens to"));
+    // Types that are not of events, or not of these.
+    for script in [
+        setup("type Item = { la/*|*/bel: string }\ntype Emits = { a: [item: Item] }", "Emits"),
+        setup(
+            "type Item = { la/*|*/bel: string }\ntype Emits<T> = { a: [item: T] }",
+            "Emits<Item>",
+        ),
+        setup("type Item = { la/*|*/bel: string }", "{ (e: 'a', item: Item): void }"),
+        setup("type Other = { pi/*|*/cked: string }", "{ a: [] }"),
+        setup("// defineEmits<Other>()\ntype Other = { pi/*|*/cked: string }", "{ a: [] }"),
+    ] {
+        let changed = run(&script, &[]).unwrap_or_else(|refused| panic!("{script}: {refused}"));
+        assert_eq!(changed.len(), 1, "{script}");
+    }
+}
+
+#[test]
+fn events_whose_type_is_in_another_file() {
+    let page = "<script setup lang=\"ts\">\nimport Card from './Card.vue'\n</script>\n<template><Card @picked=\"1\" /></template>\n";
+    let run = |import: &str, emits: &str, more: &[(&str, &str)]| {
+        let card = format!(
+            "<script setup lang=\"ts\">\n{import}\nconst emit = defineEmits<{emits}>()\n</script>\n<template><p /></template>\n"
+        );
+        rename(&[&[VUE, ("Card.vue", &card), ("Page.vue", page)], more].concat(), "other")
+    };
+    let types = ("types.ts", "export type Emits = { pi/*|*/cked: [] }\n");
+    let index = ("index.ts", "export * from './types'\n");
+    let wide = (
+        "wide.ts",
+        "import type { Emits } from './types'\nexport interface Wide extends Emits { a: [] }\n",
+    );
+    let base = (
+        "Base.vue",
+        "<script lang=\"ts\">\nexport type Emits = { pi/*|*/cked: [] }\n</script>\n<script setup lang=\"ts\">\ndefineEmits<Emits>()\n</script>\n",
+    );
+    for (import, emits, more) in [
+        ("import type { Emits } from './types'", "Emits", &[types][..]),
+        ("import { type Emits as Own } from './types'", "Own & { a: [] }", &[types]),
+        ("import type { Emits } from '.'", "Emits", &[types, index]),
+        ("import type { Wide } from './wide'", "Wide", &[types, wide]),
+        ("import type { Emits } from './Base.vue'", "Emits", &[base]),
+    ] {
+        match run(import, emits, more) {
+            Err(refused) => assert!(refused.contains("Page.vue listens to"), "{import}: {refused}"),
+            Ok(changed) => panic!("{import}: {changed:?}"),
+        }
+    }
+    // One of the same name that the component does not use.
+    let same = ("same.ts", "export type Emits = { picked: [] }\n");
+    for import in ["import type { Emits } from './same'", "type Emits = { picked: [] }"] {
+        assert_eq!(run(import, "Emits", &[types, same]).unwrap().len(), 1, "{import}");
+    }
+}
+
+#[test]
+fn listeners_of_components_that_an_alias_imports() {
+    let card = "<script setup lang=\"ts\">\ntype Emits = { pi/*|*/cked: [] }\nconst emit = defineEmits<Emits>()\n</script>\n<template><p /></template>\n";
+    let other = card.replace("/*|*/", "");
+    let index = "export { default as Card } from './Card.vue'\nexport { default as Other } from './Other.vue'\n";
+    let run = |import: &str, tag: &str, more: &[(&str, &str)]| {
+        let page = format!(
+            "<script setup lang=\"ts\">\n{import}\n</script>\n<template><{tag} @picked=\"1\" /></template>\n"
+        );
+        let files = [
+            VUE,
+            ("src/ui/Card.vue", card),
+            ("src/ui/Other.vue", &other),
+            ("src/ui/index.ts", index),
+            ("src/Page.vue", &page),
+        ];
+        rename(&[&files[..], more].concat(), "other")
+    };
+    for import in ["import { Other } from '@/ui'", "import Other from '@/ui/Other.vue'"] {
+        assert_eq!(run(import, "Other", &[]).unwrap().len(), 1, "{import}");
+    }
+    for import in ["import { Card } from '@/ui'", "import Card from '@/ui/Card.vue'"] {
+        assert!(run(import, "Card", &[]).unwrap_err().contains("Page.vue listens to"), "{import}");
+    }
+    // With two files that it can be, it is not known.
+    let second = [("lib/ui/Other.vue", &*other)];
+    let refused = run("import Other from '@/ui/Other.vue'", "Other", &second);
+    assert!(refused.unwrap_err().contains("Page.vue listens to"));
+}

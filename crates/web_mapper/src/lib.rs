@@ -33,6 +33,7 @@ pub use angular::{is_of_context, is_pipe, pipe_names, uses_of_context};
 use code::Piece;
 pub use code::{Code, Span};
 pub use expression::{camelize, capitalize};
+pub use vue::events::{Events, Outside, events};
 pub use vue::is_native;
 
 /// A translated component.
