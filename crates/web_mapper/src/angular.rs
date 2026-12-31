@@ -444,6 +444,7 @@ fn translate(
 ) -> Output {
     let parsed = angular_html::parse(source, start);
     let mut writer = Writer::new(&parsed.text, options);
+    writer.own = angular_types::own_token(file_name);
     for (name, pipe) in PIPES {
         let _ =
             writeln!(writer.code.text, "declare const __VLS_pipe_{name}: __VLS_Pipe<\"{pipe}\">;");
@@ -712,6 +713,8 @@ struct Writer<'a> {
     source: &'a str,
     options: Options,
     code: Code,
+    /// What only the elements of a test have, see `angular_types::own_token`.
+    own: Option<String>,
     /// Generated ranges to look for names of the component in.
     expressions: Vec<(u32, u32)>,
     /// The conditions around the position, as statements that leave a function if they do not hold, and how many names
@@ -745,6 +748,7 @@ impl<'a> Writer<'a> {
             source,
             options,
             code: Code::default(),
+            own: None,
             expressions: Vec::new(),
             guards: Vec::new(),
             declared: Vec::new(),
@@ -1503,6 +1507,7 @@ impl<'a> Writer<'a> {
         // What the values have no part in is the same for all uses of the directive with these inputs.
         let classes: Vec<_> = names.iter().map(|name| interface("Directive", name)).collect();
         let mut host = vec!["ng-template".to_string()];
+        host.extend(self.own.clone());
         host.extend(names.iter().map(|name| angular_selector::attribute(name, "")));
         let names = names.join(" ");
         let name = interface("Directive", &names);
@@ -1848,11 +1853,13 @@ impl<'a> Writer<'a> {
             let mut names = element.attributes.iter().map(|(name, _)| name.text(source));
             names.any(|text| bound(text).is_some_and(|(key, _)| key == *name))
         });
+        let mut tokens = tokens(source, element, &selected);
+        tokens.extend(self.own.clone());
         Classes {
             component,
             directives,
             native,
-            tokens: tokens(source, element, &selected),
+            tokens,
             is_telling,
             is_text_telling: selected.iter().any(|(name, _)| {
                 let mut names = element.attributes.iter().map(|(name, _)| name.text(source));

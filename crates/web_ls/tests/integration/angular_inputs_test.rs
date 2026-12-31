@@ -163,3 +163,46 @@ export class Two {
         assert_eq!(with(kid, template), expected, "{template}");
     }
 }
+
+#[test]
+fn classes_of_tests_are_only_in_their_templates() {
+    let kid = "import { Component, EventEmitter, Input, Output, Pipe } from '@angular/core'
+@Component({ selector: 'app-kid', template: '' })
+export class Kid { @Input() num = 1; @Output() picked = new EventEmitter<number>() }
+@Pipe({ name: 'shout' })
+export class ShoutPipe { transform(value: string): string { return value } }
+";
+    let spec = "import { Component, EventEmitter, Input, Output, Pipe } from '@angular/core'
+@Component({ selector: 'app-kid', template: '' })
+export class KidStub { @Input() num: unknown; @Input() stub = 1; @Output() picked = new EventEmitter<unknown>() }
+@Component({ selector: 'app-only', template: '' })
+export class Only { @Input() num = 1 }
+@Pipe({ name: 'shout' })
+export class ShoutPipeStub { transform(value: unknown): any { return value } }
+@Component({ template: '<app-only [num]=\"text\" /><app-kid [stub]=\"text\" (picked)=\"num = $event\" />' })
+export class Host { text = ''; num = 1 }
+";
+    let config =
+        CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
+    let check = |page: (&str, &str), spec: (&str, &str)| {
+        errors(Project::new(&[
+            ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
+            ("tsconfig.json", &config),
+            ("kid.ts", kid),
+            ("page.ts", PAGE),
+            page,
+            spec,
+        ]))
+    };
+    let page = "<app-kid [num]=\"text\" (picked)=\"one = $event; text = $event\" />{{ (one | shout).nope }}\n";
+    let marked = format!("/*|*/{page}");
+    assert_eq!(
+        check(("page.html", &marked), ("kid.spec.ts", spec)),
+        ["2345 text", "2322 text", "2345 one", "2339 nope"]
+    );
+    // There both classes can be meant.
+    let marked = format!("/*|*/{spec}");
+    let mut found = check(("page.html", page), ("kid.spec.ts", &marked));
+    found.retain(|error| !error.starts_with("1240 "));
+    assert_eq!(found, ["2345 text", "2345 text", "2322 num"]);
+}

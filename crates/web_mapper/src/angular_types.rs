@@ -113,6 +113,12 @@ type __VLS_Told<E, I, M, A> = E extends { listed: infer L } ? M extends L & keyo
 type __VLS_Inputs<E, I> = { [P in __VLS_Names<E> & string]: __VLS_Told<E, I, __VLS_Of<E, \"inputs\", P>, __VLS_InstanceOf<E>> };
 ";
 
+/// What an element needs, besides what a selector says, for the classes of a test: only templates in the same file have
+/// them. Often they stand in for one of the project that has the same selector.
+pub fn own_token(file_name: &str) -> Option<String> {
+    file_name.ends_with(".spec.ts").then(|| format!(".{}", tspath::get_base_file_name(file_name)))
+}
+
 /// The type a template has for a selector. A name that is not declared would be slower: the checker compares it to every
 /// global name, to suggest a similar one.
 pub fn lookup(kind: &str, name: &str) -> String {
@@ -504,7 +510,13 @@ fn decorated(file: P<SourceFile>, module: &str, options: Options, code: &mut Cod
                     let is_component = decorator == "Component";
                     let exported = text("exportAs").map_or_else(Vec::new, export_names);
                     let interfaces = match text("selector") {
-                        Some(selector) => interfaces_of(&parse(selector), is_component),
+                        Some(selector) => {
+                            let mut selectors = parse(selector);
+                            for selector in &mut selectors {
+                                selector.tokens.extend(own_token(file.file_name()));
+                            }
+                            interfaces_of(&selectors, is_component)
+                        }
                         None => exports_of("Hosted", &exported, &[]),
                     };
                     Class {
@@ -518,6 +530,8 @@ fn decorated(file: P<SourceFile>, module: &str, options: Options, code: &mut Cod
                         parent: parent(file, class, &is_directive),
                     }
                 }
+                // One with the same name as that of the project would hide its type.
+                "Pipe" if own_token(file.file_name()).is_some() => continue,
                 "Pipe" => Class {
                     name,
                     interfaces: text("name")
