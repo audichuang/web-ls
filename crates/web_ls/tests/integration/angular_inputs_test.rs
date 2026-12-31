@@ -1,0 +1,119 @@
+//! What the inputs of components and directives take. All of it is what `ngc` reports.
+
+use crate::angular_test::DECLARATIONS;
+use crate::harness::Project;
+use crate::vue_test::{CONFIG, errors};
+
+const PACKAGE: &str = "import * as i0 from '@angular/core'
+import { Text } from './text'
+import * as i1 from './text'
+export type Flag = boolean | 'on' | null
+type Own = 'own'
+declare class Panel<T> {
+  get wide(): boolean
+  set wide(value: Flag)
+  get rows(): number
+  set rows(value: Text)
+  get size(): number
+  set size(value: i1.Text | null)
+  get item(): string
+  set item(value: T)
+  get own(): string
+  set own(value: Own)
+  static ɵcmp: i0.ɵɵComponentDeclaration<Panel<any>, \"ui-panel\", never, { \"wide\": { \"alias\": \"wide\"; \"required\": false; }; \"rows\": { \"alias\": \"rows\"; \"required\": false; }; \"size\": { \"alias\": \"uiSize\"; \"required\": false; }; \"item\": { \"alias\": \"item\"; \"required\": false; }; \"own\": { \"alias\": \"own\"; \"required\": false; }; }, {}, never, never, true, never>;
+}
+export { Panel as P };
+";
+const KINDS: &str = "export type Mode = 'a' | 'b'
+export interface User { id: number }
+export function toNumber(value: string | User): number { return 1 }
+export function always(): number { return 1 }
+export default (value: Mode) => 1
+";
+const KID: &str = "import { Component, Input } from '@angular/core'
+import fromMode, { always, toNumber as convert, type Mode, type User } from './kinds'
+import * as kinds from './kinds'
+interface Hidden { id: number }
+function local(value: Mode) { return 1 }
+const arrow = (value: User | null) => 1
+const transform = function (value: kinds.Mode) { return 1 }
+@Component({ selector: 'app-kid', template: '', inputs: [{ name: 'listed', transform: convert }] })
+export class Kid<T> {
+  @Input() get mode(): string { return '' }
+  set mode(value: Mode | User) {}
+  @Input() get only() { return 1 }
+  set only(value: Mode) {}
+  @Input() get item(): string { return '' }
+  set item(value: T) {}
+  @Input() get secret(): string { return '' }
+  set secret(value: Hidden) {}
+  @Input({ transform: convert }) imported = 1
+  @Input({ transform: fromMode }) other = 1
+  @Input({ transform: always }) any = 1
+  @Input({ transform: local }) local = 1
+  @Input({ transform: arrow }) arrow = 1
+  @Input({ transform }) short = 1
+  @Input({ transform: (value: User) => 1 }) inline = 1
+  listed = 1
+}
+";
+const PAGE: &str = "import { Component } from '@angular/core'
+import 'ui'
+@Component({ templateUrl: './page.html' })
+export class Page { flag = true; one = 1; text = ''; user = { id: 1 } }
+";
+
+fn found(template: &str) -> Vec<String> {
+    let config =
+        CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
+    errors(Project::new(&[
+        ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
+        ("node_modules/ui/index.d.ts", PACKAGE),
+        ("node_modules/ui/text.d.ts", "export type Text = number | '1'\n"),
+        ("tsconfig.json", &config),
+        ("kinds.ts", KINDS),
+        ("kid.ts", KID),
+        ("page.ts", PAGE),
+        ("page.html", &format!("/*|*/{template}\n")),
+    ]))
+}
+
+#[test]
+fn types_with_names_of_setters_and_transforms() {
+    for (template, expected) in [
+        ("<ui-panel [wide]=\"'on'\" [rows]=\"'1'\" [uiSize]=\"null\" wide=\"on\" />", vec![]),
+        (
+            "<ui-panel [wide]=\"'a'\" [rows]=\"text\" [uiSize]=\"flag\" />",
+            vec!["2345 'a'", "2345 text", "2345 flag"],
+        ),
+        ("<ui-panel wide />", vec!["1360 wide"]),
+        // What a parameter of the class or a type of the module alone stands for is not known.
+        (
+            "<ui-panel [item]=\"one\" [own]=\"one\" /><app-kid [item]=\"one\" secret=\"a\" />",
+            vec![],
+        ),
+        ("<app-kid [mode]=\"'a'\" [only]=\"'b'\" /><app-kid [mode]=\"user\" only=\"a\" />", vec![]),
+        (
+            "<app-kid [mode]=\"text\" [only]=\"1\" /><app-kid mode=\"c\" only=\"d\" />",
+            vec!["2345 text", "2345 1", "1360 c", "1360 d"],
+        ),
+        (
+            "<app-kid [imported]=\"user\" other=\"a\" [any]=\"user\" [local]=\"'b'\" [arrow]=\"null\" short=\"a\" [inline]=\"user\" listed=\"1\" />",
+            vec![],
+        ),
+        (
+            "<app-kid [imported]=\"one\" [other]=\"text\" [local]=\"one\" [arrow]=\"text\" [short]=\"flag\" [inline]=\"flag\" [listed]=\"flag\" />",
+            vec![
+                "2345 one",
+                "2345 text",
+                "2345 one",
+                "2345 text",
+                "2345 flag",
+                "2345 flag",
+                "2345 flag",
+            ],
+        ),
+    ] {
+        assert_eq!(found(template), expected, "{template}");
+    }
+}

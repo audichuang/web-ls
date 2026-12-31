@@ -310,7 +310,7 @@ fn is_type_import(file: P<SourceFile>, local: &str) -> bool {
 }
 
 /// The variables at the top of a file.
-fn variables(file: P<SourceFile>) -> impl Iterator<Item = P<SyntaxNode>> {
+pub fn variables(file: P<SourceFile>) -> impl Iterator<Item = P<SyntaxNode>> {
     let statements = file.statements().nodes().iter();
     statements.filter(|statement| statement.kind() == SyntaxKind::VariableStatement).flat_map(
         |statement| {

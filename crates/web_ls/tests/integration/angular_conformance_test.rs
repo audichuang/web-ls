@@ -359,59 +359,6 @@ const KNOWN: &[(&str, &[Known])] = &[
         )],
     ),
     (
-        "The type that the `transform` of an input takes is not known",
-        &[
-            (
-                "input coercion > should type check using the first parameter type of a simple transform function",
-                &["no 12:26-29 2322 val"],
-            ),
-            (
-                "input coercion > should type check using the transform function specified in the `inputs` array",
-                &["no 18:26-29 2322 val"],
-            ),
-            (
-                "input coercion > should type check using the first parameter type of a built-in function",
-                &["no 10:26-29 2322 val"],
-            ),
-            (
-                "input coercion > should type check an imported transform function with a complex type",
-                &["no 11:26-29 2322 val"],
-            ),
-            (
-                "input coercion > should type check an imported transform function with a complex type from an external library",
-                &["no 11:26-29 2322 val"],
-            ),
-            (
-                "input coercion > should type check an input with a generic transform type",
-                &["no 17:26-37 2322 importedVal", "no 17:54-62 2322 localVal"],
-            ),
-            (
-                "input coercion > should type check an input with a generic transform union type",
-                &["no 11:26-29 2322 val"],
-            ),
-            (
-                "input coercion > should type check an input with a generic transform type from an external library",
-                &["no 11:26-29 2322 val"],
-            ),
-            (
-                "input coercion > should type check static inputs against the transform function type",
-                &["no 12:25-28 2322 val"],
-            ),
-            (
-                "input coercion > should type check inputs with a transform inherited from a parent class",
-                &["no 9:26-29 2322 val"],
-            ),
-            (
-                "input coercion > should type check inputs with transforms referring to an ambient type",
-                &["no 20:24-36 2322 expectsInput"],
-            ),
-            (
-                "input coercion > should type check a two-way binding to an input with a transform",
-                &["no 13:27-30 2322 val"],
-            ),
-        ],
-    ),
-    (
         "`preserveWhitespaces`, with which a blank is one of the nodes of a `@placeholder`, is not known",
         &[(
             "ngtsc @defer block > trigger validation > should count whitespace as a root node when preserveWhitespaces is enabled",
@@ -521,6 +468,10 @@ const KNOWN: &[(&str, &[Known])] = &[
     (
         "An attribute that HTML has, too, is not taken for that of a directive, which may not be in scope",
         &[
+            (
+                "input coercion > should type check static inputs against the transform function type",
+                &["no 12:25-28 2322 val"],
+            ),
             ("should check regular attributes that are directive inputs", &["no 6:23-26 2322 foo"]),
             (
                 "strictAttributeTypes > should produce an error for text attributes when enabled",

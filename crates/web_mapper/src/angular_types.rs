@@ -13,6 +13,7 @@ use tsrs_core::{P, tspath};
 use tsrs_scanner::get_token_pos_of_node;
 use tsrs_spanmap::{Feature, Kind};
 
+use crate::angular_facts::variables;
 use crate::angular_selector::{Selector, attribute_name, is_element, parse};
 use crate::code::{Code, Span};
 use crate::expression::{is_identifier, quoted};
@@ -102,7 +103,8 @@ type __VLS_Parent<E, S> = E extends { parent: infer P } ? P extends { named: inf
 type __VLS_Named<M, K extends string> = M extends { [Q in K]: infer N extends string } ? N : never;
 type __VLS_Of<E, L extends string, K extends string, S = never> = E extends { [P in L]: infer M } & { name: infer Q } ? __VLS_Or<__VLS_Named<M, K>, Exclude<__VLS_Of<__VLS_Parent<E, S | Q>, L, K, S | Q>, M[keyof M]>> : never;
 type __VLS_Unclear<E, S = never> = E extends { unclear: infer U; inputs: infer M; name: infer Q } ? U | Exclude<__VLS_Unclear<__VLS_Parent<E, S | Q>, S | Q>, M[keyof M]> : never;
-type __VLS_Taken<E, I, M, A> = M extends string ? E extends { accepted: { [P in M]: infer A } } ? A : M extends __VLS_Unclear<E> ? never : E extends { statics: { [P in `ngAcceptInputType_${M}`]: infer A } } ? A : M extends keyof I & keyof A ? __VLS_Kept<A[M], I[M]> : any : never;
+type __VLS_Taken<E, I, M, A> = M extends string ? E extends { accepted: { [P in M]: infer A } } ? A : M extends __VLS_Unclear<E> ? __VLS_Passed<__VLS_Parent<E, never>, M> : E extends { statics: { [P in `ngAcceptInputType_${M}`]: infer A } } ? A : M extends keyof I & keyof A ? __VLS_Kept<A[M], I[M]> : any : never;
+type __VLS_Passed<E, M extends string, S = never> = E extends { accepted: { [P in M]: infer A } } ? A : E extends { unclear: infer U; name: infer Q } ? M extends U ? never : __VLS_Passed<__VLS_Parent<E, S | Q>, M, S | Q> : never;
 type __VLS_Kept<A, V> = __VLS_Any<A> extends true ? V : [A] extends [import(\"@angular/core\").InputSignalWithTransform<any, any>] ? __VLS_Accepted<V> : V;
 type __VLS_Names<E, S = never> = E extends { inputs: infer M; name: infer Q } ? keyof M | __VLS_Names<__VLS_Parent<E, S | Q>, S | Q> : never;
 type __VLS_Told<E, I, M, A> = E extends { listed: infer L } ? M extends L & keyof I & keyof A ? __VLS_Kept<A[M], I[M]> : __VLS_Taken<E, I, M, A> : __VLS_Taken<E, I, M, A>;
@@ -312,6 +314,35 @@ fn is_computed(node: P<SyntaxNode>, parameters: &[&'static str]) -> bool {
         || node.for_each_child(&mut |child| is_computed(child, parameters))
 }
 
+/// How another module can name a class and the types of its module.
+pub struct Known<'a> {
+    class_type: &'a str,
+    module: &'a str,
+    exports: &'a FxHashMap<&'static str, &'static str>,
+}
+
+impl Known<'_> {
+    /// The text of a type in the class for other modules. None if it is about a type parameter of the class, too.
+    fn outside(
+        &self,
+        file: P<SourceFile>,
+        class: P<SyntaxNode>,
+        node: P<SyntaxNode>,
+    ) -> Option<String> {
+        let mut names = Vec::new();
+        type_names(node, &mut names, &mut Vec::new());
+        let parameters = class.type_parameters();
+        let is_parameter = |name: &P<SyntaxNode>| {
+            let mut own = parameters.iter().filter_map(|node| node.name());
+            own.any(|own| own.text() == name.text())
+        };
+        if names.iter().any(is_parameter) {
+            return None;
+        }
+        outside(file, self.module, self.exports, &[], node)
+    }
+}
+
 /// The text of a type for other modules, where the names in it need an import. None if one is not exported.
 fn outside(
     file: P<SourceFile>,
@@ -360,7 +391,7 @@ fn type_names(
     own: &mut Vec<&'static str>,
 ) -> bool {
     match node.kind() {
-        SyntaxKind::TypeQuery | SyntaxKind::ImportType => return false,
+        SyntaxKind::TypeQuery | SyntaxKind::ImportType | SyntaxKind::ThisType => return false,
         SyntaxKind::TypeParameter => own.extend(node.name().map(|name| name.text())),
         SyntaxKind::TypeReference => {
             let mut name = node.as_type_reference_node().type_name();
@@ -451,6 +482,11 @@ fn decorated(file: P<SourceFile>, module: &str, options: Options, code: &mut Cod
         };
         let class_type =
             exported(class, name, &exports).map(|exported| format!("import({module}).{exported}"));
+        let known = class_type.as_deref().map(|class_type| Known {
+            class_type,
+            module: &module,
+            exports: &exports,
+        });
         for (decorator, call) in decorators(class) {
             let options = call.arguments().first().copied();
             let text = |name| string_option(options?, name);
@@ -459,9 +495,9 @@ fn decorated(file: P<SourceFile>, module: &str, options: Options, code: &mut Cod
                 .map(|class_type| types_of(file, &module, class, &exports, class_type));
             let class = match decorator {
                 "Component" | "Directive" => {
-                    let mut members = members(file, class, class_type.as_deref());
+                    let mut members = members(file, class, known.as_ref());
                     if let Some(options) = options {
-                        list_members(file, class, class_type.as_deref(), options, &mut members);
+                        list_members(file, class, known.as_ref(), options, &mut members);
                     }
                     let is_component = decorator == "Component";
                     let exported = text("exportAs").map_or_else(Vec::new, export_names);
@@ -635,19 +671,35 @@ fn compiled(file: P<SourceFile>, base: &str, code: &mut Code) -> Option<()> {
         };
         let inputs = named(inputs);
         let listed = list_inputs(class, inputs.iter().map(|(_, member)| *member));
+        let class_type =
+            exported(class, name, &exports).map(|exported| format!("import({module}).{exported}"));
+        let known = class_type.as_deref().map(|class_type| Known {
+            class_type,
+            module: &module,
+            exports: &exports,
+        });
+        let mut accepted = accept_any(&listed);
+        for node in class.members().iter().filter(|node| node.kind() == SyntaxKind::SetAccessor) {
+            let member = node.name().and_then(name_text).filter(|member| unclear.contains(member));
+            let value = node.parameters().first().and_then(|value| value.type_node());
+            if let (Some(member), Some(value), Some(known)) = (member, value, &known)
+                && let Some(value) = known.outside(file, class, value)
+            {
+                let _ = write!(accepted, "{}: {value}; ", quoted(member));
+            }
+        }
         unclear.extend(&listed);
         let members = Members {
             unclear,
-            accepted: accept_any(&listed),
+            accepted,
             inputs,
             outputs: named(outputs),
             listed,
             ..Default::default()
         };
-        let types = exported(class, name, &exports).map(|exported| {
-            let class_type = format!("import({module}).{exported}");
-            types_of(file, &module, class, &exports, &class_type)
-        });
+        let types = class_type
+            .as_deref()
+            .map(|class_type| types_of(file, &module, class, &exports, class_type));
         let class = Class {
             name,
             interfaces,
@@ -687,7 +739,7 @@ fn accept_any(members: &[&str]) -> String {
 pub fn list_members(
     file: P<SourceFile>,
     class: P<SyntaxNode>,
-    class_type: Option<&str>,
+    known: Option<&Known>,
     options: P<SyntaxNode>,
     members: &mut Members,
 ) {
@@ -727,7 +779,7 @@ pub fn list_members(
         if options.is_some_and(can_transform) || !has_known_type(file, class, member, false) {
             members.unclear.push(member);
         }
-        if let Some(accepted) = taken(file, class, member, class_type, options) {
+        if let Some(accepted) = taken(file, class, member, known, options) {
             let _ = write!(members.accepted, "{}: {accepted}; ", quoted(member));
         }
     }
@@ -941,8 +993,9 @@ fn accepted_type(
     file: P<SourceFile>,
     class: P<SyntaxNode>,
     member: &str,
-    class_type: &str,
+    known: &Known,
 ) -> Option<String> {
+    let class_type = known.class_type;
     let accepted = format!("ngAcceptInputType_{member}");
     let mut getter = None;
     let mut setter = None;
@@ -959,30 +1012,31 @@ fn accepted_type(
             getter = node.type_node();
         }
     }
+    // Without a type of its own, a getter has that of the setter.
     let (getter, setter) = (getter?, setter?);
     let count = class.type_parameters().len();
     // The instance tells what a type parameter is.
     if count > 0 && text_of(file, getter) == text_of(file, setter) {
         return None;
     }
-    if is_closed(setter) {
-        return Some(text_of(file, setter).to_string());
+    if let Some(setter) = known.outside(file, class, setter) {
+        return Some(setter);
     }
     let parts = |node: P<SyntaxNode>| match node.kind() {
         SyntaxKind::UnionType => node.as_union_type_node().types().nodes().to_vec(),
         _ => vec![node],
     };
-    let known: Vec<_> = parts(getter).into_iter().map(|part| text_of(file, part)).collect();
+    let same: Vec<_> = parts(getter).into_iter().map(|part| text_of(file, part)).collect();
     let any =
         if count == 0 { String::new() } else { format!("<{}>", vec!["any"; count].join(", ")) };
     let mut accepted = format!("{class_type}{any}[{}]", quoted(member));
     for part in parts(setter) {
         let text = text_of(file, part);
-        if known.contains(&text) {
+        if same.contains(&text) {
             continue;
         }
         let writable = text.strip_prefix("readonly ").map(str::trim_start);
-        if writable.is_some_and(|text| known.contains(&text)) {
+        if writable.is_some_and(|text| same.contains(&text)) {
             let _ = write!(accepted, " | Readonly<{class_type}{any}[{}]>", quoted(member));
             continue;
         }
@@ -1335,31 +1389,69 @@ fn is_written(options: P<SyntaxNode>) -> bool {
         || options.kind() == SyntaxKind::ObjectLiteralExpression && !has_spread(options)
 }
 
+/// What a function for `transform` takes, which can be one that the file declares or imports.
+fn parameter(
+    file: P<SourceFile>,
+    class: P<SyntaxNode>,
+    known: &Known,
+    function: P<SyntaxNode>,
+) -> Option<String> {
+    let first = |function: P<SyntaxNode>| match function.parameters().first() {
+        Some(value) => known.outside(file, class, value.type_node()?),
+        None => Some("unknown".to_string()),
+    };
+    let is_function = |node: &P<SyntaxNode>| {
+        matches!(node.kind(), SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression)
+    };
+    if is_function(&function) {
+        return first(function);
+    }
+    if function.kind() != SyntaxKind::Identifier {
+        return None;
+    }
+    let is_named =
+        |node: &P<SyntaxNode>| node.name().is_some_and(|name| name.text() == function.text());
+    let mut functions = file.statements().nodes().iter().copied();
+    if let Some(own) =
+        functions.find(|own| own.kind() == SyntaxKind::FunctionDeclaration && is_named(own))
+    {
+        return first(own);
+    }
+    if let Some(own) = variables(file).find(is_named) {
+        return own.initializer().map(bare).filter(is_function).and_then(first);
+    }
+    let function = match imported(file, function.text()) {
+        Some((module, name)) => format!("import({module}).{}", name?),
+        None => format!("globalThis.{}", function.text()),
+    };
+    Some(format!("(typeof {function} extends (value: infer V, ...rest: any) => any ? V : any)"))
+}
+
 /// What an input with these options takes, if that is not the type of its property.
 fn taken(
     file: P<SourceFile>,
     class: P<SyntaxNode>,
     member: &str,
-    class_type: Option<&str>,
+    known: Option<&Known>,
     options: Option<P<SyntaxNode>>,
 ) -> Option<String> {
     match options.and_then(|options| property(options, "transform")) {
         // A transform takes other types than the member has.
-        Some(_) => {
-            let declared = options
-                .and_then(|options| option(options, "transform"))
-                .filter(|value| value.kind() == SyntaxKind::ArrowFunction)
-                .and_then(|value| value.parameters().first()?.type_node())
-                .filter(|&declared| is_closed(declared));
-            Some(declared.map_or("any", |node| text_of(file, node)).to_string())
+        Some(transform) => {
+            let function = match transform.kind() {
+                SyntaxKind::ShorthandPropertyAssignment => transform.name(),
+                _ => transform.initializer().map(bare),
+            };
+            let taken = function.and_then(|function| parameter(file, class, known?, function));
+            Some(taken.unwrap_or_else(|| "any".to_string()))
         }
-        None if options.is_none_or(is_written) => accepted_type(file, class, member, class_type?),
+        None if options.is_none_or(is_written) => accepted_type(file, class, member, known?),
         // Options from elsewhere can have a transform.
         None => Some("any".to_string()),
     }
 }
 
-pub fn members(file: P<SourceFile>, class: P<SyntaxNode>, class_type: Option<&str>) -> Members {
+pub fn members(file: P<SourceFile>, class: P<SyntaxNode>, known: Option<&Known>) -> Members {
     let mut result = Members::default();
     for &member in class.members() {
         let is_property = matches!(
@@ -1390,7 +1482,7 @@ pub fn members(file: P<SourceFile>, class: P<SyntaxNode>, class_type: Option<&st
                         result.unclear.push(name);
                     }
                     result.is_open |= !argument.is_none_or(is_written);
-                    let accepted = taken(file, class, name, class_type, argument);
+                    let accepted = taken(file, class, name, known, argument);
                     if let Some(accepted) = accepted {
                         let key = quoted(name);
                         let _ = write!(result.accepted, "{key}: {accepted}; ");
