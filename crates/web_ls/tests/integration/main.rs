@@ -3,6 +3,7 @@ mod angular_conformance_test;
 mod angular_host_test;
 mod angular_html_test;
 mod angular_options_test;
+mod angular_reference_test;
 mod angular_scope_test;
 mod angular_template_test;
 mod angular_test;

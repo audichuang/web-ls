@@ -6,8 +6,8 @@ use tsrs_core::P;
 
 use crate::angular_selector::{Selector, parse};
 use crate::angular_types::{
-    bare, classes, compiled_arguments, compiled_members, decorator, list_members, members,
-    name_text, option, property, string_type, templates_of, text_of,
+    bare, classes, compiled_arguments, compiled_exports, compiled_members, decorator, export_names,
+    list_members, members, name_text, option, property, string_type, templates_of, text_of,
 };
 
 /// Lists of lists beyond this are not read: one can have itself.
@@ -57,6 +57,8 @@ pub struct AngularClass {
     pub hosts: Vec<AngularHost>,
     /// Whether it can have inputs that are not known here.
     pub is_open: bool,
+    /// The names in `exportAs`. None if they are not known here.
+    pub exported: Option<Vec<String>>,
     /// The constant with its selector or the name of the pipe.
     pub constant: Option<AngularItem>,
 }
@@ -539,7 +541,7 @@ fn add_decorated(file: P<SourceFile>, class: P<SyntaxNode>, facts: &mut AngularF
         let is_standalone = standalone.map(|value| value != SyntaxKind::FalseKeyword);
         let own = AngularClass { name: name.clone(), is_standalone, ..Default::default() };
         // The value of an option that is a string, or the constant with it.
-        let text = |name: &str| -> (Option<&str>, Option<AngularItem>) {
+        let text = |name: &str| -> (Option<&'static str>, Option<AngularItem>) {
             let Some(own) = options.and_then(|options| property(options, name)) else {
                 return (None, (!is_known).then_some(AngularItem::Unknown));
             };
@@ -558,6 +560,12 @@ fn add_decorated(file: P<SourceFile>, class: P<SyntaxNode>, facts: &mut AngularF
                 }
                 let hosts = options.map_or(Some(Vec::new()), |options| hosts(file, options));
                 let (selector, constant) = text("selector");
+                let exported = match text("exportAs") {
+                    (names, None) if hosts.is_some() => {
+                        Some(owned(names.map_or_else(Vec::new, export_names)))
+                    }
+                    _ => None,
+                };
                 let mut imports = listed(file, options, "imports");
                 imports.extend(listed(file, options, "deferredImports"));
                 let is_literal =
@@ -571,6 +579,7 @@ fn add_decorated(file: P<SourceFile>, class: P<SyntaxNode>, facts: &mut AngularF
                 facts.classes.push(AngularClass {
                     selectors: parse(selector.unwrap_or_default()),
                     is_open: members.is_open || !is_known || hosts.is_none(),
+                    exported,
                     inputs: public(members.inputs),
                     outputs: members.outputs.into_iter().map(|own| own.0).collect(),
                     required: members.required,
@@ -604,6 +613,10 @@ fn add_decorated(file: P<SourceFile>, class: P<SyntaxNode>, facts: &mut AngularF
     }
 }
 
+fn owned(names: Vec<&str>) -> Vec<String> {
+    names.into_iter().map(str::to_string).collect()
+}
+
 fn add_compiled(file: P<SourceFile>, class: P<SyntaxNode>, facts: &mut AngularFacts) {
     let (Some(name), Some((kind, arguments))) = (class.name(), compiled_arguments(class)) else {
         return;
@@ -624,7 +637,7 @@ fn add_compiled(file: P<SourceFile>, class: P<SyntaxNode>, facts: &mut AngularFa
             methods: methods(file, class),
             ..Default::default()
         }),
-        ("ɵcmp" | "ɵdir", [_, selector, _, inputs, outputs, ..]) => {
+        ("ɵcmp" | "ɵdir", [_, selector, exported, inputs, outputs, ..]) => {
             // Its constructor takes the template, or it says how the template is typed.
             let is_of_template = |member: &P<SyntaxNode>| match member.kind() {
                 SyntaxKind::Constructor => text_of(file, *member).contains("TemplateRef<"),
@@ -645,6 +658,7 @@ fn add_compiled(file: P<SourceFile>, class: P<SyntaxNode>, facts: &mut AngularFa
                     .collect(),
                 outputs: compiled_members(*outputs).into_iter().map(|own| own.public).collect(),
                 is_component: kind == "ɵcmp",
+                exported: Some(owned(compiled_exports(*exported))),
                 is_structural: kind == "ɵdir" && class.members().iter().any(is_of_template),
                 is_standalone: Some(is_true(7).unwrap_or_default()),
                 parent: parent(file, class),

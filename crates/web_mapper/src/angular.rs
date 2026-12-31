@@ -12,6 +12,7 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::ops::Range;
 
+use rustc_hash::{FxHashMap, FxHashSet};
 use tsrs_ast::{Kind as SyntaxKind, Node as SyntaxNode, SourceFile, is_unterminated_literal};
 use tsrs_core::{P, ScriptKind, tspath};
 use tsrs_scanner::get_token_pos_of_node;
@@ -36,7 +37,7 @@ const HELPERS: &str = "\
 declare function $any(value: any): any;
 declare function $safeNavigationMigration<T>(value: T): T;
 type __VLS_Event<K extends string> = K extends keyof HTMLElementEventMap ? HTMLElementEventMap[K] : any;
-declare function __VLS_dom<K extends string>(tag: K): K extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[K] : any;
+type __VLS_Dom<K extends string> = K extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[K] : K extends keyof HTMLElementDeprecatedTagNameMap ? HTMLElementDeprecatedTagNameMap[K] : HTMLElement;
 declare function __VLS_each<T>(list: T): __VLS_Any<T> extends true ? any[] : NonNullable<T> extends Iterable<infer U> ? U[] : any[];
 type __VLS_List<T> = __VLS_Any<typeof __VLS_Class> extends true ? T extends Iterable<any> ? T : any : T;
 declare function __VLS_misused(value: () => void): any;
@@ -232,6 +233,8 @@ pub struct TemplateNames {
     pub elements: Vec<TemplateElement>,
     /// The names of pipes.
     pub pipes: Vec<Span>,
+    /// Whether Angular reports an element with several components.
+    pub has_one_component: bool,
 }
 
 pub struct TemplateElement {
@@ -240,6 +243,8 @@ pub struct TemplateElement {
     pub tokens: Vec<String>,
     /// The names of properties that are bound. Not those that are always right, or only in some versions of Angular.
     pub bound: Vec<Span>,
+    /// The values of `#name="exported"`, and the names in them.
+    pub references: Vec<(Span, String)>,
     /// Whether it is in an element with `ngNonBindable`, where nothing is bound.
     pub is_text: bool,
 }
@@ -253,9 +258,14 @@ pub fn template_names(file: P<SourceFile>, source: &str) -> Vec<TemplateNames> {
         let end = template.source.len();
         let (own, others) = pipes.iter().partition(|pipe| pipe.end as usize <= end);
         pipes = others;
-        let mut names = TemplateNames { elements: Vec::new(), pipes: own };
+        let options = Options(file.parse_options().mapper_options);
+        let has_one_component = options.has(Options::ONE_COMPONENT);
+        let mut names = TemplateNames { elements: Vec::new(), pipes: own, has_one_component };
         add_elements(&template.text, &template.nodes, false, &mut names.elements);
-        if !Options(file.parse_options().mapper_options).has(Options::FULL) {
+        for (value, _) in names.elements.iter_mut().flat_map(|element| &mut element.references) {
+            *value = template.to_source(*value);
+        }
+        if !options.has(Options::FULL) {
             let mut views = Vec::new();
             add_in_views(&template.text, &template.nodes, false, &mut views);
             for view in &mut views {
@@ -303,10 +313,16 @@ fn add_elements(source: &str, nodes: &[Node], is_text: bool, result: &mut Vec<Te
                 let bound = element.attributes.iter().filter(|_| !is_text);
                 // Names are never decoded, so their places are those in the file.
                 let bound = bound.filter_map(|&(name, value)| bound_name(source, name, value));
+                let references = element.attributes.iter().filter_map(|&(name, value)| {
+                    reference_name(name.text(source))?;
+                    let exported = exported_name(source, value)?;
+                    Some((value?, exported.into_owned()))
+                });
                 result.push(TemplateElement {
                     tag: element.tag,
                     tokens: tokens(source, element, &selected(source, element)),
                     bound: bound.collect(),
+                    references: references.collect(),
                     is_text,
                 });
                 add_elements(source, &element.children, is_text || !element.is_bound, result);
@@ -652,8 +668,23 @@ fn is_any_in_safe_navigation(value: P<SyntaxNode>) -> bool {
 /// What an input is given, to infer the type parameters of its class.
 enum Given {
     Code(String),
-    /// The name of another component or directive.
-    Untyped,
+    /// A `#name` whose type can be unknown here.
+    Reference(String),
+    /// What needs the element itself.
+    Circular,
+}
+
+/// The global interfaces for what can be on an element, and what selectors see of it.
+struct Classes {
+    component: Vec<String>,
+    directives: Vec<String>,
+    /// Those of the directives whose attribute is one of HTML, too.
+    native: Vec<String>,
+    tokens: Vec<String>,
+    /// Whether an attribute that leads to a directive has a value that tells its type parameters.
+    is_telling: bool,
+    /// The same for one without brackets. It tells little, so only a `#name` asks.
+    is_text_telling: bool,
 }
 
 struct Writer<'a> {
@@ -667,8 +698,11 @@ struct Writer<'a> {
     guards: Vec<(String, usize)>,
     /// The names that the blocks around the position declare.
     declared: Vec<&'a str>,
-    /// The names of components and directives, `#name`, whose class is not known here.
-    untyped: Vec<&'a str>,
+    /// What the names of the types and instances of elements start with, by the place of the element, if they are
+    /// already declared where the view starts, for a `#name`. And whether there is an instance of the directives.
+    declared_classes: FxHashMap<u32, (String, bool)>,
+    /// Where the values start of inputs that need their own element, by way of its `#name`.
+    circular: FxHashSet<u32>,
     /// Variables around the position with names that TypeScript does not allow. They get a prefix.
     reserved: Vec<Span>,
     /// Declarations for after the class.
@@ -693,7 +727,8 @@ impl<'a> Writer<'a> {
             expressions: Vec::new(),
             guards: Vec::new(),
             declared: Vec::new(),
-            untyped: Vec::new(),
+            declared_classes: FxHashMap::default(),
+            circular: FxHashSet::default(),
             reserved: Vec::new(),
             shared: Vec::new(),
             scopes: vec![Scope::default()],
@@ -716,13 +751,21 @@ impl<'a> Writer<'a> {
     fn write_name(&mut self, name: Span) {
         self.code.push("const ");
         let text = name.text(self.source);
-        if KEYWORDS.contains(&text) || STRICT_KEYWORDS.contains(&text) {
+        self.reserve(name);
+        if self.is_reserved(text) {
             self.code.mapped(&format!("__VLS_{text}"), name, Kind::ALIAS, Feature::All);
-            self.reserved.push(name);
         } else {
             self.code.copy(self.source, name, Feature::All);
         }
         self.declared.push(text);
+    }
+
+    /// Notes that a variable has another name in the code, if it needs one.
+    fn reserve(&mut self, name: Span) {
+        let text = name.text(self.source);
+        if KEYWORDS.contains(&text) || STRICT_KEYWORDS.contains(&text) {
+            self.reserved.push(name);
+        }
     }
 
     /// Whether it is a variable that has another name in the code.
@@ -921,15 +964,58 @@ impl<'a> Writer<'a> {
         self.nodes(nodes, "");
     }
 
-    /// Writes the value of an element's `#name`, after its declaration.
-    fn reference(&mut self, name: &'a str, tag: &str, has_value: bool) {
-        if has_value || tag.contains('-') {
-            self.untyped.push(name);
-        } else if self.options.has(Options::ELEMENTS) {
-            self.code.push(&format!(" = __VLS_dom({});\n", quoted(tag)));
+    /// The type of the classes on an element for a `#name` at the start of its view. If the values of inputs tell the type
+    /// parameters, their instance is declared here, for the element, too.
+    fn referred(&mut self, element: &Element) -> String {
+        let place = element.tag.start;
+        if !self.declared_classes.contains_key(&place) {
+            let mut classes = self.classes(element);
+            classes.is_telling |= classes.is_text_telling;
+            let given = self.given_to(element, &classes);
+            if given.is_empty() && classes.component.is_empty() {
+                let all = classes.component.iter().chain(&classes.directives);
+                return format!("__VLS_Found<{}, {}>", union(all), union(&classes.tokens));
+            }
+            let prefix = format!("__VLS_At{}_", self.code.len());
+            // Without inputs a component has the defaults of its type parameters.
+            self.declare_classes(&prefix, &classes, Some(&given));
+            let is_made = classes.is_telling && !given.is_empty();
+            self.declared_classes.insert(place, (prefix, is_made));
+        }
+        let (prefix, _) = &self.declared_classes[&place];
+        format!("{prefix}Component | {prefix}Directives")
+    }
+
+    /// Declares an element's `#name`: the component, or what `value` names in `exportAs`, or else the element itself.
+    fn reference(&mut self, element: &Element, name: Span, value: Option<Span>) {
+        if !self.options.has(Options::FULL) {
+            self.write_name(name);
+            self.code.push(" = {} as any;\n");
             return;
         }
-        self.code.push(" = {} as any;\n");
+        let tag = element.tag.text(self.source);
+        let classes = self.referred(element);
+        let target = if let Some(exported) = exported_name(self.source, value) {
+            let key = quoted(&exported);
+            let tokens = union(&self.classes(element).tokens);
+            let found =
+                |kind| format!("__VLS_Found<{}, {tokens}>", quoted(&interface(kind, &exported)));
+            let (hosted, others) = (found("Hosted"), found("Export"));
+            format!(
+                "__VLS_Exporting<{classes}, {key}> | __VLS_Hosted<{hosted}, {classes}> | {others}, any"
+            )
+        } else {
+            let own = match tag {
+                "ng-template" => "import(\"@angular/core\").TemplateRef<any>".to_string(),
+                _ if !self.options.has(Options::ELEMENTS) => "any".to_string(),
+                // It can be a component whose selector is not known here.
+                _ if tag.contains('-') && tag != "ng-container" => "any".to_string(),
+                _ => format!("__VLS_Dom<{}>", quoted(tag)),
+            };
+            format!("__VLS_Components<{classes}>, {own}")
+        };
+        self.write_name(name);
+        self.code.push(&format!(" = null! as __VLS_Reference<{target}>;\n"));
     }
 
     /// Writes what is in a view, an element, or the block `parent`.
@@ -1421,7 +1507,7 @@ impl<'a> Writer<'a> {
         }
         // The guards of a view name it again in the views inside.
         let made = format!("__VLS_Structural{}", self.code.len());
-        self.make(&made, &types, &given);
+        self.make(&made, &types, (!given.is_empty()).then_some(&*given));
         for (input, value) in inputs {
             self.accept(&format!("__VLS_Input<never, {made}, {}>", quoted(input)), *value, "\"\"");
         }
@@ -1619,11 +1705,15 @@ impl<'a> Writer<'a> {
 
     /// The code of a value that an input is given, see `Given`.
     fn given_value(&mut self, value: Span) -> Option<Given> {
-        if self.untyped.contains(&value.text(self.source).trim()) {
-            return Some(Given::Untyped);
+        if self.circular.contains(&value.start) {
+            return Some(Given::Circular);
+        }
+        let code = self.repeated(value)?;
+        if self.is_reference(value.text(self.source).trim()) {
+            return Some(Given::Reference(code));
         }
         let end = if self.keeps_null(value) { "" } else { "!" };
-        self.repeated(value).map(|code| Given::Code(format!("({code}\n){end}")))
+        Some(Given::Code(format!("({code}\n){end}")))
     }
 
     /// The values of the element's inputs, which tell the parameters of generic classes, by name. Those that are not
@@ -1672,14 +1762,16 @@ impl<'a> Writer<'a> {
 
     /// Declares `name` as the type of `classes`, with an instance made of the inputs in `given` for a generic one. Their
     /// values are arguments of the call, which can keep the literal types in them.
-    fn make(&mut self, name: &str, classes: &str, given: &[(String, Given)]) {
-        if given.is_empty() {
+    fn make(&mut self, name: &str, classes: &str, given: Option<&[(String, Given)]>) {
+        let Some(given) = given else {
             self.code.push(&format!("type {name} = {classes};\n"));
             return;
-        }
+        };
         self.code.push(&format!(
             "type {name}_of = {classes};\nconst {name}_made = __VLS_make<{name}_of>()({{ ...__VLS_unset<{name}_of>(), "
         ));
+        let is_bound = |value: &Given| !matches!(value, Given::Code(code) if code.starts_with('"'));
+        let bound = given.iter().filter(|(_, value)| is_bound(value)).count();
         for (key, value) in given {
             self.code.push(&format!("{}: ", quoted(key)));
             let start = self.code.len();
@@ -1688,9 +1780,24 @@ impl<'a> Writer<'a> {
                     self.code.push(code);
                     self.expressions.push((start, self.code.len()));
                 }
-                // With `any` for the parameters, like the type that Angular has for it.
-                Given::Untyped => {
+                // One that is not known has `any` for the parameters, like the type that Angular has for it.
+                Given::Circular => {
                     self.code.push(&format!("null! as __VLS_InputOf<{name}_of, {}>", quoted(key)));
+                }
+                Given::Reference(code) => {
+                    let code = code.trim();
+                    // If another value tells the same parameter something else, the checker takes the first of the two,
+                    // and that is not always the one that it takes for Angular. So only an element or a template tells
+                    // something then.
+                    let known = if bound > 1 {
+                        "{ nodeType: any } | { createEmbeddedView: any }"
+                    } else {
+                        "unknown"
+                    };
+                    let any = format!("__VLS_InputOf<{name}_of, {}>", quoted(key));
+                    self.code.push(&format!(
+                        "null! as (__VLS_Any<typeof {code}> extends true ? {any} : typeof {code} extends {known} ? typeof {code} : {any})"
+                    ));
                 }
             }
             self.code.push(", ");
@@ -1699,26 +1806,10 @@ impl<'a> Writer<'a> {
             .push(&format!("}});\ntype {name} = __VLS_Typed<{name}_of, typeof {name}_made>;\n"));
     }
 
-    /// Declares the classes of everything that can be on the element, once for all of its attributes. Returns the
-    /// directives whose inputs can be attributes without brackets.
-    fn hosts(&mut self, element: &Element) -> Option<&'static str> {
+    fn classes(&self, element: &Element) -> Classes {
         let source = self.source;
-        let names = || element.attributes.iter().map(|(name, _)| name.text(source));
         let selected = selected(source, element);
-        // Elements have the attributes of HTML, too, and the directive may not be in scope.
-        let is_native = |name: &str| {
-            (HTML_ATTRIBUTES.contains(&name) || MORE_ATTRIBUTES.contains(&name))
-                && names().any(|written| written == name)
-        };
         let tag = local_name(element.tag.text(source));
-        let has_text = tag != "ng-content"
-            && (tag.contains('-') || selected.iter().any(|(name, _)| !is_native(name)))
-            && names().any(is_text);
-        if !has_text && !names().any(|name| name.starts_with(['[', '(']) || name.starts_with("on-"))
-        {
-            return None;
-        }
-        let host = tokens(source, element, &selected);
         let mut directives = vec![any_element(), interface("Element", tag)];
         let mut component = Vec::new();
         let own = if tag.contains('-') { &mut component } else { &mut directives };
@@ -1726,37 +1817,92 @@ impl<'a> Writer<'a> {
         let mut native = Vec::new();
         for (name, _) in &selected {
             let directive = interface("Directive", name);
-            if is_native(name) {
+            if is_native(source, element, name) {
                 native.push(directive.clone());
             }
             directives.push(directive);
         }
-        self.code.push(&format!("type __VLS_Host = {};\n", union(&host)));
-        let found = |names: &[String]| format!("__VLS_Found<{}, __VLS_Host>", union(names));
         // Of the attributes that lead to directives, those without brackets have strings, which tell little.
-        let is_telling = selected
-            .iter()
-            .any(|(name, _)| names().any(|text| bound(text).is_some_and(|(key, _)| key == *name)));
-        // The generated code of every template stays in memory, so it has no call that can tell nothing.
-        let given =
-            if is_telling || !component.is_empty() { self.given(element) } else { Vec::new() };
-        let is_made = is_telling && !given.is_empty();
-        self.make(
-            "__VLS_Component",
-            &found(&component),
-            if component.is_empty() { &[] } else { &given },
-        );
-        self.make("__VLS_Directives", &found(&directives), if is_made { &given } else { &[] });
+        let is_telling = selected.iter().any(|(name, _)| {
+            let mut names = element.attributes.iter().map(|(name, _)| name.text(source));
+            names.any(|text| bound(text).is_some_and(|(key, _)| key == *name))
+        });
+        Classes {
+            component,
+            directives,
+            native,
+            tokens: tokens(source, element, &selected),
+            is_telling,
+            is_text_telling: selected.iter().any(|(name, _)| {
+                let mut names = element.attributes.iter().map(|(name, _)| name.text(source));
+                !is_native(source, element, name) && names.any(|text| text == *name)
+            }),
+        }
+    }
+
+    /// The values that tell the type parameters of the classes, see `given`. The generated code of every template stays in
+    /// memory, so it has no call that can tell nothing.
+    fn given_to(&mut self, element: &Element, classes: &Classes) -> Vec<(String, Given)> {
+        if classes.is_telling || !classes.component.is_empty() {
+            self.given(element)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Declares the types `Host`, `Component` and `Directives` of an element, with `prefix` before the names.
+    fn declare_classes(
+        &mut self,
+        prefix: &str,
+        classes: &Classes,
+        given: Option<&[(String, Given)]>,
+    ) {
+        self.code.push(&format!("type {prefix}Host = {};\n", union(&classes.tokens)));
+        let found = |names: &[String]| format!("__VLS_Found<{}, {prefix}Host>", union(names));
+        let own = given.filter(|_| !classes.component.is_empty());
+        self.make(&format!("{prefix}Component"), &found(&classes.component), own);
+        let own = given.filter(|given| classes.is_telling && !given.is_empty());
+        self.make(&format!("{prefix}Directives"), &found(&classes.directives), own);
+    }
+
+    /// Declares the classes of everything that can be on the element, once for all of its attributes. Returns the
+    /// directives whose inputs can be attributes without brackets.
+    fn hosts(&mut self, element: &Element) -> Option<&'static str> {
+        let source = self.source;
+        let names = || element.attributes.iter().map(|(name, _)| name.text(source));
+        let selected = selected(source, element);
+        let tag = local_name(element.tag.text(source));
+        let has_text = tag != "ng-content"
+            && (tag.contains('-')
+                || selected.iter().any(|(name, _)| !is_native(source, element, name)))
+            && names().any(is_text);
+        if !has_text && !names().any(|name| name.starts_with(['[', '(']) || name.starts_with("on-"))
+        {
+            return None;
+        }
+        let mut classes = self.classes(element);
+        let declared = self.declared_classes.get(&element.tag.start).cloned();
+        let (prefix, is_made) = if let Some((prefix, is_made)) = declared {
+            for name in ["Host", "Component", "Directives"] {
+                self.code.push(&format!("type __VLS_{name} = {prefix}{name};\n"));
+            }
+            (prefix, is_made)
+        } else {
+            let given = self.given_to(element, &classes);
+            let own = (!given.is_empty()).then_some(&*given);
+            self.declare_classes("__VLS_", &classes, own);
+            ("__VLS_".to_string(), classes.is_telling && !given.is_empty())
+        };
         if !has_text {
             return None;
         }
-        if native.is_empty() {
+        if classes.native.is_empty() {
             return Some("__VLS_Directives");
         }
-        directives.retain(|directive| !native.contains(directive));
-        let rest = found(&directives);
+        classes.directives.retain(|directive| !classes.native.contains(directive));
+        let rest = format!("__VLS_Found<{}, __VLS_Host>", union(&classes.directives));
         let rest = if is_made {
-            format!("__VLS_Typed<{rest}, typeof __VLS_Directives_made>")
+            format!("__VLS_Typed<{rest}, typeof {prefix}Directives_made>")
         } else {
             rest
         };
@@ -1929,7 +2075,7 @@ impl<'a> Writer<'a> {
     fn attribute(&mut self, element: &Element, name: Span, value: Span) {
         let source = self.source;
         let text = name.text(source);
-        if text.starts_with(['*', '#']) {
+        if text.starts_with(['*', '#']) || reference_name(text).is_some() {
             return;
         }
         let event = text
@@ -1998,6 +2144,30 @@ fn is_text(name: &str) -> bool {
         && !["bind-", "bindon-", "on-", "let-", "ref-", "i18n-"]
             .iter()
             .any(|prefix| name.starts_with(prefix))
+}
+
+fn is_html_attribute(name: &str) -> bool {
+    HTML_ATTRIBUTES.contains(&name) || MORE_ATTRIBUTES.contains(&name)
+}
+
+/// Whether an attribute of an element is one that HTML has, too. The directive that it leads to may not be in scope.
+fn is_native(source: &str, element: &Element, name: &str) -> bool {
+    is_html_attribute(name)
+        && element.attributes.iter().any(|(written, _)| written.text(source) == name)
+}
+
+/// The name in `#name` and `ref-name`.
+fn reference_name(attribute: &str) -> Option<&str> {
+    let name = attribute.strip_prefix('#').or_else(|| attribute.strip_prefix("ref-"))?;
+    is_identifier(name).then_some(name)
+}
+
+/// The name in the value of `#name="exported"`.
+fn exported_name(source: &str, value: Option<Span>) -> Option<Cow<'_, str>> {
+    let text = value?.text(source);
+    // With an interpolation it is already decoded.
+    let name = if text.contains("{{") { text.into() } else { decoded(text) };
+    (!name.trim().is_empty()).then_some(name)
 }
 
 /// `href` of `xlink:href`, which is what selectors see.
