@@ -519,6 +519,8 @@ export class A { @HostBinding('checked') c = 1; @HostBinding() hidden = true; @H
             "@Directive({ selector: ':not(a)[z]', host: { '[href]': '1' } }) export class D {}",
             &["8002 [href]"],
         ),
+        ("@Directive({ selector: 'p' }) export class S { @HostBinding('nope') static s = 1 }", &[]),
+        ("@Directive({ selector: 'p' }) export class U { @HostBinding('中\n) u = 1 }", &[]),
         // It can be on any element.
         ("@Directive({ selector: name(), host: { '[value]': '1' } }) export class E {}", &[]),
         (
@@ -533,4 +535,41 @@ export class A { @HostBinding('checked') c = 1; @HostBinding() hidden = true; @H
     }
     let old = "@Directive({ host: { '[value]': '1' } }) export class A {}";
     assert_eq!(errors(project(&module(old), "20.3.0", STRICT)), [""; 0]);
+}
+
+#[test]
+fn names_that_angular_takes_with_every_option_on() {
+    let source = |template: &str| {
+        format!(
+            "import {{ Component, Directive, EventEmitter, Input, Output }} from '@angular/core'
+const OUT = ['sent']; const NAMES = OUT.concat()
+@Directive() export class Sends {{ @Output() sent = new EventEmitter<number>() }}
+@Component({{ selector: 'app-host', template: '', hostDirectives: [{{ directive: Sends, outputs: OUT }}] }}) export class Host {{}}
+@Component({{ selector: 'app-open', template: '', hostDirectives: [{{ directive: Sends, outputs: NAMES }}] }}) export class Open {{}}
+@Directive({{ selector: '[mark], [kind=wide]' }}) export class Mark {{}}
+@Directive({{ selector: 'myWidget, [wide]' }}) export class Wide {{}}
+@Component({{ selector: 'app-kid', template: '' }}) export class Kid {{ @Input() value = 0 }}
+@Component({{ imports: [Host, Open, Mark, Wide, Kid], template: `/*|*/{template}` }}) export class Page {{ n = 1 }}
+"
+        )
+    };
+    let options = |more: &str| {
+        format!(
+            r#"{{"strictTemplates":true,"strictNgTemplateTypes":true,"strictUnknownElements":true,"strictUnclaimedEventNames":true{more}}}"#
+        )
+    };
+    for (template, more, expected) in [
+        ("<app-host (sent)='n = 1' /><app-open (sent)='n = 1' />", "", vec![]),
+        ("<app-host (noPe)='n = 1' />", "", vec!["8030 noPe"]),
+        ("<ng-template mark [kind]='1' />", "", vec![]),
+        ("<ng-template mark [kin]='1' />", "", vec!["8002 kin"]),
+        ("<b mark (mouseWheel)='n = 1' (beforeCopy)='n = 1'></b>", "", vec![]),
+        ("<body (hashchange)='$event.newURL'></body>", "", vec![]),
+        ("<mywidget wide></mywidget>", "", vec![]),
+        ("<app-kid [(value)]='n' />", "", vec!["8007 value"]),
+        ("<app-kid [(value)]='n' />", r#","strictOutputEventTypes":false"#, vec![]),
+    ] {
+        let found = errors(project(&source(template), "22.4.0", &options(more)));
+        assert_eq!(found, expected, "{template}");
+    }
 }

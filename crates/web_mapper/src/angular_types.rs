@@ -118,7 +118,7 @@ type __VLS_Parent<E, S> = E extends { parent: infer P } ? P extends { named: inf
 type __VLS_Named<M, K> = K extends string ? M extends { [Q in K]: infer N extends string } ? N : never : never;
 type __VLS_Of<E, L extends string, K, S = never> = E extends { [P in L]: infer M } & { name: infer Q } ? __VLS_Or<__VLS_Named<M, K>, Exclude<__VLS_Of<__VLS_Parent<E, S | Q>, L, K, S | Q>, M[keyof M]>> : never;
 type __VLS_Unclear<E, S = never> = E extends { unclear: infer U; inputs: infer M; name: infer Q } ? U | Exclude<__VLS_Unclear<__VLS_Parent<E, S | Q>, S | Q>, M[keyof M]> : never;
-type __VLS_Taken<E, I, M, A> = M extends string ? E extends { accepted: { [P in M]: infer A } } ? A : M extends __VLS_Unclear<E> ? __VLS_Passed<__VLS_Parent<E, never>, M> : E extends { statics: { [P in `ngAcceptInputType_${M}`]: infer A } } ? A : M extends keyof I & keyof A ? __VLS_Kept<A[M], I[M]> : __VLS_Accepted<__VLS_Hidden<I, M>> : never;
+type __VLS_Taken<E, I, M, A> = M extends string ? E extends { accepted: { [P in M]: infer A } } ? A : M extends __VLS_Unclear<E> ? __VLS_Passed<E, M> : E extends { statics: { [P in `ngAcceptInputType_${M}`]: infer A } } ? A : M extends keyof I & keyof A ? __VLS_Kept<A[M], I[M]> : __VLS_Accepted<__VLS_Hidden<I, M>> : never;
 type __VLS_Hidden<I, M> = unknown extends I[M] ? any : I[M];
 type __VLS_Passed<E, M extends string, S = never> = E extends { accepted: { [P in M]: infer A } } ? A : E extends { unclear: infer U; name: infer Q } ? M extends U ? never : __VLS_Passed<__VLS_Parent<E, S | Q>, M, S | Q> : never;
 type __VLS_Kept<A, V> = __VLS_Any<A> extends true ? V : [A] extends [import(\"@angular/core\").InputSignalWithTransform<any, any>] ? __VLS_Accepted<V> : V;
@@ -1089,7 +1089,17 @@ fn accepted_type(
             .filter(|node| node.name().and_then(name_text) == Some(member))
             .find_map(|&node| widened(node))
     {
-        return Some(widened.to_string());
+        // It has the type of its value, which can be an enum's.
+        let own = format!("{class_type}[{}]", quoted(member));
+        return Some(match widened {
+            "" if class.type_parameters().is_empty() => {
+                format!(
+                    "({own} extends infer V ? V extends number ? number : V extends string ? string : V : never)"
+                )
+            }
+            "" => "any".to_string(),
+            _ => widened.to_string(),
+        });
     }
     // Without a type of its own, a getter has that of the setter.
     let (getter, setter) = (getter?, setter?);
@@ -1133,6 +1143,7 @@ fn accepted_type(
 }
 
 /// What Angular lets one give an input that is `readonly` and has the type of its first value: `boolean` for `false`.
+/// Empty if the value does not say it.
 fn widened(property: P<SyntaxNode>) -> Option<&'static str> {
     if property.kind() != SyntaxKind::PropertyDeclaration
         || property.type_node().is_some()
@@ -1140,12 +1151,12 @@ fn widened(property: P<SyntaxNode>) -> Option<&'static str> {
     {
         return None;
     }
-    match property.initializer()?.kind() {
+    let value = property.initializer()?;
+    match value.kind() {
         SyntaxKind::TrueKeyword | SyntaxKind::FalseKeyword => Some("boolean"),
         SyntaxKind::NumericLiteral => Some("number"),
         SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral => Some("string"),
-        // `-1`, or what can be one of an enum.
-        SyntaxKind::PrefixUnaryExpression | SyntaxKind::PropertyAccessExpression => Some("any"),
+        SyntaxKind::PrefixUnaryExpression | SyntaxKind::PropertyAccessExpression => Some(""),
         _ => None,
     }
 }
@@ -1413,6 +1424,7 @@ fn push_class(code: &mut Code, file: P<SourceFile>, class: &Class) {
         push_members(&mut code.text, &members.outputs);
         let _ = write!(code.text, " }}; unclear: {}", union(&members.unclear));
         code.push(if class.is_component { "; component: true" } else { "" });
+        code.push(if members.has_open_outputs { "; open: true" } else { "" });
         if !class.exported.is_empty() {
             let _ = write!(code.text, "; exported: {}", union(&class.exported));
         }
@@ -1535,17 +1547,26 @@ pub fn property(options: P<SyntaxNode>, name: &str) -> Option<P<SyntaxNode>> {
 /// The text of an option, which can be a constant of the file.
 pub fn string_option(options: P<SyntaxNode>, name: &str) -> Option<&'static str> {
     let own = property(options, name)?;
-    let mut value = match own.kind() {
+    let value = constant(match own.kind() {
         SyntaxKind::ShorthandPropertyAssignment => own.name()?,
-        _ => bare(own.initializer()?),
-    };
-    if value.kind() == SyntaxKind::Identifier {
-        let file = ast::get_source_file_of_node(value)?;
-        let mut own = variables(file)
-            .filter(|own| own.name().is_some_and(|name| name.text() == value.text()));
-        value = bare(own.next()?.initializer()?);
-    }
+        _ => own.initializer()?,
+    });
     ast::is_string_literal_like(value).then(|| value.text())
+}
+
+/// The value of a constant of the file, or else the expression itself.
+pub fn constant(node: P<SyntaxNode>) -> P<SyntaxNode> {
+    let value = bare(node);
+    if value.kind() != SyntaxKind::Identifier {
+        return value;
+    }
+    let own = ast::get_source_file_of_node(value).and_then(|file| variable(file, value.text()));
+    own.and_then(|own| own.initializer()).map_or(value, bare)
+}
+
+/// The declaration of a variable of the file. One that takes an object apart has no name.
+fn variable(file: P<SourceFile>, name: &str) -> Option<P<SyntaxNode>> {
+    variables(file).find(|own| own.name().and_then(name_text) == Some(name))
 }
 
 /// Without parentheses and `as const`.
@@ -1574,7 +1595,9 @@ fn parameter(
     known: &Known,
     function: P<SyntaxNode>,
 ) -> Option<String> {
-    let first = |function: P<SyntaxNode>| match function.parameters().first() {
+    // `this` is no parameter.
+    let is_value = |own: &&P<SyntaxNode>| own.name().and_then(name_text) != Some("this");
+    let first = |function: P<SyntaxNode>| match function.parameters().iter().find(is_value) {
         Some(value) => known.outside(file, class, value.type_node()?),
         None => Some("unknown".to_string()),
     };
@@ -1595,7 +1618,7 @@ fn parameter(
     {
         return first(own);
     }
-    if let Some(own) = variables(file).find(is_named) {
+    if let Some(own) = variable(file, function.text()) {
         return own.initializer().map(bare).filter(is_function).and_then(first);
     }
     let function = match imported(file, function.text()) {
@@ -1641,7 +1664,7 @@ pub fn members(file: P<SourceFile>, class: P<SyntaxNode>, known: Option<&Known>)
         };
         for (decorator, call) in member.modifier_nodes().iter().filter_map(|&node| decorator(node))
         {
-            let argument = call.arguments().first().copied().map(bare);
+            let argument = call.arguments().first().copied().map(constant);
             let public = match argument.filter(|&argument| ast::is_string_literal_like(argument)) {
                 Some(alias) => Some(alias.text()),
                 None => public_name(argument, name),

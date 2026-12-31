@@ -361,6 +361,9 @@ pub fn properties(file: P<SourceFile>) -> Vec<(&'static str, Vec<(Span, &'static
         };
         let mut names = Vec::new();
         let mut add = |node: P<SyntaxNode>, open: &str, close: &str| {
+            if ast::is_unterminated_literal(node) {
+                return;
+            }
             let mut span = span_of(file, node);
             if ast::is_string_literal_like(node) {
                 span = Span { start: span.start + 1, end: span.end - 1 };
@@ -388,7 +391,10 @@ pub fn properties(file: P<SourceFile>) -> Vec<(&'static str, Vec<(Span, &'static
                 }
             }
         }
-        for member in class.members() {
+        let is_static = |member: &&P<SyntaxNode>| {
+            member.modifier_nodes().iter().any(|own| own.kind() == SyntaxKind::StaticKeyword)
+        };
+        for member in class.members().iter().filter(|member| !is_static(member)) {
             let decorators = member.modifier_nodes().iter();
             for (decorator, call) in decorators.filter_map(|&node| angular_types::decorator(node)) {
                 if decorator != "HostBinding" || member.kind() != SyntaxKind::PropertyDeclaration {

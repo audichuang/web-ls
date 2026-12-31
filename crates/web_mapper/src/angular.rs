@@ -38,7 +38,7 @@ const HELPERS: &str = "\
 declare function $any(value: any): any;
 declare function $safeNavigationMigration<T>(value: T): T;
 type __VLS_Event<K extends string, M, E, H> = K extends keyof M ? M[K] : true extends __VLS_Open<E> ? any : __VLS_Unclaimed<__VLS_Found<\"__VLS_Plain_all\", H>, K, Event>;
-type __VLS_Open<E, S = never> = E extends { via: infer V } ? [V] extends [never] ? true : never : E extends { parent: any; name: infer Q } ? [__VLS_Parent<E, S | Q>] extends [never] ? true : __VLS_Open<__VLS_Parent<E, S | Q>, S | Q> : never;
+type __VLS_Open<E, S = never> = E extends { via: infer V } ? [V] extends [never] ? true : never : E extends { open: true } ? true : E extends { parent: any; name: infer Q } ? [__VLS_Parent<E, S | Q>] extends [never] ? true : __VLS_Open<__VLS_Parent<E, S | Q>, S | Q> : never;
 type __VLS_Dom<K extends string> = K extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[K] : K extends keyof HTMLElementDeprecatedTagNameMap ? HTMLElementDeprecatedTagNameMap[K] : HTMLElement;
 declare function __VLS_each<T>(list: T): __VLS_Any<T> extends true ? any[] : NonNullable<T> extends Iterable<infer U> ? U[] : any[];
 type __VLS_List<T> = __VLS_Any<typeof __VLS_Class> extends true ? T extends Iterable<any> ? T : any : T;
@@ -2142,6 +2142,7 @@ impl<'a> Writer<'a> {
             ("document", _) => "DocumentEventMap",
             (_, "video") => "HTMLVideoElementEventMap",
             (_, "audio") => "HTMLMediaElementEventMap",
+            (_, "body") => "HTMLBodyElementEventMap",
             _ => "HTMLElementEventMap",
         };
         // For Angular `keyup.enter` is no `keyup`, but an event that it does not know.

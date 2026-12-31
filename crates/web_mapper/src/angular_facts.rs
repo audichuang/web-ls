@@ -6,9 +6,9 @@ use tsrs_core::P;
 
 use crate::angular_selector::{Selector, parse};
 use crate::angular_types::{
-    bare, classes, compiled_arguments, compiled_exports, compiled_members, decorator, export_names,
-    list_members, members, name_text, option, property, string_option, string_type, templates_of,
-    text_of,
+    bare, classes, compiled_arguments, compiled_exports, compiled_members, constant, decorator,
+    export_names, list_members, members, name_text, option, property, string_option, string_type,
+    templates_of, text_of,
 };
 
 /// Lists of lists beyond this are not read: one can have itself.
@@ -545,7 +545,8 @@ fn public(members: Vec<(String, &'static str)>) -> Vec<(String, String)> {
 
 /// The names in `["name", "name: alias"]`, each after its alias. None if there is something else in the list.
 pub fn strings(list: P<SyntaxNode>) -> Option<Vec<(String, String)>> {
-    let list = Some(bare(list)).filter(|list| list.kind() == SyntaxKind::ArrayLiteralExpression)?;
+    let list =
+        Some(constant(list)).filter(|list| list.kind() == SyntaxKind::ArrayLiteralExpression)?;
     let names = list.elements().iter().map(|&item| {
         let text = Some(bare(item)).filter(|&item| ast::is_string_literal_like(item))?.text();
         let (name, alias) = text.split_once(':').unwrap_or((text, text));
@@ -559,7 +560,7 @@ fn hosts(file: P<SourceFile>, options: P<SyntaxNode>) -> Option<Vec<AngularHost>
     if property(options, "hostDirectives").is_none() {
         return Some(Vec::new());
     }
-    let list = option(options, "hostDirectives").map(bare)?;
+    let list = option(options, "hostDirectives").map(constant)?;
     if list.kind() != SyntaxKind::ArrayLiteralExpression {
         return None;
     }
@@ -643,7 +644,7 @@ fn add_decorated(file: P<SourceFile>, class: P<SyntaxNode>, facts: &mut AngularF
                     is_open: members.is_open || !is_known || hosts.is_none(),
                     exported,
                     inputs: public(members.inputs),
-                    has_open_outputs: members.has_open_outputs,
+                    has_open_outputs: members.has_open_outputs || hosts.is_none(),
                     outputs: members.outputs.into_iter().map(|own| own.0).collect(),
                     required: members.required,
                     is_component,

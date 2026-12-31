@@ -25,6 +25,26 @@ use crate::Workspace;
 use crate::angular::is_standalone_by_default;
 use crate::document::Document;
 
+/// Events that Angular knows, but that the types of the DOM have for other things than elements, or not at all.
+const OTHER_EVENTS: [&str; 16] = [
+    "beforecopy",
+    "beforecut",
+    "beforepaste",
+    "beforexrselect",
+    "begin",
+    "contentvisibilityautostatechange",
+    "end",
+    "mousewheel",
+    "promptaction",
+    "promptdismiss",
+    "repeat",
+    "search",
+    "validationstatuschange",
+    "webglcontextcreationerror",
+    "webglcontextlost",
+    "webglcontextrestored",
+];
+
 /// Elements that Angular knows and the types of the DOM do not. Any property of them is right, as those that Angular knows
 /// are not known here.
 const OLD_ELEMENTS: [&str; 18] = [
@@ -647,6 +667,7 @@ impl Dom<'_> {
         ];
         name.starts_with("webkit")
             || name.starts_with("moz")
+            || OTHER_EVENTS.contains(&name)
             || maps.iter().any(|map| self.has_member(map, name))
     }
 
@@ -695,7 +716,8 @@ fn check(
     let classes: Vec<&Usable> = scope.classes.iter().filter(is_match).collect();
     // Several can be on it, a component or not.
     let is_known = if options.has(Options::UNKNOWN_ELEMENTS) {
-        let has_tag = |own: &AngularSelector| own.tokens.iter().any(|token| token == tag);
+        let has_tag =
+            |own: &AngularSelector| own.tokens.iter().any(|token| token.eq_ignore_ascii_case(tag));
         classes.iter().any(|class| class.name.is_some() || class.selectors.iter().any(has_tag))
     } else {
         !classes.is_empty()
@@ -772,7 +794,9 @@ fn check(
                 || class.members.outputs.iter().any(|(public, _)| is_output(public))
         };
         let mut owners = classes.iter().filter(|class| has_input(class)).peekable();
-        if is_two_way && owners.peek().is_some() && !owners.any(|class| has_output(class)) {
+        // Angular checks it with the values of events.
+        let is_checked = is_two_way && options.has(Options::OUTPUTS);
+        if is_checked && owners.peek().is_some() && !owners.any(|class| has_output(class)) {
             let text = format!(
                 "The property and event halves of the two-way binding '{name}' are not bound to the same target."
             );
@@ -790,10 +814,13 @@ fn check(
             class.members.is_open || class.members.inputs.iter().any(|(public, _)| public == name)
         });
         // A directive for `[name]` can be without such an input, but only here.
-        let attribute = format!("[{name}]");
         let is_selected = || {
-            let mut selectors = classes.iter().flat_map(|class| &class.selectors);
-            selectors.any(|own| own.tokens.contains(&attribute))
+            let mut tokens =
+                classes.iter().flat_map(|class| &class.selectors).flat_map(|s| &s.tokens);
+            tokens.any(|token| {
+                let own = token.strip_prefix('[').and_then(|own| own.strip_suffix(']'));
+                own.is_some_and(|own| own.split('=').next() == Some(name))
+            })
         };
         if is_template && is_selected() {
             continue;
@@ -839,7 +866,8 @@ impl Workspace {
         let mut known = FxHashMap::default();
         let mut dom = Dom { program, file: OnceCell::new(), known: &mut known };
         let reader = self.angular_reader(program);
-        let facts = reader.facts(file);
+        // Not from the cache, where the names in the template still compare them to the old ones.
+        let facts = angular_facts_of(file);
         let mut problems = Vec::new();
         // A project can be without these types.
         let has_dom = dom.has("div", "");

@@ -315,3 +315,41 @@ export class Far { @Input() size = 1; @Input() hidden = 1 }
         assert_eq!(with_files(kid, &[far], template), expected, "{template}");
     }
 }
+
+#[test]
+fn inputs_and_outputs_that_are_written_in_other_ways() {
+    let kid = "import { Component, EventEmitter, Input, Output } from '@angular/core'
+const { some } = { some: 1 }; const [other] = [1]
+const SELECTOR = 'app-kid'; const PICK = 'picked'; const defaults = { caption: '' }
+enum Kind { A, B }
+function parse(this: void, value: string) { return +value + some + other }
+@Component({ selector: SELECTOR, template: '' })
+export class Kid {
+  @Output(PICK) result = new EventEmitter<number>()
+  @Input({ transform: parse }) amount = 0
+  @Input() readonly caption = defaults.caption
+  @Input() readonly kind = Kind.A
+  @Input() readonly low = -1
+}
+export class Base {
+  @Input() get value(): number { return 1 }
+  set value(value: number | string) {}
+}
+@Component({ selector: 'app-heir', template: '' })
+export class Heir extends Base {
+  override get value(): number { return 1 }
+  override set value(value: number | string | boolean) {}
+}
+";
+    for (template, expected) in [
+        (
+            "<app-kid (picked)=\"one = $event\" amount=\"1\" caption=\"a\" [kind]=\"1\" [low]=\"2\" />",
+            vec![],
+        ),
+        ("<app-kid [amount]=\"flag\" [caption]=\"flag\" />", vec!["2345 flag", "2345 flag"]),
+        ("<app-kid [kind]=\"text\" [low]=\"text\" />", vec!["2345 text", "2345 text"]),
+        ("<app-heir [value]=\"flag\" />", vec![]),
+    ] {
+        assert_eq!(with(kid, template), expected, "{template}");
+    }
+}
