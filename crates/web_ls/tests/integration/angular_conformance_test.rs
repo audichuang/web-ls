@@ -332,13 +332,6 @@ const KNOWN: &[(&str, &[Known])] = &[
         ],
     ),
     (
-        "A two-way binding whose input and output are of different directives is not reported",
-        &[
-            ("should check split two way binding", &["no 6:27-32 NG8007 value"]),
-            ("when input and output go to different directives", &["no 6:27-32 NG8007 value"]),
-        ],
-    ),
-    (
         "The result of a pipe is `any` for a value that is, which may have a type that is not known here",
         &[(
             "for loop blocks > should report diagnostics when iterating over an un-narrowed async pipe result with empty array fallback",

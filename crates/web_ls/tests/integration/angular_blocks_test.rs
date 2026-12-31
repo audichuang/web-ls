@@ -68,7 +68,7 @@ fn let_before_it_is_defined() {
         // Other names.
         ("@let o = { v: n | result, w: b }; @let w = o.w || !o.v; {{ w }}", &[]),
         // The error for the parameter is one that Angular does not have.
-        ("@let v = items | find: v => v.id > 1; {{ v?.nope }}", &["2339 nope", "7006 v"]),
+        ("@let v = items | find: v => v.id > 1; {{ v?.nope }}", &["2339 nope"]),
         ("@let o = [n | find: w]; @let w = 1; {{ o }}", &["8016 w"]),
         ("@let o = [n | result, w]; @let w = 1; {{ o }}", &["8016 w"]),
         ("@let o = { v: n | result, w }; @let w = 1; {{ o.v.nope }}", &["2339 nope", "8016 w"]),

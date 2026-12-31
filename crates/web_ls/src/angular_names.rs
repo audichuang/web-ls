@@ -735,6 +735,25 @@ fn check(
         }
     }
     let is_template = tag == "ng-template";
+    for &span in element.bound.iter().filter(|_| !is_template && !scope.has_other_classes) {
+        let name = span.text(source);
+        let is_two_way = source[..span.start as usize].ends_with("[(");
+        let has_input = |class: &Usable| {
+            class.members.is_open || class.members.inputs.iter().any(|(public, _)| public == name)
+        };
+        let has_output = |class: &Usable| {
+            let is_output = |public: &str| public.strip_suffix("Change") == Some(name);
+            class.members.has_other_outputs
+                || class.members.outputs.iter().any(|(public, _)| is_output(public))
+        };
+        let mut owners = classes.iter().filter(|class| has_input(class)).peekable();
+        if is_two_way && owners.peek().is_some() && !owners.any(|class| has_output(class)) {
+            let text = format!(
+                "The property and event halves of the two-way binding '{name}' are not bound to the same target."
+            );
+            problems.push((span, 8007, text));
+        }
+    }
     if is_allowed || is_template && !options.has(Options::TEMPLATES) || OLD_ELEMENTS.contains(&tag)
     {
         return;
