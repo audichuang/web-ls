@@ -255,3 +255,36 @@ fn names_that_are_used_too_early_are_still_names() {
     assert!(text.contains("const v: 1") || text.contains("const v: number"), "{text}");
     project.close();
 }
+
+#[test]
+fn names_of_generated_code_are_not_shown() {
+    for template in [
+        "@switch (kind) { @case ('x') { } @case ('y') { } @default never; }",
+        "@switch (kind) { @case ('x') { } @default never; }",
+        "@switch (user) { @case (null) { } @default never(user); }",
+        "@let class = 1;<p (click)=\"class = 2\"></p>",
+        "@let class = 1; @let default = class; @for (new of items; track new) { }",
+        "@let class = 1; {{ f({ class }.nope) }}{{ { class } * 2 }}",
+    ] {
+        let project = project(&format!("/*|*/{template}"), r#""strictTemplates":true"#);
+        let report: lsproto::RelatedFullDocumentDiagnosticReport =
+            project.typed(Method::TEXT_DOCUMENT_DIAGNOSTIC, "");
+        for item in &report.items {
+            // Hints, too.
+            let message = item.message.string.as_deref().unwrap_or_default();
+            assert!(!message.contains("__VLS_"), "{template}: {message}");
+        }
+        project.close();
+    }
+}
+
+#[test]
+fn let_with_the_name_of_a_keyword() {
+    check(&[
+        ("{{ class }}@let class = 1;", &["8016 class"]),
+        ("{{ f({ class }) }}@let class = 1;", &["8016 class"]),
+        ("{{ user?.class }}{{ { class: 1 } }}@let class = 1;", &["2339 class"]),
+        ("@let class = 1;<p (click)=\"class = 2\"></p>{{ class }}", &["8015 class"]),
+        ("@for (i of items; track class) { }@let class = 1;", &["8009 class"]),
+    ]);
+}

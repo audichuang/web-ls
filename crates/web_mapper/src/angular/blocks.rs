@@ -10,7 +10,8 @@ use tsrs_ast as ast;
 use tsrs_core::ScriptKind;
 
 use super::{
-    Expression, Variable, Writer, is_word, pipes_of, split_top_level, without_parentheses,
+    Expression, KEYWORDS, Variable, Writer, is_word, keyword_names, pipes_of, split_top_level,
+    without_parentheses,
 };
 use crate::angular_html::{Element, Node};
 use crate::code::Span;
@@ -148,7 +149,12 @@ fn after_word(source: &str, span: Span, word: &str) -> Option<Span> {
 /// of a property, or written to. Whatever a pipe takes is an expression of its own.
 fn used_names(source: &str, expression: &Expression, found: &mut Vec<(Span, bool, bool)>) {
     let from = expression.span.start as usize;
-    let mut code = expression.span.text(source).as_bytes().to_vec();
+    let text = expression.span.text(source);
+    let mut code = text.as_bytes().to_vec();
+    // A `@let class` is a name in Angular. `Class` is one for the parser, too.
+    for (at, _) in keyword_names(text, |word| KEYWORDS.contains(&word)) {
+        code[at].make_ascii_uppercase();
+    }
     for pipe in &expression.pipes {
         used_names(source, &pipe.value, found);
         for argument in &pipe.arguments {
@@ -377,16 +383,17 @@ impl<'a> Writer<'a> {
         self.misused.clear();
         let span = expression.span;
         let text = span.text(self.source);
-        if self.found.lets.is_empty() && !self.is_track {
+        if self.found.lets.is_empty() && !self.is_track && self.reserved.is_empty() {
             return;
         }
         let has_assignment = text.contains(['=', '+', '-']);
         let is_suspect = |name: &str| {
-            self.resolve(name).is_some_and(|found| {
-                self.is_too_early(found)
-                    || self.is_not_for_track(found)
-                    || has_assignment && matches!(found.1, Entity::Let { .. })
-            })
+            self.is_reserved(name)
+                || self.resolve(name).is_some_and(|found| {
+                    self.is_too_early(found)
+                        || self.is_not_for_track(found)
+                        || has_assignment && matches!(found.1, Entity::Let { .. })
+                })
         };
         if !text.split(|c| !is_word(c)).any(is_suspect) {
             return;
@@ -427,6 +434,10 @@ impl<'a> Writer<'a> {
                 );
                 "; })"
             } else {
+                // The name in the code is another one than that of the property.
+                if is_shorthand && self.is_reserved(name) {
+                    self.misused.push((place, format!("{name}: "), ""));
+                }
                 continue;
             };
             let key = if is_shorthand { format!("{name}: ") } else { String::new() };

@@ -710,14 +710,17 @@ impl<'a> Writer<'a> {
         self.declared.push(text);
     }
 
+    /// Whether it is a variable that has another name in the code.
+    fn is_reserved(&self, word: &str) -> bool {
+        self.reserved.iter().any(|name| name.text(self.source) == word)
+    }
+
     /// Where names in an expression need a prefix, and which: variables, or members of the component.
     fn prefixes(&self, text: &str) -> Vec<(usize, &'static str)> {
-        let is_variable =
-            |word: &str| self.reserved.iter().any(|name| name.text(self.source) == word);
-        let names = keyword_names(text, |word| KEYWORDS.contains(&word) || is_variable(word));
+        let names = keyword_names(text, |word| KEYWORDS.contains(&word) || self.is_reserved(word));
         let names = names
             .into_iter()
-            .map(|(at, word)| (at, if is_variable(word) { "__VLS_" } else { "this." }));
+            .map(|(at, word)| (at, if self.is_reserved(word) { "__VLS_" } else { "this." }));
         names.collect()
     }
 
@@ -1188,7 +1191,8 @@ impl<'a> Writer<'a> {
             self.expressions.push((start, self.code.len()));
             self.code.push(";\n");
         }
-        self.code.push("}\n");
+        // Without this it would be reported as not used, at what it is mapped to.
+        self.code.push("__VLS_never;\n}\n");
     }
 
     /// Declares the names of a condition's value, in the block that depends on it, and returns how many blocks that opens.
