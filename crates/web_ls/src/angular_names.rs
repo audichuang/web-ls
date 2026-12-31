@@ -6,6 +6,7 @@
 //! import leads to, so the names are followed to the classes like Angular's compiler does.
 
 use std::cell::OnceCell;
+use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -64,6 +65,9 @@ const OLD_PROPERTIES: [&str; 9] = [
 const ELEMENTS: [&str; 3] =
     ["HTMLElementTagNameMap", "SVGElementTagNameMap", "MathMLElementTagNameMap"];
 
+/// What a problem says before the component that has it, if that is not the first of those that share the template.
+pub const OTHER_COMPONENT: &str = " Error occurs in the template of component ";
+
 /// Names that lead to others beyond this are not followed: two modules can have each other.
 const MAX_DEPTH: usize = 32;
 
@@ -76,6 +80,9 @@ pub struct Cache {
     known: Mutex<FxHashMap<String, Known>>,
 }
 
+/// The files and names of components, by the template that they name.
+type Owners = FxHashMap<String, Vec<(String, String)>>;
+
 /// What is the same until a file declares something else for Angular.
 #[derive(Default)]
 struct Known {
@@ -86,8 +93,8 @@ struct Known {
     modules: usize,
     /// These lead the names of modules elsewhere, too, and the address of modules that are gone can be used again.
     options: CompilerOptions,
-    /// The components that name template files, by these: the file and the class.
-    owners: Option<FxHashMap<String, (String, String)>>,
+    /// The components that name template files, by these.
+    owners: Option<Owners>,
     /// The modules that declare a class, by its file and place there: their files and places.
     declaring: Option<Declaring>,
     /// The scopes of components, by file and class. None if not all of one is known.
@@ -532,7 +539,7 @@ impl Reader<'_> {
     pub fn owner(
         &self,
         template: &str,
-        owners: &mut Option<FxHashMap<String, (String, String)>>,
+        owners: &mut Option<Owners>,
     ) -> Option<(P<SourceFile>, String)> {
         let is_owner = |class: &&AngularClass| class.template.as_deref() == Some(template);
         let own = format!("{}.ts", template.strip_suffix(".html")?);
@@ -541,17 +548,35 @@ impl Reader<'_> {
         {
             return Some((file, class.name.clone()));
         }
-        let (file, class) = owners.get_or_insert_with(|| self.owners()).get(template)?;
+        let (file, class) = owners.get_or_insert_with(|| self.owners()).get(template)?.first()?;
         Some((self.program.get_source_file(file)?, class.clone()))
     }
 
-    fn owners(&self) -> FxHashMap<String, (String, String)> {
-        let mut owners = FxHashMap::default();
+    /// All components that name a template file, `owner` before the others.
+    fn owners_of(
+        &self,
+        template: &str,
+        owners: &mut Option<Owners>,
+    ) -> Vec<(P<SourceFile>, String)> {
+        let mut result: Vec<_> = self.owner(template, owners).into_iter().collect();
+        let all = owners.get_or_insert_with(|| self.owners()).get(template);
+        for (file, class) in all.into_iter().flatten().filter(|own| !own.0.ends_with(".spec.ts")) {
+            let is_first =
+                result.first().is_some_and(|own| own.0.file_name() == file && own.1 == *class);
+            if !is_first && let Some(file) = self.program.get_source_file(file) {
+                result.push((file, class.clone()));
+            }
+        }
+        result
+    }
+
+    fn owners(&self) -> Owners {
+        let mut owners = Owners::default();
         for file in self.program.source_files().iter().filter(|file| !file.is_declaration_file()) {
             for class in &self.facts(*file).classes {
                 if let Some(template) = &class.template {
-                    let owner = || (file.file_name().to_string(), class.name.clone());
-                    owners.entry(template.clone()).or_insert_with(owner);
+                    let owner = (file.file_name().to_string(), class.name.clone());
+                    owners.entry(template.clone()).or_default().push(owner);
                 }
             }
         }
@@ -906,11 +931,11 @@ impl Workspace {
         }
         known.texts = texts;
         let Known { owners, declaring, scopes, dom: known, .. } = known;
-        let owners: Vec<(P<SourceFile>, String)> = if document.inline.is_none() {
-            reader().owner(&document.path, owners).into_iter().collect()
+        let owners: Vec<Vec<(P<SourceFile>, String)>> = if document.inline.is_none() {
+            vec![reader().owners_of(&document.path, owners)]
         } else {
             let classes = inline_templates(file).into_iter();
-            classes.map(|(class, ..)| (file, class.to_string())).collect()
+            classes.map(|(class, ..)| vec![(file, class.to_string())]).collect()
         };
         if templates.len() != owners.len() {
             return Vec::new();
@@ -919,35 +944,49 @@ impl Workspace {
         // A project can be without these types.
         let has_dom = dom.has("div", "");
         let mut problems = Vec::new();
-        for ((owner, class), names) in owners.into_iter().zip(templates) {
+        for (owners, names) in owners.into_iter().zip(templates) {
             let TemplateNames { elements, pipes, options, .. } = names;
-            let scope = scopes.entry((owner.file_name().to_string(), class)).or_insert_with_key(
-                |(_, class)| {
-                    let mut reader = reader();
-                    let exported = match class.as_str() {
-                        "default" => reader.exported(owner, class, 0),
-                        _ => None,
-                    };
-                    match exported {
-                        Some(Found::Class(place)) => {
-                            reader.scope(owner, &place.class().name, declaring)
+            // Those of the first one, and what only the others lack.
+            let first = problems.len();
+            for (at, (owner, class)) in owners.into_iter().enumerate() {
+                let known = problems.len();
+                let scope = scopes
+                    .entry((owner.file_name().to_string(), class.clone()))
+                    .or_insert_with(|| {
+                        let mut reader = reader();
+                        let exported = match class.as_str() {
+                            "default" => reader.exported(owner, &class, 0),
+                            _ => None,
+                        };
+                        match exported {
+                            Some(Found::Class(place)) => {
+                                reader.scope(owner, &place.class().name, declaring)
+                            }
+                            _ => reader.scope(owner, &class, declaring),
                         }
-                        _ => reader.scope(owner, class, declaring),
-                    }
-                    .map(Arc::new)
-                },
-            );
-            let Some(scope) = scope else {
-                continue;
-            };
-            for element in elements.iter().filter(|_| has_dom) {
+                        .map(Arc::new)
+                    });
+                let Some(scope) = scope else {
+                    continue;
+                };
                 let text = &document.text;
-                check(text, element, scope, &mut dom, options, &mut problems);
-            }
-            for name in pipes {
-                let text = name.text(&document.text);
-                if !scope.has_other_pipes && !scope.pipes.contains(text) {
-                    problems.push((name, 8004, format!("No pipe found with name '{text}'.")));
+                for element in elements.iter().filter(|_| has_dom) {
+                    check(text, element, scope, &mut dom, options, &mut problems);
+                }
+                for &name in &pipes {
+                    let text = name.text(text);
+                    if !scope.has_other_pipes && !scope.pipes.contains(text) {
+                        problems.push((name, 8004, format!("No pipe found with name '{text}'.")));
+                    }
+                }
+                if at > 0 {
+                    for (span, code, mut text) in problems.split_off(known) {
+                        let is_same = |own: &(Span, i32, String)| own.0 == span && own.1 == code;
+                        if !problems[first..].iter().any(is_same) {
+                            let _ = write!(text, "{OTHER_COMPONENT}{class}.");
+                            problems.push((span, code, text));
+                        }
+                    }
                 }
             }
         }

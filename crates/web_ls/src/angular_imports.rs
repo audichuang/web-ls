@@ -494,7 +494,13 @@ impl Workspace {
             .filter(|own| own.source.as_deref() == Some(crate::template::SOURCE))
             .filter(|own| {
                 let code = own.code.as_ref().and_then(|code| code.integer);
-                matches!(code, Some(8001 | 8002 | 8004))
+                // The scope below is that of the first component.
+                let is_of_other = own
+                    .message
+                    .string
+                    .as_deref()
+                    .is_some_and(|text| text.contains(crate::angular_names::OTHER_COMPONENT));
+                matches!(code, Some(8001 | 8002 | 8004)) && !is_of_other
             })
             .collect();
         let (program, file) = project.ls.get_program_and_file(project.uri);

@@ -864,3 +864,34 @@ export class Page {{ text = '' }}
         }
     }
 }
+
+/// What only one of the components that share a template lacks is a problem of the template, too.
+#[test]
+fn a_template_of_several_components() {
+    let second = "import { Component } from '@angular/core'
+import { User } from './parts'
+@Component({ selector: 'app-second', templateUrl: './page.html', imports: [User] })
+export class Second { text = ''; count = 1 }
+";
+    let core = format!("{CORE}{LATEST}");
+    let template = "/*|*/<app-card [other]=\"1\" /><app-nope />{{ text | shout }}\n";
+    let files = [("page.html", template), ("second.ts", second)];
+    let project = project(&core, "Card, ShoutPipe", "", &files);
+    let report: tsrs_lsproto::RelatedFullDocumentDiagnosticReport =
+        project.typed(tsrs_lsproto::Method::TEXT_DOCUMENT_DIAGNOSTIC, "");
+    project.close();
+    let messages = report.items.iter().filter_map(|item| item.message.string.as_deref());
+    let mut messages: Vec<&str> = messages.collect();
+    messages.sort_unstable();
+    let of_second = " Error occurs in the template of component Second.";
+    assert_eq!(
+        messages,
+        [
+            &*format!("'app-card' is not a known element.{of_second}"),
+            "'app-nope' is not a known element.",
+            // The first one lacks it, too.
+            "Can't bind to 'other' since it isn't a known property of 'app-card'.",
+            &format!("No pipe found with name 'shout'.{of_second}"),
+        ]
+    );
+}
