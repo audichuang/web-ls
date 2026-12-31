@@ -33,11 +33,18 @@ pub fn generate(file_name: &str, source: &str) -> Output {
     code.push(HELPERS);
     let start = code.len();
     if let Some(script) = script {
-        code.copy(source, script, Feature::All);
+        code.script(source, script, Some(ScriptKind::TS));
     }
     let end = code.len();
     code.push("\n;\n<>");
-    let mut writer = Writer { source, code, pos: template, open: Vec::new(), scripts: Vec::new() };
+    let mut writer = Writer {
+        source,
+        code,
+        pos: template,
+        open: Vec::new(),
+        scripts: Vec::new(),
+        script_type: "",
+    };
     while writer.pos < source.len() {
         writer.children();
         // What stopped it has nothing to close here.
@@ -139,6 +146,8 @@ struct Writer<'a> {
     /// The elements around the position.
     open: Vec<&'a str>,
     scripts: Vec<Output>,
+    /// The `type` of the element whose attributes were written last.
+    script_type: &'a str,
 }
 
 impl<'a> Writer<'a> {
@@ -348,6 +357,7 @@ impl<'a> Writer<'a> {
         }
         self.pos = start + length;
         let mut is_raw = matches!(name, "script" | "style");
+        self.script_type = "";
         let is_closed = self.attributes(&mut is_raw);
         if is_closed || VOID_ELEMENTS.contains(&name) {
             self.code.push(if name.is_empty() { "></>" } else { " />" });
@@ -393,7 +403,11 @@ impl<'a> Writer<'a> {
             return;
         }
         let mut code = Code::default();
-        code.copy(self.source, content, Feature::All);
+        let kind = self.script_type;
+        let is_code = matches!(kind, "" | "module")
+            || kind.ends_with("javascript")
+            || kind.ends_with("ecmascript");
+        code.script(self.source, content, is_code.then_some(ScriptKind::TS));
         code.push("\nexport {};\n");
         // One that Astro leaves as it is, is JavaScript.
         let is_checked = !tag.contains("is:inline");
@@ -454,7 +468,12 @@ impl<'a> Writer<'a> {
             self.code.copy(self.source, name, Feature::All);
             if has_value {
                 self.code.push("=");
+                let start = self.pos;
                 self.value(false);
+                if text == "type" {
+                    self.script_type = self.source[start..self.pos]
+                        .trim_matches(|c: char| c.is_whitespace() || matches!(c, '=' | '"' | '\''));
+                }
             }
         }
     }

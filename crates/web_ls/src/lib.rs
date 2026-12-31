@@ -36,7 +36,7 @@ use rustc_hash::FxHashSet;
 use tsrs_core::context::Context;
 use tsrs_ls::LanguageService;
 use tsrs_ls::lsconv::file_name_to_document_uri;
-use tsrs_lsp::extension::{Dispatch, Extension};
+use tsrs_lsp::extension::{Dispatch, Extension, Formatting};
 use tsrs_lsproto::{
     self as lsproto, CodeActionKind, DocumentUri, Error, Json, Method, RequestMessage, Value,
 };
@@ -453,7 +453,7 @@ impl Workspace {
         Ok(match req.method {
             Method::TEXT_DOCUMENT_FORMATTING => {
                 let params = req.unmarshal_params::<lsproto::DocumentFormattingParams>()?;
-                formatting::format(document, params.options).to_json()
+                formatting::format(document, self.is_angular(document), params.options).to_json()
             }
             Method::TEXT_DOCUMENT_DIAGNOSTIC => {
                 let items = check::diagnostics(document);
@@ -776,9 +776,7 @@ impl Extension for WebExtension {
             is_shared
         } else {
             // TypeScript does not format markup.
-            is_angular_template(&workspace, &path)
-                && (req.method != Method::TEXT_DOCUMENT_FORMATTING
-                    || is_usual_template(&workspace, &path))
+            is_angular_template(&workspace, &path) && req.method != Method::TEXT_DOCUMENT_FORMATTING
         };
         if is_typescripts {
             // Decided here: what is not about markup is TypeScript's to answer.
@@ -987,6 +985,21 @@ impl Extension for WebExtension {
         };
         let hover = workspace.hover(&document, params.position);
         Ok(hover.map(|hover| lsproto::HoverOrNull { hover: Some(hover) }))
+    }
+
+    fn formatting(
+        &self,
+        ctx: &Context,
+        ls: &LanguageService,
+        uri: &DocumentUri,
+        options: lsproto::FormattingOptions,
+        what: Formatting,
+    ) -> Option<Vec<lsproto::TextEdit>> {
+        let path = path_of(uri)?;
+        Language::from_path(&path).filter(|language| *language != Language::Html)?;
+        let text = ls.get_program_and_file(uri).1.original_text();
+        let document = self.workspace()?.document_with_text(&path, text.into())?;
+        Some(formatting::format_scripts(ctx, ls, &document, options, what))
     }
 
     fn completion(

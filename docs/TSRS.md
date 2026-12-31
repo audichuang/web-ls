@@ -19,7 +19,7 @@ They add:
    not be in a list of the project
 7. a successful end of `tsrs_lsp`'s server when `exit` follows `shutdown`
 8. the text of the embedded libraries for the client (`workspace/textDocumentContent`)
-9. the requests of the type hierarchy, answered by the extension
+9. the requests of the type hierarchy, and formatting, answered by the extension
 10. `LanguageService::add_missing_imports`
 11. `tsrs_astnav`: unfinished code gives a token where it stopped the request
 12. moving a file: an import that a mapper generated does not cost the file its other edits

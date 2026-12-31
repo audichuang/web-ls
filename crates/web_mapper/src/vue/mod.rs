@@ -19,7 +19,7 @@ use tsrs_ast::Kind as SyntaxKind;
 use tsrs_core::{ScriptKind, tspath};
 use tsrs_spanmap::{Feature, Kind};
 
-use crate::code::{Code, Edit, LINK, Piece, Span};
+use crate::code::{Code, Edit, LINK, Piece, Span, script_kind};
 use crate::expression::{camelize, capitalize, is_identifier, quoted};
 use crate::scope::free_names;
 use crate::{Output, with_syntax_tree};
@@ -258,7 +258,7 @@ fn own_name(file_name: &str) -> String {
 
 fn push_script(code: &mut Code, source: &str, script: &Element) -> (u32, u32) {
     let start = code.len();
-    code.copy(source, script.content, Feature::All);
+    code.script(source, script.content, script_kind(script.value(source, "lang")));
     let end = code.len();
     code.push("\n;\n");
     (start, end)
