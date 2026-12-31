@@ -370,7 +370,7 @@ fn bound_name(source: &str, attribute: Span, value: Option<Span>) -> Option<Span
     let span = Span { start: attribute.start + brackets, end: attribute.end - brackets };
     let name = span.text(source);
     let is_plain = name.starts_with(|c: char| c.is_ascii_alphabetic())
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '$'))
         && !["aria-", "data-", "on"].iter().any(|prefix| name.starts_with(prefix))
         && !matches!(name, "class" | "style");
     is_plain.then_some(span)
@@ -1994,7 +1994,10 @@ impl<'a> Writer<'a> {
             ("", 0, "")
         };
         let is_empty = value.text(self.source).trim().is_empty();
-        if !is_identifier(inner) || is_empty && brackets == 2 {
+        let is_input = !inner.is_empty()
+            && !inner.starts_with('@')
+            && !["attr.", "class.", "style.", "animate."].iter().any(|p| inner.starts_with(p));
+        if !is_input || is_empty && brackets == 2 {
             if is_empty && brackets != 2 {
                 self.empty(value);
             } else {

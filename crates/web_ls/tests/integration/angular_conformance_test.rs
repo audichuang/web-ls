@@ -432,19 +432,6 @@ const KNOWN: &[(&str, &[Known])] = &[
         ],
     ),
     (
-        "Inputs that are private, protected or `readonly` are not checked like Angular does",
-        &[
-            (
-                "restricted inputs > with strictInputAccessModifiers > should report invalid type assignment when field name is not a valid JS identifier",
-                &["no 6:24-40 2322 private-input.xs"],
-            ),
-            (
-                "restricted inputs > with strict inputs > should produce diagnostics when assigning incorrect type to readonly, private, or protected fields",
-                &["no 6:48-62 2322 protectedField", "no 6:73-85 2322 privateField"],
-            ),
-        ],
-    ),
-    (
         "Parameters without a type are an error in the arrow functions of templates",
         &[
             (
@@ -512,13 +499,6 @@ const KNOWN: &[(&str, &[Known])] = &[
         )],
     ),
     (
-        "Inputs whose names are not identifiers are not checked",
-        &[(
-            "should support inputs and outputs with names that are not JavaScript identifiers",
-            &["no 6:24-37 2322 some-input.xs"],
-        )],
-    ),
-    (
         "`trackBy` of `*ngFor` is not checked",
         &[(
             "should reject NgFor iteration when trackBy is incompatible with item type",
@@ -535,13 +515,6 @@ const KNOWN: &[(&str, &[Known])] = &[
                 "no 15:22-28 2345 'test'",
                 "no 18:24-25 2554 2",
             ],
-        )],
-    ),
-    (
-        "An input that is `readonly` has the type of its first value, `false` and not `boolean`",
-        &[(
-            "restricted inputs > with strict inputs > should widen the inferred literal type of readonly fields",
-            &["6:36-40 2345"],
         )],
     ),
     (

@@ -206,3 +206,55 @@ export class Host { text = ''; num = 1 }
     found.retain(|error| !error.starts_with("1240 "));
     assert_eq!(found, ["2345 text", "2345 text", "2322 num"]);
 }
+
+#[test]
+fn members_that_are_not_public_or_readonly() {
+    let kid = "import { Component, Directive, EventEmitter, Input, Output, input } from '@angular/core'
+@Directive({ selector: '[tip]' })
+export class Tip {
+  @Input() readonly flag = false; @Input() readonly name = 'a'; @Input() readonly con = 'a' as const; @Input() readonly typed: false = false
+  @Input() protected own = ''; @Input() private hidden = 1; protected sig = input(1)
+  @Output() protected readonly gone = new EventEmitter<number>(); @Output() protected old = new EventEmitter<number>()
+}
+@Component({ selector: 'app-heir', template: '' })
+export class Heir extends Tip {}
+";
+    for (template, expected) in [
+        (
+            "<p tip [flag]=\"flag\" [name]=\"text\" [own]=\"text\" [hidden]=\"one\" [sig]=\"one\" (gone)=\"one = $event\"></p>",
+            vec![],
+        ),
+        (
+            "<p tip [flag]=\"text\" [con]=\"text\" [typed]=\"flag\"></p>",
+            vec!["2345 text", "2345 text", "2345 flag"],
+        ),
+        (
+            "<p tip [own]=\"one\" [hidden]=\"text\" [sig]=\"text\"></p>",
+            vec!["2345 one", "2345 text", "2345 text"],
+        ),
+        (
+            "<p tip (gone)=\"text = $event\" (old)=\"text = $event\"></p>",
+            vec!["2322 text", "2322 text"],
+        ),
+        (
+            "<app-heir [own]=\"one\" (gone)=\"text = $event\" [flag]=\"flag\" />",
+            vec!["2345 one", "2322 text"],
+        ),
+    ] {
+        assert_eq!(with(kid, template), expected, "{template}");
+    }
+}
+
+#[test]
+fn names_that_are_no_identifiers() {
+    let kid = "import { Component, Directive, Input } from '@angular/core'
+@Directive({ selector: '[tip]' })
+export class Tip { @Input('aria-label') label = ''; @Input('some.xs') small = 1; @Input() list$ = '' }
+@Component({ selector: 'app-kid', template: '' })
+export class Kid { @Input() 'other-tabs' = '' }
+";
+    let template = "<p tip [aria-label]=\"one\" [some.xs]=\"text\" [list$]=\"one\" [attr.title]=\"one\" [class.a]=\"one\"></p><app-kid [other-tabs]=\"one\" />";
+    assert_eq!(with(kid, template), ["2345 one", "2345 text", "2345 one", "2345 one"]);
+    let template = "<p tip [aria-label]=\"text\" [some.xs]=\"one\" [list$]=\"text\"></p><p [aria-label]=\"one\"></p>";
+    assert_eq!(with(kid, template), [""; 0]);
+}

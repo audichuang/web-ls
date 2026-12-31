@@ -61,7 +61,7 @@ type __VLS_Input<C, D, K extends string> = __VLS_Or<__VLS_InputOf<C, K>, __VLS_E
 type __VLS_Every<V, D, K extends string> = __VLS_Any<V> extends true ? any : (D extends unknown ? [__VLS_InputOf<D, K>] extends [never] ? never : (value: __VLS_InputOf<D, K>) => void : never) extends (value: infer W) => void ? __VLS_Or<W, V> : V;
 type __VLS_TwoWay<C, D, K extends string> = __VLS_Input<C, D, K> | import(\"@angular/core\").Signal<__VLS_Input<C, D, K>>;
 type __VLS_Emitted<V> = __VLS_Any<V> extends true ? any : V extends { emit(value?: infer E): void } ? [E] extends [undefined] ? V extends import(\"@angular/core\").EventEmitter<infer F> ? F : E : E : V extends { subscribe(next: (value: infer E) => void): any } ? E : any;
-type __VLS_Given<E, I, M> = M extends __VLS_Unclear<E> ? never : M extends keyof I ? __VLS_Emitted<I[M]> : any;
+type __VLS_Given<E, I, M> = M extends __VLS_Unclear<E> ? never : M extends keyof I ? __VLS_Emitted<I[M]> : __VLS_Emitted<__VLS_Hidden<I, M>>;
 type __VLS_OutputOf<E, K extends string> = E extends { type: any } ? __VLS_Given<E, __VLS_Instance<E>, __VLS_Known<E, __VLS_Of<E, \"outputs\", K>>> : never;
 type __VLS_Emits<O, K, E> = [O] extends [never] ? E : K extends keyof HTMLElementEventMap ? any : O;
 type __VLS_Unclaimed<E, K extends string, V> = [__VLS_Of<E, \"outputs\", K>] extends [never] ? V : any;
@@ -105,7 +105,8 @@ type __VLS_Parent<E, S> = E extends { parent: infer P } ? P extends { named: inf
 type __VLS_Named<M, K extends string> = M extends { [Q in K]: infer N extends string } ? N : never;
 type __VLS_Of<E, L extends string, K extends string, S = never> = E extends { [P in L]: infer M } & { name: infer Q } ? __VLS_Or<__VLS_Named<M, K>, Exclude<__VLS_Of<__VLS_Parent<E, S | Q>, L, K, S | Q>, M[keyof M]>> : never;
 type __VLS_Unclear<E, S = never> = E extends { unclear: infer U; inputs: infer M; name: infer Q } ? U | Exclude<__VLS_Unclear<__VLS_Parent<E, S | Q>, S | Q>, M[keyof M]> : never;
-type __VLS_Taken<E, I, M, A> = M extends string ? E extends { accepted: { [P in M]: infer A } } ? A : M extends __VLS_Unclear<E> ? __VLS_Passed<__VLS_Parent<E, never>, M> : E extends { statics: { [P in `ngAcceptInputType_${M}`]: infer A } } ? A : M extends keyof I & keyof A ? __VLS_Kept<A[M], I[M]> : any : never;
+type __VLS_Taken<E, I, M, A> = M extends string ? E extends { accepted: { [P in M]: infer A } } ? A : M extends __VLS_Unclear<E> ? __VLS_Passed<__VLS_Parent<E, never>, M> : E extends { statics: { [P in `ngAcceptInputType_${M}`]: infer A } } ? A : M extends keyof I & keyof A ? __VLS_Kept<A[M], I[M]> : __VLS_Accepted<__VLS_Hidden<I, M>> : never;
+type __VLS_Hidden<I, M> = unknown extends I[M] ? any : I[M];
 type __VLS_Passed<E, M extends string, S = never> = E extends { accepted: { [P in M]: infer A } } ? A : E extends { unclear: infer U; name: infer Q } ? M extends U ? never : __VLS_Passed<__VLS_Parent<E, S | Q>, M, S | Q> : never;
 type __VLS_Kept<A, V> = __VLS_Any<A> extends true ? V : [A] extends [import(\"@angular/core\").InputSignalWithTransform<any, any>] ? __VLS_Accepted<V> : V;
 type __VLS_Names<E, S = never> = E extends { inputs: infer M; name: infer Q } ? keyof M | __VLS_Names<__VLS_Parent<E, S | Q>, S | Q> : never;
@@ -327,6 +328,8 @@ pub struct Known<'a> {
     class_type: &'a str,
     module: &'a str,
     exports: &'a FxHashMap<&'static str, &'static str>,
+    /// Whether Angular reports values for inputs that are `readonly`, whatever they are.
+    has_access: bool,
 }
 
 impl Known<'_> {
@@ -494,6 +497,7 @@ fn decorated(file: P<SourceFile>, module: &str, options: Options, code: &mut Cod
             class_type,
             module: &module,
             exports: &exports,
+            has_access: options.has(Options::ACCESS),
         });
         for (decorator, call) in decorators(class) {
             let options = call.arguments().first().copied();
@@ -693,6 +697,7 @@ fn compiled(file: P<SourceFile>, base: &str, code: &mut Code) -> Option<()> {
             class_type,
             module: &module,
             exports: &exports,
+            has_access: false,
         });
         let mut accepted = accept_any(&listed);
         for node in class.members().iter().filter(|node| node.kind() == SyntaxKind::SetAccessor) {
@@ -792,10 +797,15 @@ pub fn list_members(
     members.is_open |= inputs.len() < count;
     let only_listed = list_inputs(class, inputs.iter().map(|input| input.1));
     for &(_, member, options) in inputs.iter().filter(|input| !only_listed.contains(&input.1)) {
-        if options.is_some_and(can_transform) || !has_known_type(file, class, member, false) {
+        let accepted = taken(file, class, member, known, options);
+        // A class that extends this one looks for the type here then.
+        if accepted.is_some()
+            || options.is_some_and(can_transform)
+            || !has_known_type(file, class, member, false)
+        {
             members.unclear.push(member);
         }
-        if let Some(accepted) = taken(file, class, member, known, options) {
+        if let Some(accepted) = accepted {
             let _ = write!(members.accepted, "{}: {accepted}; ", quoted(member));
         }
     }
@@ -1028,6 +1038,15 @@ fn accepted_type(
             getter = node.type_node();
         }
     }
+    if !known.has_access
+        && let Some(widened) = class
+            .members()
+            .iter()
+            .filter(|node| node.name().and_then(name_text) == Some(member))
+            .find_map(|&node| widened(node))
+    {
+        return Some(widened.to_string());
+    }
     // Without a type of its own, a getter has that of the setter.
     let (getter, setter) = (getter?, setter?);
     let count = class.type_parameters().len();
@@ -1067,6 +1086,24 @@ fn accepted_type(
         }
     }
     Some(accepted)
+}
+
+/// What Angular lets one give an input that is `readonly` and has the type of its first value: `boolean` for `false`.
+fn widened(property: P<SyntaxNode>) -> Option<&'static str> {
+    if property.kind() != SyntaxKind::PropertyDeclaration
+        || property.type_node().is_some()
+        || !property.modifier_nodes().iter().any(|m| m.kind() == SyntaxKind::ReadonlyKeyword)
+    {
+        return None;
+    }
+    match property.initializer()?.kind() {
+        SyntaxKind::TrueKeyword | SyntaxKind::FalseKeyword => Some("boolean"),
+        SyntaxKind::NumericLiteral => Some("number"),
+        SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral => Some("string"),
+        // `-1`, or what can be one of an enum.
+        SyntaxKind::PrefixUnaryExpression | SyntaxKind::PropertyAccessExpression => Some("any"),
+        _ => None,
+    }
 }
 
 /// Whether no string is of this type.
@@ -1501,13 +1538,14 @@ pub fn members(file: P<SourceFile>, class: P<SyntaxNode>, known: Option<&Known>)
                 // A transform takes other types than the member has.
                 "Input" => {
                     // One that takes a signal itself looks like `input()`.
-                    if argument.is_some_and(can_transform)
+                    let accepted = taken(file, class, name, known, argument);
+                    if accepted.is_some()
+                        || argument.is_some_and(can_transform)
                         || !has_known_type(file, class, name, false)
                     {
                         result.unclear.push(name);
                     }
                     result.is_open |= !argument.is_none_or(is_written);
-                    let accepted = taken(file, class, name, known, argument);
                     if let Some(accepted) = accepted {
                         let key = quoted(name);
                         let _ = write!(result.accepted, "{key}: {accepted}; ");
