@@ -3562,19 +3562,38 @@ pub fn get_parsed_command_line_of_config_file_path(
         new_tsconfig_source_file_from_file_path(config_file_name, path, &config_file_text);
     // tsConfigSourceFile.resolvedPath = tsConfigSourceFile.FileName()
     // tsConfigSourceFile.originalFileName = tsConfigSourceFile.FileName()
-    (
-        Some(parse_json_source_file_config_file_content(
-            ts_config_source_file,
-            sys,
-            &tspath::get_directory_path(config_file_name),
-            options,
-            options_raw,
-            config_file_name,
-            &[],
-            extended_config_cache,
-        )),
-        Vec::new(),
-    )
+    let mut command_line = parse_json_source_file_config_file_content(
+        ts_config_source_file,
+        sys,
+        &tspath::get_directory_path(config_file_name),
+        options,
+        options_raw,
+        config_file_name,
+        &[],
+        extended_config_cache,
+    );
+    apply_base_url_to_paths(&mut command_line);
+    (Some(command_line), Vec::new())
+}
+
+// tsrs-only: TypeScript 7 removed `baseUrl` (TS5102 is still reported), but projects on earlier versions set it. As there,
+// `paths` are relative to it, and it applies to the names that no pattern matches.
+fn apply_base_url_to_paths(command_line: &mut ParsedCommandLine) {
+    let Some(options) = &mut command_line.parsed_config.compiler_options else {
+        return;
+    };
+    if options.base_url.is_empty() {
+        return;
+    }
+    let mut paths = options.paths.as_deref().cloned().unwrap_or_default();
+    if !paths.contains_key("*") {
+        paths.insert("*".to_string(), Some(vec!["./*".to_string()]));
+    }
+    *options = P::new(CompilerOptions {
+        paths: Some(Arc::new(paths)),
+        paths_base_path: options.base_url.clone(),
+        ..(**options).clone()
+    });
 }
 
 // Go json.Marshal of the `any` option values (compact form).

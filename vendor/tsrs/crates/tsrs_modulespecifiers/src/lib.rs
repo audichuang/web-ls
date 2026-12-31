@@ -16,7 +16,6 @@ pub use specifiers::*;
 pub use types::*;
 pub use util::*;
 
-pub(crate) use tsrs_core::collections::OrderedMap;
 pub(crate) use tsrs_module::ResolvedModule;
 pub(crate) use tsrs_module::symlinks::KnownSymlinks;
 pub(crate) use tsrs_tsoptions::SourceOutputAndProjectReference;
