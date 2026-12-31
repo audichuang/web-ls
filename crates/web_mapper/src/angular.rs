@@ -36,7 +36,8 @@ use blocks::{Found, LOOP_VARIABLES, Scope};
 const HELPERS: &str = "\
 declare function $any(value: any): any;
 declare function $safeNavigationMigration<T>(value: T): T;
-type __VLS_Event<K extends string> = K extends keyof HTMLElementEventMap ? HTMLElementEventMap[K] : any;
+type __VLS_Event<K extends string, M, E> = K extends keyof M ? M[K] : true extends __VLS_Hosting<E> ? any : Event;
+type __VLS_Hosting<E, S = never> = E extends { hosts: any } ? true : E extends { parent: any; name: infer Q } ? [__VLS_Parent<E, S | Q>] extends [never] ? true : __VLS_Hosting<__VLS_Parent<E, S | Q>, S | Q> : never;
 type __VLS_Dom<K extends string> = K extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[K] : K extends keyof HTMLElementDeprecatedTagNameMap ? HTMLElementDeprecatedTagNameMap[K] : HTMLElement;
 declare function __VLS_each<T>(list: T): __VLS_Any<T> extends true ? any[] : NonNullable<T> extends Iterable<infer U> ? U[] : any[];
 type __VLS_List<T> = __VLS_Any<typeof __VLS_Class> extends true ? T extends Iterable<any> ? T : any : T;
@@ -2092,6 +2093,37 @@ impl<'a> Writer<'a> {
         self.code.push(");\n");
     }
 
+    /// The type of an event that is not the output of a class.
+    fn event(&self, event: &str, tag: &str) -> String {
+        if event.starts_with("animate.") {
+            return "import(\"@angular/core\").AnimationCallbackEvent".to_string();
+        }
+        if event.starts_with('@') {
+            let is_checked = self.options.has(Options::OUTPUTS);
+            let known = "import(\"@angular/animations\").AnimationEvent";
+            return if is_checked { known } else { "any" }.to_string();
+        }
+        if !self.options.has(Options::EVENTS) {
+            return "any".to_string();
+        }
+        let (target, name) = event.split_once(':').unwrap_or(("", event));
+        let events = match (target, tag) {
+            ("window", _) => "WindowEventMap",
+            ("document", _) => "DocumentEventMap",
+            (_, "video") => "HTMLVideoElementEventMap",
+            (_, "audio") => "HTMLMediaElementEventMap",
+            _ => "HTMLElementEventMap",
+        };
+        // For Angular `keyup.enter` is no `keyup`, but an event that it does not know.
+        let known =
+            format!("__VLS_Event<{}, {events}, __VLS_Component | __VLS_Directives>", quoted(name));
+        // An element with a name of its own can have outputs that are not known here.
+        if tag.contains('-') {
+            return format!("[__VLS_Component] extends [never] ? any : {known}");
+        }
+        known
+    }
+
     fn attribute(&mut self, element: &Element, name: Span, value: Span) {
         let source = self.source;
         let text = name.text(source);
@@ -2103,8 +2135,6 @@ impl<'a> Writer<'a> {
             .and_then(|event| event.strip_suffix(')'))
             .or_else(|| text.strip_prefix("on-"));
         if let Some(event) = event {
-            // `keyup.enter` is a `keyup` event, but not an output `keyup`. Other elements can have outputs with the
-            // names of events.
             let output = quoted(event);
             // Without content it can only be the element itself. Angular knows that since 20.2.
             let tag = element.tag.text(source);
@@ -2112,14 +2142,8 @@ impl<'a> Writer<'a> {
                 && is_void(tag)
                 && !event.contains(':')
                 && mentions(value.text(source), "target");
-            let event = event.split('.').next().unwrap_or_default();
-            let event = quoted(event.split(':').next_back().unwrap_or_default());
             let is_custom = tag.contains('-');
-            // Other elements can have the outputs of components, too, but which is not known.
-            let own = match (is_custom, self.options.has(Options::EVENTS)) {
-                (false, true) => format!("__VLS_Event<{event}>"),
-                _ => "any".to_string(),
-            };
+            let own = self.event(event, tag);
             let output_type =
                 if self.options.has(Options::OUTPUTS) { "__VLS_Output" } else { "__VLS_AnyOutput" };
             if is_custom {

@@ -63,8 +63,9 @@ type __VLS_Emitted<V> = __VLS_Any<V> extends true ? any : V extends { emit(value
 type __VLS_Given<E, I, M> = M extends __VLS_Unclear<E> ? never : M extends keyof I ? __VLS_Emitted<I[M]> : any;
 type __VLS_OutputOf<E, K extends string> = E extends { type: any } ? __VLS_Given<E, __VLS_Instance<E>, __VLS_Known<E, __VLS_Of<E, \"outputs\", K>>> : never;
 type __VLS_Emits<O, K, E> = [O] extends [never] ? E : K extends keyof HTMLElementEventMap ? any : O;
-type __VLS_Output<C, D, K extends string, E> = __VLS_Or<__VLS_OutputOf<C, K>, __VLS_Emits<__VLS_OutputOf<D, K>, K, E>>;
-type __VLS_AnyOutput<C, D, K extends string, E> = [__VLS_OutputOf<C, K> | __VLS_OutputOf<D, K>] extends [never] ? E : any;
+type __VLS_Unclaimed<E, K extends string, V> = [__VLS_Of<E, \"outputs\", K>] extends [never] ? V : any;
+type __VLS_Output<C, D, K extends string, E> = __VLS_Or<__VLS_OutputOf<C, K>, __VLS_Emits<__VLS_OutputOf<D, K>, K, __VLS_Unclaimed<C | D, K, E>>>;
+type __VLS_AnyOutput<C, D, K extends string, E> = __VLS_Unclaimed<C | D, K, E>;
 type __VLS_Coerced<M extends string> = { accepted: { [P in M]: any } } | { statics: { [P in `ngAcceptInputType_${M}`]: any } };
 type __VLS_Restricted<E, I, M> = M extends string ? M extends __VLS_Unclear<E> ? any : E extends __VLS_Coerced<M> ? any : M extends keyof I ? I[M] extends import(\"@angular/core\").InputSignalWithTransform<any, any> ? any : I : I : never;
 type __VLS_Held<E, K extends string> = E extends { type: abstract new (...args: any) => infer I } ? __VLS_Restricted<E, I, Extract<__VLS_Of<E, \"inputs\", K>, K>> : never;

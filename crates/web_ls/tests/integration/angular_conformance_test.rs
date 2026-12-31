@@ -491,19 +491,6 @@ const KNOWN: &[(&str, &[Known])] = &[
         ],
     ),
     (
-        "The events of animations have no type",
-        &[
-            (
-                "strictOutputEventTypes and animation event bindings > should check expressions and let $event be of type AnimationEvent when enabled",
-                &["no 6:54-60 2345 $event"],
-            ),
-            (
-                "strictOutputEventTypes and animation event bindings > should check expressions and let $event be of type AnimationEvent when overall strictness is enabled",
-                &["no 6:54-60 2345 $event"],
-            ),
-        ],
-    ),
-    (
         "The result of a pipe is `any` for a value that is, which may have a type that is not known here",
         &[(
             "for loop blocks > should report diagnostics when iterating over an un-narrowed async pipe result with empty array fallback",
