@@ -258,7 +258,7 @@ fn add_changes(
 }
 
 // codeactions_fixclassincorrectlyimplementsinterface.go:145
-fn get_changes(
+pub(crate) fn get_changes(
     change_tracker: &mut change::Tracker,
     import_adder: Option<&mut (dyn ImportAdder + 'static)>,
     source_file: P<SourceFile>,
@@ -370,7 +370,7 @@ fn get_inherited_members(
 }
 
 // codeactions_fixclassincorrectlyimplementsinterface.go:236
-fn create_import_adder(
+pub(crate) fn create_import_adder(
     context: &Context,
     fix_context: &CodeFixContext,
     type_checker: &mut Checker,
