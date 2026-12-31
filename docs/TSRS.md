@@ -26,6 +26,8 @@ They add:
 13. the parameter that a `@param` names, if the function is the value of a variable or property
 14. auto-imports of `export { a as b }`, where the file has another `b`, and in JavaScript of what a file exports both by
    name and as the default
+15. renaming: the extension can refuse a rename, preparing one tries it, names that only a mapper wrote are refused, and
+    so is what the check of the first project refuses
 
 ## Change a patch
 
