@@ -314,27 +314,6 @@ const KNOWN: &[(&str, &[Known])] = &[
         ],
     ),
     (
-        "Parameters without a type are an error in the arrow functions of templates",
-        &[
-            (
-                "arrow functions > should not report implicit any errors on arrow functions defined in @let",
-                &["6:20-21 7006"],
-            ),
-            (
-                "arrow functions > should report arrow functions with more parameters than the callback receives",
-                &["no 5:38-45 2345 attempt", "5:37-63 2345", "5:38-45 7006"],
-            ),
-            (
-                "arrow functions > should map errors at an unparenthesized parameter in an interpolation",
-                &["no 2:9-16 2345 attempt", "2:9-16 7006", "2:9-33 2345"],
-            ),
-            (
-                "arrow functions > should not report implicit any errors on arrow functions without a contextual type",
-                &["5:39-40 7006", "5:42-43 7006"],
-            ),
-        ],
-    ),
-    (
         "An attribute that HTML has, too, is not taken for that of a directive, which may not be in scope",
         &[
             (
@@ -455,6 +434,14 @@ const KNOWN: &[(&str, &[Known])] = &[
     (
         "More or less of an expression is marked than Angular marks",
         &[
+            (
+                "arrow functions > should report arrow functions with more parameters than the callback receives",
+                &["no 5:38-45 2345 attempt", "5:37-63 2345"],
+            ),
+            (
+                "arrow functions > should map errors at an unparenthesized parameter in an interpolation",
+                &["no 2:9-16 2345 attempt", "2:9-33 2345"],
+            ),
             (
                 "should ignore @HostListener parameters that are not static",
                 &["no 8:32-35 2554 two", "8:32-39 2554"],
