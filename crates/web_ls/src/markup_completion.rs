@@ -607,6 +607,7 @@ impl Request<'_> {
             }
         }
         items.is_incomplete |= is_cut;
+        let entries = scope.entries();
         // What the components and directives on the element accept.
         for declaration in &scope.available {
             let is_on_element = declaration
@@ -616,15 +617,14 @@ impl Request<'_> {
             if !is_on_element {
                 continue;
             }
-            let inputs = declaration.inputs.iter().map(|name| (format!("[{name}]"), name));
-            let outputs = declaration.outputs.iter().map(|name| (format!("({name})"), name));
-            for (label, name) in inputs.chain(outputs) {
-                if written.contains(&**name) || !taken.insert(label.clone()) {
+            for own in entries.members(declaration) {
+                let (name, is_input) = (own.public, !own.is_output);
+                let label = if is_input { format!("[{name}]") } else { format!("({name})") };
+                if written.contains(name) || !taken.insert(label.clone()) {
                     continue;
                 }
-                let is_input = label.starts_with('[');
                 if is_input && typed.starts_with('[') {
-                    taken.insert(name.clone());
+                    taken.insert(name.to_string());
                 }
                 let kind =
                     if is_input { CompletionItemKind::PROPERTY } else { CompletionItemKind::EVENT };
