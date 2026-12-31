@@ -26,6 +26,7 @@ They add:
 13. the parameter that a `@param` names, if the function is the value of a variable or property
 14. auto-imports of `export { a as b }`, where the file has another `b`, and in JavaScript of what a file exports both by
    name and as the default
+15. `baseUrl`, which TypeScript 7 removed, still takes part in resolving modules, as `paths`; its error 5102 stays
 
 ## Change a patch
 

@@ -51,7 +51,7 @@ The inline scripts of HTML files have the features of JavaScript files: hover, c
 
 Status: yes, in addition to what tsrs has.
 
-Type hierarchy of classes and interfaces ([test](../crates/web_ls/tests/integration/hierarchy_test.rs)); `source.addMissingImports`; extract to type alias or interface, add the inferred return type, generate accessors, convert to optional chaining, and conversions between named, namespace and default imports and exports ([tests](../crates/web_ls/tests/integration/refactor_test.rs)). Not supported: `workspace/diagnostic`.
+Type hierarchy of classes and interfaces ([test](../crates/web_ls/tests/integration/hierarchy_test.rs)); `source.addMissingImports`; extract to type alias or interface, add the inferred return type, generate accessors, convert to optional chaining, and conversions between named, namespace and default imports and exports ([tests](../crates/web_ls/tests/integration/refactor_test.rs)). In projects that still set `baseUrl`, which TypeScript 7 removed, imports from that directory and `paths` relative to it are resolved as before; the error on `tsconfig.json` stays ([tests](../crates/web_ls/tests/integration/base_url_test.rs)). Not supported: `workspace/diagnostic`.
 
 ## Configuration files
 
