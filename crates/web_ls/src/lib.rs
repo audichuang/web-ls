@@ -11,6 +11,7 @@ mod completion;
 mod component;
 mod config;
 mod data;
+mod declared;
 mod document;
 mod features;
 mod formatting;
@@ -802,6 +803,9 @@ impl Extension for WebExtension {
             }
             let is_component =
                 !is_plain_script(&path) || self.components.lock().unwrap().contains(&path);
+            if is_component && let Some(answer) = rename::dispatch(&workspace, &path, req)? {
+                return Ok(answer);
+            }
             let own = is_component.then(|| Self::component_message(&workspace, &path, req));
             let own = own.flatten().or_else(|| Self::class_references(&workspace, &path, req));
             return Ok(own.unwrap_or(Dispatch::Pass));
@@ -857,10 +861,14 @@ impl Extension for WebExtension {
         }
     }
 
-    fn renamed(&self, edit: &mut lsproto::WorkspaceEdit) {
-        if let Some(workspace) = self.workspace() {
-            rename::adjust(&workspace, edit);
-        }
+    fn renamed(
+        &self,
+        params: &lsproto::RenameParams,
+        edit: &mut lsproto::WorkspaceEdit,
+    ) -> Result<(), Error> {
+        self.workspace().map_or(Ok(()), |workspace| {
+            rename::finish(&workspace, &params.text_document.uri, edit).map_err(features::failed)
+        })
     }
 
     fn diagnostics(

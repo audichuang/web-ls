@@ -18,6 +18,8 @@ use crate::document::Document;
 use crate::imports::{Imports, append, imports, quote_of, relative_path};
 use crate::project::{Project, dependencies};
 
+pub mod rename;
+
 /// The command of an item that also edits another file.
 pub const EDIT_COMMAND: &str = "web-ls.edit";
 
@@ -100,7 +102,7 @@ impl Cache {
 }
 
 /// The text up to the bracket that closes the one before it. Strings can hold anything.
-fn balanced(text: &str) -> Option<&str> {
+pub fn balanced(text: &str) -> Option<&str> {
     let mut depth = 0;
     let mut quote = None;
     let mut is_escaped = false;
@@ -879,6 +881,10 @@ fn pipes(document: &Document) -> Vec<Span> {
             expressions.push(value);
         }
     }
+    pipes_in(text, &expressions)
+}
+
+fn pipes_in(text: &str, expressions: &[Span]) -> Vec<Span> {
     let names = expressions.iter().flat_map(|own| {
         web_mapper::pipe_names(text, web_mapper::Span { start: own.start, end: own.end })
     });

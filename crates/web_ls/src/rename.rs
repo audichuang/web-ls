@@ -1,12 +1,182 @@
 //! Renames in component files, whose templates write some names in forms of their own.
 
-use tsrs_lsproto as lsproto;
+use tsrs_lsp::extension::Dispatch;
+use tsrs_lsproto::{self as lsproto, Error, Json, Method, RequestMessage, Value};
+use web_mapper::{camelize, capitalize, is_native};
 use web_syntax::Span;
+use web_syntax::markup::{self, Language};
 
 use crate::Workspace;
+use crate::angular::rename::IN_PACKAGE;
+use crate::angular::{balanced, rename::Target};
 use crate::document::Document;
+use crate::features::failed;
+use crate::imports::imports;
 
-pub fn adjust(workspace: &Workspace, edit: &mut lsproto::WorkspaceEdit) {
+fn placeholder(range: lsproto::Range, name: &str) -> lsproto::PrepareRenameResponse {
+    lsproto::PrepareRenameResponse {
+        prepare_rename_placeholder: Some(lsproto::PrepareRenamePlaceholder {
+            range,
+            placeholder: name.to_string(),
+        }),
+        ..Default::default()
+    }
+}
+
+/// The renames that do not start with what the language service finds at the position.
+pub fn dispatch(
+    workspace: &Workspace,
+    path: &str,
+    req: &RequestMessage,
+) -> Result<Option<Dispatch>, Error> {
+    let (position, new_name) = match req.method {
+        Method::TEXT_DOCUMENT_PREPARE_RENAME => {
+            let params = req.unmarshal_params::<lsproto::PrepareRenameParams>()?;
+            (params.position, None)
+        }
+        Method::TEXT_DOCUMENT_RENAME => {
+            let params = req.unmarshal_params::<lsproto::RenameParams>()?;
+            (params.position, Some(params.new_name))
+        }
+        _ => return Ok(None),
+    };
+    let request = |uri: &lsproto::DocumentUri, position: lsproto::Position, new_name: &str| {
+        let mut params = lsproto::RenameParams::default();
+        params.text_document.uri = uri.clone();
+        params.position = position;
+        params.new_name = new_name.to_string();
+        Box::new(RequestMessage {
+            id: req.id.clone(),
+            method: req.method,
+            params: Some(params.to_json()),
+            ..Default::default()
+        })
+    };
+    let Some(target) = workspace.angular_name(path, position).map_err(failed)? else {
+        return Ok(None);
+    };
+    if let Some(member) = target.member(workspace) {
+        let name = new_name.as_deref().unwrap_or(target.name());
+        let message = request(&member.uri, member.range.start, name);
+        let is_prepared = new_name.is_none();
+        let restore = move |result: Value| {
+            if is_prepared && !matches!(result, Value::Null) {
+                placeholder(target.range, target.name()).to_json()
+            } else {
+                result
+            }
+        };
+        return Ok(Some(Dispatch::Redirect(message, Some(Box::new(restore)))));
+    }
+    let workspace = workspace.clone();
+    Ok(Some(Dispatch::Respond(Box::new(move || {
+        let new_name = new_name.as_deref().map(str::trim);
+        let rename = |target: &Target, name: &str| {
+            workspace.rename_angular_name(target, name).map_err(failed)
+        };
+        let edit = rename(&target, new_name.unwrap_or(target.name()))?;
+        Ok(if new_name.is_some() {
+            lsproto::RenameResponse { workspace_edit: Some(edit) }.to_json()
+        } else {
+            placeholder(target.range, target.name()).to_json()
+        })
+    }))))
+}
+
+/// Completes the edits of the language service. The error says why the rename would break something.
+pub fn finish(
+    workspace: &Workspace,
+    uri: &lsproto::DocumentUri,
+    edit: &mut lsproto::WorkspaceEdit,
+) -> Result<(), String> {
+    let is_packaged = |uri: &lsproto::DocumentUri| uri.0.contains("/node_modules/");
+    workspace.index.wait_until_scanned();
+    // An object can have the names of a package's type, and a class the methods of its interface.
+    if !is_packaged(uri) && edit.changes.iter().flatten().any(|(uri, _)| is_packaged(uri)) {
+        return Err(IN_PACKAGE.to_string());
+    }
+    adjust(workspace, edit);
+    workspace.complete_names(edit)?;
+    for (uri, edits) in edit.changes.iter_mut().flatten() {
+        let document = crate::path_of(uri).and_then(|path| workspace.document(&path));
+        if let Some(document) = document.filter(|own| own.language == Some(Language::Vue)) {
+            check_events(workspace, &document, edits)?;
+        }
+        let mut ranges: Vec<_> = edits.iter().map(|edit| edit.range).collect();
+        let key = |position: lsproto::Position| (position.line, position.character);
+        ranges.sort_by_key(|range| (key(range.start), key(range.end)));
+        if ranges.windows(2).any(|pair| key(pair[0].end) > key(pair[1].start)) {
+            return Err("You cannot rename this element.".to_string());
+        }
+    }
+    Ok(())
+}
+
+/// The listeners for the events of `defineEmits` are not connected with it.
+fn check_events(
+    workspace: &Workspace,
+    document: &Document,
+    edits: &[lsproto::TextEdit],
+) -> Result<(), String> {
+    let text = &*document.text;
+    let declared = text.find("defineEmits").and_then(|at| {
+        let open = at + "defineEmits".len() + 1;
+        let content = balanced(text.get(open..)?)?;
+        Some(open..open + content.len())
+    });
+    for edit in edits {
+        let (start, end) = offsets(document, edit.range);
+        if text[..start].ends_with("v-model:") {
+            return Err(format!("'v-model:{}' also needs an event.", &text[start..end]));
+        }
+        if !declared.as_ref().is_some_and(|declared| declared.contains(&start)) {
+            continue;
+        }
+        let name = text[start..end].trim_matches(['"', '\'']);
+        for path in workspace.index.files_with_extension(".vue") {
+            let text = workspace.index.text(&path);
+            if text.is_some_and(|text| listens(workspace, &path, &text, name, document)) {
+                return Err(format!("'{name}' is an event that {path} listens to."));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether an element that can be the component has a listener for the event.
+fn listens(
+    workspace: &Workspace,
+    path: &str,
+    text: &str,
+    event: &str,
+    component: &Document,
+) -> bool {
+    let event = camelize(event);
+    let imported = imports(text);
+    markup::parse(text, Language::Vue).elements.iter().any(|element| {
+        let tag = element.tag.text(text);
+        let has_listener = element.attributes.iter().any(|own| {
+            let own = own.name.text(text);
+            let name = own.strip_prefix('@').or_else(|| own.strip_prefix("v-on:"));
+            name.is_some_and(|name| camelize(name.split('.').next().unwrap_or_default()) == event)
+        });
+        if !has_listener || is_native(tag) {
+            return false;
+        }
+        let camel = camelize(tag);
+        let names = [tag, &camel, &capitalize(&camel)];
+        let own = names.iter().find(|name| imported.iter().any(|(own, _)| own == *name));
+        match own {
+            // One whose declaration is not known can be this one.
+            Some(name) => workspace
+                .declared(path, name)
+                .is_none_or(|own| *own.file == *component.path || !own.file.ends_with(".vue")),
+            None => true,
+        }
+    })
+}
+
+fn adjust(workspace: &Workspace, edit: &mut lsproto::WorkspaceEdit) {
     for (uri, edits) in edit.changes.iter_mut().flatten() {
         adjust_file(workspace, uri, edits.iter_mut());
     }
@@ -94,6 +264,13 @@ fn shorthand_property(document: &Document, edit: &mut lsproto::TextEdit) {
     let (start, end) = offsets(document, edit.range);
     let text = &*document.text;
     let old = &text[start..end];
+    // `{{{ name }}}` is the text `{{ name }}` of a message, which is translated as an object.
+    if text[..start].trim_end().ends_with("{{{")
+        && let Some((_, new)) = edit.new_text.split_once(": ")
+    {
+        edit.new_text = new.to_string();
+        return;
+    }
     let is_name = |name: &str| name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'));
     if !is_name(old) || !is_name(&edit.new_text) {
         return;
@@ -140,9 +317,21 @@ fn shorthand_attribute(document: &Document, edit: &mut lsproto::TextEdit) {
     let Some(outside) = before.strip_suffix('{') else {
         return;
     };
+    // Between the attributes of an element, and not in one.
+    let at = outside.len() as u32;
     let is_attribute = after.starts_with('}')
         && outside.ends_with(char::is_whitespace)
-        && !outside.trim_end().ends_with(['(', ',', '{', '=', ':', '[', '?', '|', '&']);
+        && !outside.trim_end().ends_with(['(', ',', '{', '=', ':', '[', '?', '|', '&', '.'])
+        && document.language.is_some_and(|language: Language| {
+            markup::parse(text, language).elements.iter().any(|element| {
+                let is_in = |span: &Span| span.start < at && at < span.end;
+                is_in(&element.open)
+                    && !element
+                        .attributes
+                        .iter()
+                        .any(|own| own.value.iter().chain(&own.braces).any(is_in))
+            })
+        });
     if !is_attribute {
         return;
     }
