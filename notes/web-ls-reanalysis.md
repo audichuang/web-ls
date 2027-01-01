@@ -56,6 +56,17 @@ implementation does not do either.
   name. With all of these listed in `__VLS_Angular`, too, every edit took longer, whatever the template: 1.8 ms in
   ng-matero, 5 ms in openMF web-app. Instead, the file of a class that extends one of another file declares that name
   again, empty, so that it always exists.
+- A template that is not open is translated as if it were empty (`Options::CLOSED`): no other file imports it, so its
+  contents only matter for its own problems and for the uses of a name. Translating and parsing all of them was 36% of
+  the instructions for opening NiFi (282 templates) and 44% for Artemis (973). In exchange, the full
+  translation replaces the empty one when a template is opened later, which takes a new checker like an edit does: about
+  14 ms longer in NiFi and 30 ms in Artemis than with all templates translated at the start. And the first request for
+  references, a rename or the like translates all of the others. `asks_for_closed_files` lists the requests that do not
+  need them, so one that is missing there is only slower, never wrong.
+- For that, a template has the same imports whatever is in it, in the same order, or the whole program is built again
+  when it is opened: with eight open, NiFi took 1.6 times as many instructions as with all templates translated at the start.
+  `import type * as X` keeps them the same, too, but the checker goes through all exports of the module after every edit:
+  4M instructions.
 - Names of the component are only looked for in the expressions of an Angular template. That needs a syntax tree, and it
   was one of all the generated code, which is then read again with the names changed. The helper types and those of each
   element are most of that code and have no such names, so they are left out of the first tree. Only types and whole
