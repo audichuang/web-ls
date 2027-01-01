@@ -1,5 +1,8 @@
 use std::sync::Arc;
 
+use tsrs_ast::Node;
+use tsrs_core::P;
+
 use crate::autoimport;
 use crate::lsconv::Converters;
 use crate::lsutil::UserPreferences;
@@ -31,8 +34,16 @@ pub struct WorkspaceFolder {
     pub name: String,
 }
 
+/// tsrs-only: for a string that names a member, as in `spyOn(own, 'name')`: the object, and the property of it that has
+/// the member, if it is not the object itself.
+pub type MemberNamed = fn(P<Node>) -> Option<(P<Node>, Option<&'static str>)>;
+
 // host.go:16
 pub trait Host: Send + Sync {
+    // tsrs-only: a rename also changes these strings.
+    fn member_named(&self) -> Option<MemberNamed> {
+        None
+    }
     fn use_case_sensitive_file_names(&self) -> bool;
     fn read_file(&self, path: &str) -> Option<String>;
     // `read_file` without the copy, for hosts that keep the text (the default copies it once).

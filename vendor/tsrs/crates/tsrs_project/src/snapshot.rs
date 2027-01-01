@@ -1124,6 +1124,10 @@ fn overlay_file_handles(overlays: &OverlayMap) -> FxHashMap<Path, Arc<dyn FileHa
 
 // ls.Host
 impl tsrs_ls::Host for Snapshot {
+    fn member_named(&self) -> Option<tsrs_ls::MemberNamed> {
+        self.host.options.builtin_content_mappers.as_ref()?.member_named
+    }
+
     // snapshot.go:270
     fn use_case_sensitive_file_names(&self) -> bool {
         self.fs.fs.use_case_sensitive_file_names()
