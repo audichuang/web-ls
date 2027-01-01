@@ -223,6 +223,19 @@ impl Project {
         );
     }
 
+    /// Writes a file on disk in a new directory. Editors report only the directory.
+    pub fn create_in(&self, directory: &str, name: &str, text: &str) {
+        let directory = format!("/p/{directory}");
+        self.fs.write_file(&format!("{directory}/{name}"), text).expect("the file can change");
+        let uri = DocumentUri(format!("file://{directory}"));
+        self.client.send_notification(
+            lsproto::WORKSPACE_DID_CHANGE_WATCHED_FILES_INFO,
+            lsproto::DidChangeWatchedFilesParams {
+                changes: vec![lsproto::FileEvent { uri, type_: lsproto::FileChangeType::CREATED }],
+            },
+        );
+    }
+
     /// Opens another script as it is on disk, then changes it without saving.
     pub fn edit_script(&self, name: &str, text: &str) {
         let uri = DocumentUri(format!("file:///p/{name}"));
