@@ -63,6 +63,8 @@ pub struct Script {
     pub template_refs: Vec<(&'static str, u32)>,
     /// Variables of the statements with these calls, which are no components.
     pub ref_variables: Vec<&'static str>,
+    /// What the `<style module>` blocks add to the names of the template, with the types.
+    pub style_modules: Vec<(String, String)>,
     /// The type of the `filters` option of version 2.
     pub filters: Option<String>,
     file: Option<P<SourceFile>>,
@@ -549,7 +551,11 @@ impl Script {
         {
             let _ = write!(text, " {name}: typeof {name};");
         }
-        text.push_str(" };\n");
+        text.push_str(" }");
+        for (name, classes) in self.style_modules.iter().filter(|(name, _)| !self.has(name)) {
+            let _ = write!(text, " & {{ {}: {classes} }}", property_key(name));
+        }
+        text.push_str(";\n");
         let _ = writeln!(
             text,
             "type __VLS_Public = InstanceType<__VLS_Component> & {{ $slots: {slots} }};"

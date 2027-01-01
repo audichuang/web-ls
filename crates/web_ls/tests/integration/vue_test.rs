@@ -568,3 +568,39 @@ fn expected_errors_of_unused_variables() {
     let source = in_template("// @ts-expect-error\nconst lost = 1", "<p />");
     assert_eq!(problems(&[("App.vue", &source)]), ["2578 // @ts-expect-error"]);
 }
+
+#[test]
+fn css_modules() {
+    let config = CONFIG.replacen(
+        "\"strict\"",
+        "\"noPropertyAccessFromIndexSignature\": true, \"strict\"",
+        1,
+    );
+    assert_ne!(config, CONFIG);
+    for (template, style, expected) in [
+        ("{{ $style.red.length }}{{ $style.red.nope }}", "<style module>", vec!["2339 nope"]),
+        (
+            "{{ $style.inner.length }}{{ $style['a-b'].length }}",
+            "<style module lang=\"scss\">",
+            vec![],
+        ),
+        // As in vue-tsc, a class that is not there is an error only with this option.
+        ("{{ $style.lost }}{{ $style['lost'] }}", "<style module>", vec!["4111 lost"]),
+        ("{{ $style.other }}", "<style module>", vec!["4111 other"]),
+        ("{{ box.red.length }}{{ $style.red }}", "<style module=\"box\">", vec!["2339 $style"]),
+        ("{{ $style.red }}", "<style>", vec!["2339 $style"]),
+        (
+            "<Child :title=\"$style.red\" /><Child :title=\"$style\" />",
+            "<style module>",
+            vec!["2322 title"],
+        ),
+    ] {
+        let source = format!(
+            "{}{style}\n.red {{ .inner {{ color: red }} }}\n.a-b {{ composes: other from global }}\n.red {{ top: 0 }}\n</style>\n",
+            in_template("import Child from './Child.vue'", template)
+        );
+        let files =
+            [VUE, ("tsconfig.json", config.as_str()), ("App.vue", &source), ("Child.vue", CHILD)];
+        assert_eq!(errors(Project::new(&files)), expected, "{template} {style}");
+    }
+}

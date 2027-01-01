@@ -20,6 +20,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use tsrs_ast::Kind as SyntaxKind;
 use tsrs_core::{ScriptKind, tspath};
 use tsrs_spanmap::{Feature, Kind};
+use web_syntax::css::{self, Dialect};
+use web_syntax::{NameKind, Role};
 
 use crate::code::{Code, Edit, LINK, Piece, Span, script_kind};
 use crate::expression::{camelize, capitalize, is_identifier, quoted};
@@ -265,6 +267,7 @@ pub fn generate(file_name: &str, source: &str) -> Output {
         edits.push(Edit { start: links, end: links, pieces: links_text });
         script.used.extend(used);
         script.used.extend(directives);
+        script.style_modules = style_modules(&blocks, source);
         let mut declarations = script.declarations();
         declarations.insert(0, Piece::Text("const __VLS_ctx = {} as __VLS_Names;\n".to_string()));
         if has_filters {
@@ -303,6 +306,31 @@ fn push_script(code: &mut Code, source: &str, script: &Element) -> (u32, u32) {
     let end = code.len();
     code.push("\n;\n");
     (start, end)
+}
+
+/// The names and types of the `<style module>` blocks.
+fn style_modules(blocks: &[Element], source: &str) -> Vec<(String, String)> {
+    let styles = blocks.iter().filter(|block| block.tag.text(source) == "style");
+    styles
+        .filter_map(|style| {
+            let module = style.attribute(source, "module")?;
+            let name = module.value.map_or("", |name| name.text(source));
+            // Any other class is a string, too, as in vue-tsc.
+            let mut classes = "Record<string, string> & {".to_string();
+            let dialect = Dialect::from_extension(style.value(source, "lang").unwrap_or("css"));
+            let facts =
+                dialect.map(|dialect| css::parse(style.content.text(source), dialect).facts);
+            let mut seen = FxHashSet::default();
+            for fact in facts.iter().flatten() {
+                let is_class = fact.kind == NameKind::Class && fact.role == Role::Definition;
+                if is_class && seen.insert(&fact.name) {
+                    let _ = write!(classes, " {}: string;", quoted(&fact.name));
+                }
+            }
+            classes.push_str(" }");
+            Some((if name.is_empty() { "$style" } else { name }.to_string(), classes))
+        })
+        .collect()
 }
 
 /// `color: v-bind(name)`
