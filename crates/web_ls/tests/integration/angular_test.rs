@@ -1276,11 +1276,16 @@ fn regular_expressions() {
     for (template, expected) in [
         ("{{ /a|b/.test(hidden) }}{{ !/a|b/.test(hidden) }}{{ !!/a|b/i.test(hidden) }}", vec![]),
         ("{{ [/a|b/, /[|/]/g].length }}{{ count ? /a|b/ : /\\/|b/ }}{{ shorten(hidden.replace(/a|b/, '')) }}", vec![]),
-        ("{{ hidden && /a|b/.test(hidden) }}{{ { a: /a|b/ }.a.source }}{{ `${/a|`/.source}` }}", vec![]),
+        ("{{ hidden && /a|b/.test(hidden) }}{{ { a: /a|b/ }.a.source }}", vec![]),
         ("<p [title]=\"hidden.replace(/a|b/g, '')\" (click)=\"shorten(hidden.replace(/a|b/, ''))\"></p>", vec![]),
         ("@let a = /a|b/.exec(hidden); {{ a?.nope }}", vec!["2339 nope"]),
-        // Brackets and quotes in one are not those of the expression.
-        ("{{ /[(]/.nope }}{{ /\\)/.nope }}{{ /['\"]/.nope }}", vec!["2339 nope", "2339 nope", "2339 nope"]),
+        // Brackets and quotes in one are not those of the expression. The quotes are in attributes, since Angular takes
+        // `{{ /[']/ }}` for text.
+        ("{{ /[(]/.nope }}{{ /\\)/.nope }}", vec!["2339 nope", "2339 nope"]),
+        (
+            "<p [title]=\"/[']/.nope\"></p><p [title]='/[\"]/.nope'></p><p [title]=\"`${/a|`/.nope}`\"></p>",
+            vec!["2339 nope", "2339 nope", "2339 nope"],
+        ),
         ("{{ /a|b/.source | date: /[:|]/.source }}{{ (/a|b/.source | date)?.nope }}", vec!["2339 nope"]),
         // Divisions.
         ("{{ count / 2 | date }}{{ count / 2 | date: '/' }}{{ count! / 2 | date: '/' }}", vec![]),
