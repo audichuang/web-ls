@@ -8,6 +8,9 @@ pub struct SourceFileParseOptions {
     pub file_name: String,
     pub path: Path,
     pub external_module_indicator_options: ExternalModuleIndicatorOptions,
+    /// tsrs-only: what the built-in content mappers depend on in the project's configuration
+    /// (tsrs_contentmapper builtin.rs), as bits that only they know. Here it is a part of the parse caches' keys.
+    pub mapper_options: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
