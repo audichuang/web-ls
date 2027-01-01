@@ -1,3 +1,4 @@
+mod angular_options_test;
 mod angular_template_test;
 mod angular_test;
 mod astro_test;

@@ -84,7 +84,9 @@ pub fn format_scripts(
     let Some(settings) = ls.format_settings(options) else {
         return Vec::new();
     };
-    let Some(component) = web_mapper::generate(&document.path, &document.text) else {
+    let Some(component) =
+        web_mapper::generate(&document.path, &document.text, web_mapper::Options::default())
+    else {
         return Vec::new();
     };
     let scripts = std::iter::once(&component)

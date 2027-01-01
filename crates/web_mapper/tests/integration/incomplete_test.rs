@@ -1,13 +1,16 @@
 //! Files as they are while being written.
 
 use tsrs_core::ScriptKind;
-use web_mapper::generate;
+use web_mapper::{Options, generate};
 
 /// Every mapped range must be in both texts, and copied text must be the same in both.
 fn check(file_name: &str, source: &str) {
-    let output = generate(file_name, source).unwrap();
-    let map = output.code.span_map();
-    assert_eq!(map.validate(&output.code.text, source).map(|e| e.error()), None, "{source}");
+    // Angular templates depend on the options.
+    for options in [Options(0), Options(u32::MAX)] {
+        let output = generate(file_name, source, options).unwrap();
+        let map = output.code.span_map();
+        assert_eq!(map.validate(&output.code.text, source).map(|e| e.error()), None, "{source}");
+    }
 }
 
 /// Checks the source cut off at each place, from both sides, and without each of its characters.
@@ -86,7 +89,7 @@ fn angular_components() {
         @Component({ template: '<p title=\"表\"></p>文' })\nexport default class C {}";
     let check = |source: &str| {
         web_mapper::with_syntax_tree("/p/a", source, ".ts", ScriptKind::TS, |file| {
-            web_mapper::embedded(file).len() + web_mapper::referenced(file).len()
+            web_mapper::embedded(file, u32::MAX).len() + web_mapper::referenced(file).len()
         });
         let markup = web_syntax::angular::inline(source).markup(source);
         assert_eq!(markup.len(), source.len(), "{source}");
