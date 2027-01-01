@@ -704,6 +704,26 @@ fn unfinished_code() {
             "import { g } from ('./b');\nexport const /*|*/a = g;\nexport const b = 1;\n",
             None,
         ),
+        // The brace that is missing is no comment.
+        (
+            "refactor.rewrite",
+            "Remove braces from",
+            "const f = () =/*|*/> { return 1;",
+            Some("const f = () => 1"),
+        ),
+        (
+            "refactor.rewrite",
+            "Remove braces from",
+            "const f = () =/*|*/> return 1; };\n",
+            Some("const f = () => 1;\n"),
+        ),
+        (
+            "refactor.rewrite",
+            "Remove braces from",
+            "const f = () =/*|*/> { /* x */ return 1;",
+            None,
+        ),
+        ("refactor.rewrite", "Convert to template", "f('a' /*|*/+ b + '", Some("f(`a${b}`")),
     ] {
         let result = refactor_files(&[("a.ts", source)], kind, title);
         let text =
