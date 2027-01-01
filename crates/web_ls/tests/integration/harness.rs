@@ -269,6 +269,15 @@ impl Project {
         }
     }
 
+    /// Asks about another script, so that the server looks for the project of that one only.
+    pub fn visit(&self, name: &str) {
+        let params = format!(
+            r#"{{"textDocument":{{"uri":"file:///p/{name}"}},"position":{{"line":0,"character":0}}}}"#
+        );
+        let method = Method::TEXT_DOCUMENT_HOVER;
+        assert!(self.client.send_raw_request(method, &params).error.is_none());
+    }
+
     pub fn typed<T: Json>(&self, method: Method, extra: &str) -> T {
         T::from_json(&self.request(method, extra).expect("the request failed")).expect("bad result")
     }
