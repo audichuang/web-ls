@@ -51,7 +51,7 @@ The inline scripts of HTML files have the features of JavaScript files: hover, c
 
 Status: yes, in addition to what tsrs has.
 
-Type hierarchy of classes and interfaces ([test](../crates/web_ls/tests/integration/hierarchy_test.rs)); `source.addMissingImports`; extract to type alias or interface, add the inferred return type, generate accessors, convert to optional chaining, convert arrow functions to named and anonymous functions, and conversions between named, namespace and default imports and exports ([tests](../crates/web_ls/tests/integration/refactor_test.rs)). Not supported: `workspace/diagnostic`.
+Type hierarchy of classes and interfaces ([test](../crates/web_ls/tests/integration/hierarchy_test.rs)); `source.addMissingImports`; extract to type alias or interface, add the inferred return type, generate accessors, convert to optional chaining, convert arrow functions to named and anonymous functions, convert parameters to one object in every call, and conversions between named, namespace and default imports and exports ([tests](../crates/web_ls/tests/integration/refactor_test.rs)). Not supported: `workspace/diagnostic`.
 
 ## Configuration files
 
