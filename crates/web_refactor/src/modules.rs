@@ -8,7 +8,7 @@ use tsrs_lsproto::CodeActionKind;
 
 use crate::extract_variable::unique_name;
 use crate::signature::references;
-use crate::{Edit, Refactoring, Selection, end_of, start_of, text_of, walk};
+use crate::{Edit, Refactoring, Selection, end_of, module_path, start_of, text_of, walk};
 
 /// `import * as a from "b"` and `import { c } from "b"`, with the cursor in the names.
 pub fn convert_import(selection: &Selection) -> Option<Refactoring> {
@@ -109,7 +109,8 @@ fn to_namespace(selection: &Selection, bindings: P<Node>) -> Option<Refactoring>
     if clause.as_import_clause().name.is_some() || bindings.elements().is_empty() {
         return None;
     }
-    let specifier = clause.parent()?.module_specifier()?.text();
+    let specifier =
+        module_path(clause.parent()?).filter(|path| !path.is_empty()).unwrap_or("module");
     let last = specifier.rsplit('/').find(|part| !part.starts_with('.') && !part.is_empty())?;
     let mut base = String::new();
     let mut is_start = false;
@@ -235,9 +236,10 @@ pub fn convert_export(selection: &Selection) -> Option<Refactoring> {
         });
         let Some(declaration) = declaration else {
             // `import("./a").then(m => m.name)` and `ns.name`; other uses go through an import.
-            let is_member = reference.parent().is_some_and(|parent| {
-                matches!(parent.kind(), Kind::PropertyAccessExpression | Kind::QualifiedName)
-                    && parent.expression() != Some(reference)
+            let is_member = reference.parent().is_some_and(|parent| match parent.kind() {
+                Kind::PropertyAccessExpression => parent.expression() != Some(reference),
+                Kind::QualifiedName => parent.as_qualified_name().right == reference,
+                _ => false,
             });
             if is_member {
                 return None;

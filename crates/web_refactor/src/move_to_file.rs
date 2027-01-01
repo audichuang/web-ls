@@ -12,8 +12,8 @@ use crate::inline_variable::{exported_name, value_symbol};
 use crate::quick_fixes::import_name_range;
 use crate::signature::{is_alias, references};
 use crate::{
-    Edit, Refactoring, Selection, end_of, is_script_with_types, line_start, new_line_of,
-    removal_range, start_of, text_of, walk,
+    Edit, Refactoring, Selection, end_of, is_script_with_types, line_start, module_path,
+    new_line_of, removal_range, start_of, text_of, walk,
 };
 
 /// The names imported from one module.
@@ -378,9 +378,12 @@ fn add_related(file: P<SourceFile>, moved: &mut Vec<P<Node>>) {
             return None;
         }
         let binary = expression.as_binary_expression();
-        let is_assignment = binary.operator_token.kind() == Kind::EqualsToken
-            && binary.left.kind() == Kind::PropertyAccessExpression;
-        let object = binary.left.expression().filter(|_| is_assignment)?;
+        if binary.operator_token.kind() != Kind::EqualsToken
+            || binary.left.kind() != Kind::PropertyAccessExpression
+        {
+            return None;
+        }
+        let object = binary.left.expression()?;
         (object.kind() == Kind::Identifier && names.contains(&object.text())).then_some(())
     };
     let related: Vec<P<Node>> = file
@@ -478,7 +481,7 @@ fn declared_names(statement: P<Node>) -> Vec<P<Node>> {
 
 fn add_import(imports: &mut OrderedMap<String, Names>, declaration: P<Node>) -> Option<()> {
     let import = ast::find_ancestor(declaration, |n| n.kind() == Kind::ImportDeclaration)?;
-    let specifier = import.as_import_declaration().module_specifier.text();
+    let specifier = module_path(import)?;
     let clause = import.as_import_declaration().import_clause?;
     let is_type = clause.is_type_only();
     let names = imports.entry(specifier.to_string()).or_default();
@@ -596,7 +599,7 @@ fn update_importers(
             continue;
         };
         let specifier_node = import.as_import_declaration().module_specifier;
-        let specifier = specifier_node.text();
+        let specifier = module_path(import)?;
         let (directory, last) = specifier.rsplit_once('/')?;
         let extension = last.strip_prefix(old_stem);
         let element = ast::find_ancestor(reference, |n| n.kind() == Kind::ImportSpecifier);
@@ -700,7 +703,7 @@ fn specifier_extension(selection: &Selection) -> &'static str {
         .nodes()
         .iter()
         .filter(|statement| statement.kind() == Kind::ImportDeclaration)
-        .map(|statement| statement.as_import_declaration().module_specifier.text())
+        .filter_map(|&statement| module_path(statement))
         .find(|specifier| specifier.starts_with('.'))
         .and_then(|specifier| {
             [".js", ".jsx", ".ts", ".tsx", ".mjs", ".mts"]
@@ -720,6 +723,7 @@ pub fn quote_of(file: P<SourceFile>) -> char {
         .nodes()
         .iter()
         .find(|statement| statement.kind() == Kind::ImportDeclaration)
+        .filter(|&&statement| module_path(statement).is_some())
         .map(|&s| text_of(s.as_import_declaration().module_specifier, file))
         .and_then(|text| text.chars().next())
         .unwrap_or('"')

@@ -274,6 +274,14 @@ pub(crate) fn text_of(node: P<Node>, file: P<SourceFile>) -> &'static str {
     &file.text()[start_of(node, file) as usize..end_of(node) as usize]
 }
 
+/// The path an import names. None if the code is unfinished and something without a text is in its place.
+pub(crate) fn module_path(import: P<Node>) -> Option<&'static str> {
+    let path = import.module_specifier()?;
+    let has_text = ast::is_literal_expression(path)
+        || matches!(path.kind(), Kind::Identifier | Kind::PrivateIdentifier | Kind::MetaProperty);
+    has_text.then(|| path.text())
+}
+
 /// Calls `f` for `node` and everything under it.
 pub(crate) fn walk(node: P<Node>, f: &mut dyn FnMut(P<Node>)) {
     let mut stack = vec![node];
