@@ -299,6 +299,11 @@ pub fn at(document: &Document, offset: u32) -> Option<Span> {
         .min_by_key(|list| list.end - list.start)
 }
 
+/// Whether the list is a value without quotes, which Tailwind itself does not read.
+pub fn is_unquoted(text: &str, list: Span) -> bool {
+    text[..list.start as usize].trim_end().ends_with('=')
+}
+
 /// The classes of a list with their places.
 pub fn words(text: &str, list: Span) -> Vec<(Span, &str)> {
     let start = list.start as usize;

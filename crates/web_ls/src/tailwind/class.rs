@@ -1,5 +1,6 @@
 //! What one class is: its parts, the declarations it generates and its color.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use super::design::Design;
@@ -11,6 +12,8 @@ use crate::color::{self, Rgba};
 
 /// `md:hover:p-4!` in its parts.
 pub struct Class<'a> {
+    /// `md:hover:`, with the prefix of the project.
+    pub lead: &'a str,
     pub variants: Vec<&'a str>,
     pub is_important: bool,
     /// `p-4`
@@ -21,9 +24,17 @@ pub struct Class<'a> {
 pub struct Generated {
     /// `padding: calc(var(--spacing) * 4)`
     pub declarations: String,
+    /// The rules and properties it sets; empty if they are not known.
+    pub sets: Cow<'static, str>,
     pub color: Option<Rgba>,
-    /// The utility it comes from.
-    pub source: Option<&'static Utility>,
+    /// The utility it comes from and the value that it has there.
+    pub source: Option<Source>,
+}
+
+pub struct Source {
+    pub utility: &'static Utility,
+    pub value: String,
+    pub modifier: String,
 }
 
 /// `[color:red]`, or a root and what follows it.
@@ -37,6 +48,7 @@ pub enum Value<'a> {
 pub fn parse<'a>(class: &'a str, design: &Design) -> Option<Class<'a>> {
     let mut variants = value::segment(class, b':');
     let base = variants.pop()?;
+    let lead = &class[..class.len() - base.len()];
     if let Some(prefix) = &design.prefix {
         if variants.first() != Some(&&**prefix) {
             return None;
@@ -44,7 +56,7 @@ pub fn parse<'a>(class: &'a str, design: &Design) -> Option<Class<'a>> {
         variants.remove(0);
     }
     let unmarked = base.strip_suffix('!').or_else(|| base.strip_prefix('!'));
-    Some(Class { variants, is_important: unmarked.is_some(), base: unmarked.unwrap_or(base) })
+    Some(Class { lead, variants, is_important: unmarked.is_some(), base: unmarked.unwrap_or(base) })
 }
 
 /// The variants that can be before this one, by their first letters. None if there is no such variant.
@@ -212,6 +224,7 @@ pub fn generate(base: &str, design: &Design) -> Option<Generated> {
         return Some(Generated {
             color: color_of(&own.declarations, design),
             declarations: own.declarations.to_string(),
+            sets: Cow::Owned(own.sets.to_string()),
             source: None,
         });
     }
@@ -226,11 +239,17 @@ pub fn generate(base: &str, design: &Design) -> Option<Generated> {
         for (_, width) in widths {
             let _ = write!(declarations, "; @media (width >= {width}) {{ max-width: {width};}}");
         }
-        return Some(Generated { declarations, color: None, source: None });
+        return Some(Generated {
+            declarations,
+            sets: Cow::Borrowed(""),
+            color: None,
+            source: None,
+        });
     }
     if let Some(class) = table().classes.get(base) {
         return Some(Generated {
             declarations: class.declarations.to_string(),
+            sets: Cow::Borrowed(class.sets),
             color: None,
             source: None,
         });
@@ -256,6 +275,7 @@ pub fn generate(base: &str, design: &Design) -> Option<Generated> {
         return Some(Generated {
             color: color_of(&declarations, design),
             declarations,
+            sets: Cow::Owned(property.to_string()),
             source: None,
         });
     }
@@ -313,7 +333,8 @@ fn with_value(
     match (known, family::generate(family, written, modifier.as_ref(), design)) {
         (Some(mut known), Some(own)) => {
             known.declarations = format!("{}; {}", known.declarations, own.declarations);
-            // It is not only Tailwind's.
+            known.sets = Cow::Owned(format!("{},{}", known.sets, own.sets));
+            // The better names are of Tailwind's own classes.
             known.source = None;
             Some(known)
         }
@@ -357,8 +378,9 @@ fn with_known_value(
                 .flatten();
             Some(Generated {
                 declarations: fill(utility, &value, line_height, modifier.as_deref(), root),
+                sets: Cow::Borrowed(utility.sets),
                 color,
-                source: Some(utility),
+                source: Some(Source { utility, value, modifier: modifier.unwrap_or_default() }),
             })
         };
     match written {
@@ -374,7 +396,11 @@ fn with_known_value(
                     let known = utilities.iter().find(|utility| utility.takes("none"))?;
                     return make(known, String::new(), "", None);
                 }
-                make(utility, own.to_string(), "", None)
+                let mut found = make(utility, own.to_string(), "", None)?;
+                if let Some(source) = &mut found.source {
+                    source.value.clear();
+                }
+                Some(found)
             })
         }
         Value::None => utilities.iter().find_map(|utility| {
