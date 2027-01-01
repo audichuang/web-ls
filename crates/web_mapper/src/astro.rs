@@ -12,6 +12,7 @@ use tsrs_spanmap::Feature;
 use crate::code::{Code, Edit, Piece, Span};
 use crate::expression::{Stop, closers, quoted, scan_to};
 use crate::{Output, export, export_name, with_syntax_tree};
+use web_syntax::script::pattern_end;
 
 const HELPERS: &str = "/* @jsxImportSource astro */\ndeclare const Fragment: any;\n\
 type __VLS_Flat<T> = T extends readonly (infer U)[] ? __VLS_Flat<U> : T;\n\
@@ -217,8 +218,9 @@ impl<'a> Writer<'a> {
     fn script(&mut self, close: u8) {
         let bytes = self.source.as_bytes();
         let mut stack: Vec<u8> = Vec::new();
+        let start = self.pos;
         // Text not copied yet starts at `self.pos`.
-        let mut i = self.pos;
+        let mut i = start;
         // What an element can follow: an operator, an opening bracket or the start.
         let mut expects_value = true;
         while i < bytes.len() {
@@ -274,6 +276,11 @@ impl<'a> Writer<'a> {
                         continue;
                     };
                     i += end + 3;
+                }
+                b'/' if let Some(end) = pattern_end(&self.source[start..], i - start) => {
+                    i = start + end;
+                    expects_value = false;
+                    continue;
                 }
                 b'<' if expects_value && is_element(&self.source[i..]) => {
                     self.copy_to(i);

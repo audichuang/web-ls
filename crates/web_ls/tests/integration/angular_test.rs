@@ -1270,6 +1270,39 @@ fn pipes_without_strict_templates() {
     }
 }
 
+/// Angular's lexer reads a `/` after a value as a division, and as the start of a regular expression elsewhere.
+#[test]
+fn regular_expressions() {
+    for (template, expected) in [
+        ("{{ /a|b/.test(hidden) }}{{ !/a|b/.test(hidden) }}{{ !!/a|b/i.test(hidden) }}", vec![]),
+        ("{{ [/a|b/, /[|/]/g].length }}{{ count ? /a|b/ : /\\/|b/ }}{{ shorten(hidden.replace(/a|b/, '')) }}", vec![]),
+        ("{{ hidden && /a|b/.test(hidden) }}{{ { a: /a|b/ }.a.source }}{{ `${/a|`/.source}` }}", vec![]),
+        ("<p [title]=\"hidden.replace(/a|b/g, '')\" (click)=\"shorten(hidden.replace(/a|b/, ''))\"></p>", vec![]),
+        ("@let a = /a|b/.exec(hidden); {{ a?.nope }}", vec!["2339 nope"]),
+        // Brackets and quotes in one are not those of the expression.
+        ("{{ /[(]/.nope }}{{ /\\)/.nope }}{{ /['\"]/.nope }}", vec!["2339 nope", "2339 nope", "2339 nope"]),
+        ("{{ /a|b/.source | date: /[:|]/.source }}{{ (/a|b/.source | date)?.nope }}", vec!["2339 nope"]),
+        // Divisions.
+        ("{{ count / 2 | date }}{{ count / 2 | date: '/' }}{{ count! / 2 | date: '/' }}", vec![]),
+        ("{{ (count) / 2 | date: '/' }}{{ users[0].id / 2 | date: '/' }}{{ (count / 2 | date: '/')?.nope }}", vec!["2339 nope"]),
+        ("@let of = 8; {{ of / 2 | date: '/' }}", vec![]),
+        ("@let new = 8; {{ new / 2 | date: '/' }}{{ ((new / 2) / 3 | date)?.nope }}", vec!["2339 nope"]),
+        ("<p *ngIf=\"user &&\u{a0}/[,;]/.test(user.name)\">{{ user.name }}</p>", vec![]),
+        // The condition is known where it is repeated.
+        (
+            "@if (user && /[.]/.test(user.name)) { <p (click)=\"select(user)\">{{ user.name }}</p> }
+             @if (user && /a|b/.test(user.name); as c) { <p (click)=\"select(user)\">{{ user.name }}</p> }
+             <p *ngIf=\"user && /a|b/.test(user.name)\" (click)=\"select(user)\">{{ user.name }}</p>",
+            vec![],
+        ),
+    ] {
+        let source = format!("/*|*/{template}\n");
+        let mut found = errors(project(&[(TEMPLATE, &source), COMPONENT]));
+        found.sort();
+        assert_eq!(found, expected, "{template}");
+    }
+}
+
 #[test]
 fn names_in_nested_pipes() {
     let template = "{{ [created | date: ('a' | shout: count)] }}\n";
@@ -1467,6 +1500,7 @@ fn pipes_have_to_be_imported() {
         ("{{ 'a' | uppercase }}/*|*/", "UpperCasePipe] ", vec![]),
         ("{{ 'a' | uppercase }}/*|*/", "NgClass]", vec!["8004 uppercase"]),
         ("<p [title]=\"'a|b' | nope\"></p>/*|*/", "NgClass]", vec!["8004 nope"]),
+        ("{{ /a|b/.source }}{{ count / 2 | nope }}/*|*/", "NgClass]", vec!["8004 nope"]),
         // What cannot be found can have it.
         ("{{ 'a' | nope }}/*|*/", "Unknown]", vec![]),
         ("{{ 'a' | uppercase }}/*|*/", "...SHARED]", vec![]),

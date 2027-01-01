@@ -879,32 +879,10 @@ fn pipes(document: &Document) -> Vec<Span> {
             expressions.push(value);
         }
     }
-    let mut found = Vec::new();
-    for expression in expressions {
-        let bytes = expression.text(text).as_bytes();
-        let start = expression.start as usize;
-        let mut quote = None;
-        let mut i = 0;
-        while i < bytes.len() {
-            match (quote, bytes[i]) {
-                (Some(_), b'\\') => i += 1,
-                (Some(own), byte) if own == byte => quote = None,
-                (None, byte @ (b'"' | b'\'' | b'`')) => quote = Some(byte),
-                (None, b'|') if bytes.get(i + 1) == Some(&b'|') => i += 1,
-                (None, b'|') => {
-                    let rest = &text[start + i + 1..expression.end as usize];
-                    let name = identifier(rest.trim_start());
-                    let at = start + i + 1 + (rest.len() - rest.trim_start().len());
-                    if !name.is_empty() {
-                        found.push(Span::new(at, at + name.len()));
-                    }
-                }
-                _ => {}
-            }
-            i += 1;
-        }
-    }
-    found
+    let names = expressions.iter().flat_map(|own| {
+        web_mapper::pipe_names(text, web_mapper::Span { start: own.start, end: own.end })
+    });
+    names.map(|name| Span { start: name.start, end: name.end }).collect()
 }
 
 impl Workspace {

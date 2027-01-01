@@ -63,6 +63,7 @@ fn template_types() {
             vec!["2339 nope", "2339 missing"],
         ),
         ("<p>{{ user.name }}</p>", vec!["18047 user"]),
+        ("<p>{{ /[(]/.nope }}{{ [/a|b/, /\\)/].nope }}</p>", vec!["2339 nope", "2339 nope"]),
         (
             "<p v-if=\"user\" @click=\"show(user.name)\">{{ user.name }}</p><p v-else>{{ user.name }}</p>",
             vec!["18047 user"],
