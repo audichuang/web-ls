@@ -898,16 +898,23 @@ impl Workspace {
     }
 }
 
+/// Removes the names of generated code.
+pub fn hide_generated(response: &mut lsproto::CompletionResponse) {
+    if let Some(list) = &mut response.list {
+        list.items.retain(|item| !item.label.starts_with("__VLS_"));
+    }
+}
+
 /// Adds the literals of an expression in a template of Angular, and removes the names of the generated code.
 pub fn complete_expression(
     document: &Document,
     position: lsproto::Position,
     response: &mut lsproto::CompletionResponse,
 ) {
+    hide_generated(response);
     let Some(list) = &mut response.list else {
         return;
     };
-    list.items.retain(|item| !item.label.starts_with("__VLS_"));
     let before = &document.text[..document.offset(position) as usize];
     let before = before.trim_end_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$'));
     // Not after `name.`, and only where there are names.

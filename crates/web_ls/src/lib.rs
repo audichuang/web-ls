@@ -1086,12 +1086,19 @@ impl Extension for WebExtension {
             markup_completion::complete_expression(&document, params.position, &mut response);
             return Ok(Some(response));
         }
+        let of_script = || {
+            let context = params.context.as_ref();
+            let mut response = ls.provide_completion(ctx, uri, params.position, context)?;
+            markup_completion::hide_generated(&mut response);
+            Ok(Some(response))
+        };
         let Some((workspace, document)) = inline.or_else(|| self.document(ls, uri)) else {
-            return Ok(None);
+            return of_script();
         };
         if document.kind == FileKind::Script {
             let (_, file) = ls.get_program_and_file(uri);
-            return Ok(workspace.script_completion(&document, file, params.position));
+            let own = workspace.script_completion(&document, file, params.position);
+            return own.map_or_else(of_script, |own| Ok(Some(own)));
         }
         let project = Project { ctx, ls, uri };
         let items = workspace.completion(&document, params.position, trigger, Some(&project))?;

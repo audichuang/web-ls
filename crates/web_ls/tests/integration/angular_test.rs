@@ -280,6 +280,25 @@ fn inline_templates() {
     }
 }
 
+/// The names of generated code are not for scripts.
+#[test]
+fn completion_in_scripts() {
+    for (script, expected) in [
+        ("import type { /*|*/ } from '@angular/core'\n", "Component"),
+        ("import { Component } from '@angular/core'\nlet a: /*|*/\n", "HTMLElement"),
+    ] {
+        let project = project(&[("a.ts", script), (TEMPLATE, "{{ count }}"), COMPONENT]);
+        let response: lsproto::CompletionResponse =
+            project.typed(Method::TEXT_DOCUMENT_COMPLETION, "");
+        project.close();
+        let labels: Vec<_> =
+            response.list.unwrap().items.into_iter().map(|item| item.label).collect();
+        assert!(labels.iter().any(|label| label == expected), "{script}");
+        let generated: Vec<_> = labels.iter().filter(|label| label.contains("__VLS_")).collect();
+        assert!(generated.is_empty(), "{generated:?}");
+    }
+}
+
 #[test]
 fn inline_template_features() {
     let completion = |source: &str| {
