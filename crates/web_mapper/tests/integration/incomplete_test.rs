@@ -102,3 +102,17 @@ fn angular_components() {
         check(&format!("{}\n{}", &source[..i], &source[i + c.len_utf8()..]));
     }
 }
+
+/// An unfinished condition is not taken for the parameter of an arrow function, and the code after it is read as before.
+#[test]
+fn names_in_unfinished_conditions() {
+    for template in [
+        "<button [disabled]=\"ready?\">{{ ready }}</button>",
+        "<button [a]=\"b ? : row => [{ c: d(row) }]\" [disabled]=\"ready\"></button>",
+    ] {
+        let code = generate("/p/a.component.html", template, Options(u32::MAX)).unwrap().code.text;
+        let is_check = |line: &&str| line.starts_with("__VLS_accept") && line.contains("ready");
+        let check = code.lines().rfind(is_check).unwrap();
+        assert!(check.contains("( this.ready"), "{check}");
+    }
+}

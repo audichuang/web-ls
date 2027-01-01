@@ -1,9 +1,11 @@
 //! Generated TypeScript with the source range each part came from.
 
 use std::ops::Range;
+use std::sync::LazyLock;
 
 use crate::expression::quoted;
-use rustc_hash::FxHashSet;
+use memchr::memmem::Finder;
+use rustc_hash::FxHashMap;
 use tsrs_core::{P, ScriptKind};
 use tsrs_spanmap::{Feature, Kind, Segment, SpanMap};
 
@@ -51,7 +53,8 @@ pub const LINK: Feature = Feature::Definition
 
 /// The names that generated code declares, wherever they are in the text.
 fn names(text: &str) -> impl Iterator<Item = &str> {
-    memchr::memmem::find_iter(text.as_bytes(), "__VLS_").map(|start| {
+    static PREFIX: LazyLock<Finder> = LazyLock::new(|| Finder::new("__VLS_"));
+    PREFIX.find_iter(text.as_bytes()).map(|start| {
         let name = &text[start..];
         &name[..name.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(name.len())]
     })
@@ -175,21 +178,21 @@ impl Code {
     #[must_use]
     pub fn without_unused(mut self, end: usize) -> Code {
         let (declarations, code) = self.text.split_at(end);
-        let mut used: FxHashSet<&str> = names(code).collect();
         let lines: Vec<&str> = declarations.split_inclusive('\n').collect();
         let mut is_kept = vec![false; lines.len()];
-        // One that is kept can use others, before or after it.
-        loop {
-            let mut has_changed = false;
-            for (line, is_kept) in lines.iter().zip(&mut is_kept) {
-                if !*is_kept && names(line).next().is_none_or(|name| used.contains(name)) {
-                    *is_kept = true;
-                    has_changed = true;
-                    used.extend(names(line));
-                }
+        let mut unused: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
+        for (i, line) in lines.iter().enumerate() {
+            match names(line).next() {
+                Some(name) => unused.entry(name).or_default().push(i),
+                None => is_kept[i] = true,
             }
-            if !has_changed {
-                break;
+        }
+        // One that is kept can use others, before or after it.
+        let mut users = vec![code];
+        while let Some(user) = users.pop() {
+            for i in names(user).filter_map(|name| unused.remove(name)).flatten() {
+                is_kept[i] = true;
+                users.push(lines[i]);
             }
         }
         let mut text = String::with_capacity(self.text.len());

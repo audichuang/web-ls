@@ -41,6 +41,20 @@ implementation does not do either.
   name. With all of these listed in `__VLS_Angular`, too, every edit took longer, whatever the template: 1.8 ms in
   ng-matero, 5 ms in openMF web-app. Instead, the file of a class that extends one of another file declares that name
   again, empty, so that it always exists.
+- Names of the component are only looked for in the expressions of an Angular template. That needs a syntax tree, and it
+  was one of all the generated code, which is then read again with the names changed. The helper types and those of each
+  element are most of that code and have no such names, so they are left out of the first tree. Only types and whole
+  statements can be: without `__VLS_accept`, `(ready?)` was the parameter of an arrow function, and without
+  `const … =` the parser went on elsewhere after a mistake. Names after it were then not found.
+
+Instructions to open eight components and their templates, for each edit of a template after that, and the memory once
+they are open, with the element names in a set and the helper types that are used found in one pass, too:
+
+| | open | edit | memory |
+| --- | --- | --- | --- |
+| NiFi | 4,627M → 3,836M | 85.1M → 80.2M | 262 → 242 MB |
+| paperless-ngx | 2,487M → 2,021M | 60.5M → 57.3M | 140 → 131 MB |
+| Artemis | 22,079M → 18,144M | 178.8M → 171.0M | 1,071 → 1,003 MB |
 
 Checking the inputs and outputs of packages, before and after: the median of an edit in ms, in three alternating rounds
 on a shared Linux server, for up to 40 templates of each project, and the memory after them.
@@ -89,3 +103,6 @@ The same for selectors of more than one part and inherited inputs and outputs, i
   ng-matero 14.8 → 19.6 ms, openMF web-app 45.2 → 61.7 ms, openproject 24.7 → 37.4 ms, and most of it was the scope and
   not the checks (1.19, 1.26 and 1.42 times with the scope alone). `angular_names.rs` works it out from the syntax trees
   and keeps it until a script changes: 1.00, 1.01 and 1.05 times, where two runs of one version differ by up to 1.05.
+- `__VLS_unset` and `__VLS_Inputs` that take every attribute, so that no call that infers type parameters has a hidden
+  problem: 7% fewer instructions for an edit in NiFi and none in paperless-ngx, and with the types that there are now the
+  checker overflows its stack.
