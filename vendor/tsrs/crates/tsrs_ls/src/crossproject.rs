@@ -361,7 +361,14 @@ impl LanguageService {
 
                     // Enqueue the project and location for further processing
                     let mut target: Option<(lsproto::DocumentUri, lsproto::Position)> = None;
-                    if loaded_project.has_file(&default_definition.position.uri.file_name()) {
+                    // tsrs-only: a project that has the file of the request is asked what the projects that were loaded
+                    // before are. At the definition is another question for a `this`, a module or a name of a package.
+                    let uri = params.text_document_uri();
+                    if loaded_project.has_file(&uri.file_name()) {
+                        target = Some((uri.clone(), params.text_document_position()));
+                    } else if default_definition.is_module {
+                        continue;
+                    } else if loaded_project.has_file(&default_definition.position.uri.file_name()) {
                         target = Some((
                             default_definition.position.uri.clone(),
                             default_definition.position.pos,

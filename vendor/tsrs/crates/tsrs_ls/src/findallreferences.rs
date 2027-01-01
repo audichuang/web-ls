@@ -660,6 +660,8 @@ pub struct NonLocalDefinition {
     pub(crate) position: Position,
     file_name: String,
     start_pos: TextPos,
+    // tsrs-only: at the start of a module is the first name of the file, not the module.
+    pub(crate) is_module: bool,
     source_position: OnceCell<Option<Position>>,
     generated_position: OnceCell<Option<Position>>,
 }
@@ -756,6 +758,7 @@ impl LanguageService {
                             },
                             file_name: file_name.to_string(),
                             start_pos,
+                            is_module: ast::is_source_file(d),
                             source_position: OnceCell::new(),
                             generated_position: OnceCell::new(),
                         }));
