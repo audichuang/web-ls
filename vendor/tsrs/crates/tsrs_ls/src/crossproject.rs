@@ -611,7 +611,18 @@ pub(crate) fn combine_implementations(
     let mut seen_locations: Set<lsproto::Location> = Set::new();
     for resp in results {
         if let Some(definition_links) = &resp.definition_links {
-            combined = combine_location_array(combined, definition_links, &mut seen_locations);
+            // tsrs-only: by the name itself. Go takes the range around it, which all names of an `export {}` share.
+            combined.extend(
+                definition_links
+                    .iter()
+                    .filter(|link| {
+                        seen_locations.add_if_absent(lsproto::Location {
+                            uri: link.target_uri.clone(),
+                            range: link.target_selection_range,
+                        })
+                    })
+                    .cloned(),
+            );
         } else if resp.locations.is_some() {
             return lsproto::LocationOrLocationsOrDefinitionLinksOrNull {
                 locations: Some(combine_response_locations(results)),
