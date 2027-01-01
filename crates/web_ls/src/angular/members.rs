@@ -231,8 +231,9 @@ impl Workspace {
         let visible = || Some(self.visible(&all, document, offset, None)?.declarations);
         if let Some(pipe) = names.pipes.iter().map(|own| span(*own)).find(|own| own.touches(offset))
         {
+            // Of several with the name, Angular takes the last.
             let is_named = |own: &&Arc<Declaration>| has_pipe_name(own, pipe.text(text));
-            let declaration = visible()?.into_iter().find(is_named).cloned().or_else(|| {
+            let declaration = visible()?.into_iter().rfind(is_named).cloned().or_else(|| {
                 let scope = self.angular_scope(document, offset, None);
                 scope.importable.iter().find(is_named).cloned()
             })?;

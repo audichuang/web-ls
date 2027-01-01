@@ -371,3 +371,19 @@ class Host {}
         project.close();
     }
 }
+
+/// The last of the imports with the name is the one that Angular takes.
+#[test]
+fn pipes_with_the_same_name() {
+    let host = "import { Component, Pipe } from '@angular/core'
+@Pipe({ name: 'dup' })
+export class Beta { transform(value: number): string { return '' } }
+@Pipe({ name: 'dup' })
+export class Alpha { transform(value: number): number { return 1 } }
+@Component({ imports: [Alpha, Beta], template: `{{ 1 | du/*|*/p }}` })
+export class Host {}
+";
+    let project = project(&[("host.ts", host)]);
+    assert_eq!(found(&project, Method::TEXT_DOCUMENT_DEFINITION), ["host.ts:3:transform"]);
+    project.close();
+}
