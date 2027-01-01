@@ -170,6 +170,12 @@ fn extract_function() {
                 "class A {\n  n = 1;\n  m() {\n    this.extracted();\n  }\n\n  private extracted() {\n    log(this.n);\n  }\n}\n",
             ),
         ),
+        (
+            "function f() {\n  if (a) {\n    /*<*/log(\"b\\\n      c\");/*>*/\n  }\n}\n",
+            Some(
+                "function f() {\n  if (a) {\n    extracted();\n  }\n}\n\nfunction extracted() {\n  log(\"b\\\n      c\");\n}\n",
+            ),
+        ),
         // Control flow or types that a call cannot express.
         ("function f(a: number) {\n  /*<*/if (a) return 1;/*>*/\n  return 2;\n}\n", None),
         ("for (;;) {\n  /*<*/break;/*>*/\n}\n", None),
@@ -224,6 +230,11 @@ fn conversions() {
             Some("f((a) => { return a; });\n"),
         ),
         ("Convert to arrow", "f(func/*|*/tion () { return this; });\n", None),
+        (
+            "Convert to arrow",
+            "f(func/*|*/tion () { return import.meta; });\n",
+            Some("f(() => { return import.meta; });\n"),
+        ),
         ("Convert to arrow", "f(func/*|*/tion* () {});\n", None),
         ("Add braces", "i/*|*/f (a) b();\n", Some("if (a) {\n  b();\n}\n")),
     ] {
@@ -950,5 +961,139 @@ fn earlier_requests_change_no_type() {
     ] {
         let [before, after] = before_and_after(source, earlier, "refactor.extract", selected);
         assert_eq!(before, after, "{source}");
+    }
+}
+#[test]
+fn arrow_to_named_function() {
+    for (source, expected) in [
+        (
+            "const /*|*/f = (a: number) => a * 2;\n",
+            Some("function f(a: number) {\n  return a * 2;\n}\n"),
+        ),
+        (
+            "const f = (a: number) /*|*/=> a * 2;\n",
+            Some("function f(a: number) {\n  return a * 2;\n}\n"),
+        ),
+        (
+            "const /*|*/f = (a: number): string => {\n  // why\n  return \"\" + a;\n};\n",
+            Some("function f(a: number): string {\n  // why\n  return \"\" + a;\n}\n"),
+        ),
+        ("const /*|*/f = a => a;\n", Some("function f(a) {\n  return a;\n}\n")),
+        ("const /*|*/f = () => ({ a: 1 });\n", Some("function f() {\n  return ({ a: 1 });\n}\n")),
+        (
+            "const /*|*/f = (a: string[]) =>\n  a\n    .map((x) => x)\n    .join();\n",
+            Some("function f(a: string[]) {\n  return a\n    .map((x) => x)\n    .join();\n}\n"),
+        ),
+        (
+            "const a = 1, /*|*/f = () => a, b = 2;\n",
+            Some("const a = 1, b = 2;\nfunction f() {\n  return a;\n}\n"),
+        ),
+        (
+            "export const a = 1, /*|*/f = () => a;\n",
+            Some("export const a = 1;\nexport function f() {\n  return a;\n}\n"),
+        ),
+        (
+            "function g() {\n  const /*|*/f = (a: number) => a;\n  return f;\n}\n",
+            Some("function g() {\n  function f(a: number) {\n    return a;\n  }\n  return f;\n}\n"),
+        ),
+        (
+            "const /*|*/f = function (a: number) { return a; };\n",
+            Some("function f(a: number) { return a; }\n"),
+        ),
+        (
+            "const /*|*/f = function* (a: number) { yield a; };\n",
+            Some("function* f(a: number) { yield a; }\n"),
+        ),
+        (
+            "const /*|*/f = (a: number) => {\r\n  return a;\r\n};\r\n",
+            Some("function f(a: number) {\r\n  return a;\r\n}\r\n"),
+        ),
+        (
+            "const /*|*/f = (a: number) => /* why */ a;\n",
+            Some("function f(a: number) {\n  /* why */\n  return a;\n}\n"),
+        ),
+        ("const /*|*/f = () => 1\nf()\n", Some("function f() {\n  return 1\n}\nf()\n")),
+        ("f();\nvar /*|*/f = () => 1;\n", Some("f();\nfunction f() {\n  return 1;\n}\n")),
+        (
+            "function g() { var /*|*/f = () => 1; f(); }\n",
+            Some("function g() { function f() {\n  return 1;\n} f(); }\n"),
+        ),
+        (
+            "const /*|*/f = () => \"a\\\nb\"; f();\n",
+            Some("function f() {\n  return \"a\\\nb\";\n} f();\n"),
+        ),
+        // The type of the variable, `this`, a later value or a comment would be lost.
+        ("if (true) { var /*|*/f = () => 1; } f();\n", None),
+        ("const /*|*/f = function /* keep */ inner() { return 0; };\n", None),
+        ("const /*|*/f = () => // note\n{ return 1; };\n", None),
+        ("const /*|*/f = function inner(x: any = inner) { return x; };\nf();\n", None),
+        ("const /*|*/f = () => 1, /* count */ n = 2;\n", None),
+        ("type F = (a: number) => number;\nconst /*|*/f: F = (a) => a;\n", None),
+        ("class A { m() { const /*|*/f = () => this; } }\n", None),
+        ("function g() { const /*|*/f = () => arguments; }\n", None),
+        ("let /*|*/f = () => 1;\nf = () => 2;\n", None),
+        ("const /*|*/f = /* c */ () => 1;\n", None),
+        ("const f = (a: number) => { /*|*/a; };\n", None),
+        ("for (const /*|*/f = () => 1; ;) {}\n", None),
+        ("let /*|*/f = () => 1;\n({ f } = { f: () => 2 });\n", None),
+    ] {
+        assert_eq!(
+            refactor("a.ts", source, "refactor.rewrite", "Convert to named function").as_deref(),
+            expected,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn arrow_to_anonymous_function() {
+    for (source, expected) in [
+        (
+            "const f = (a: number) /*|*/=> a * 2;\n",
+            Some("const f = function (a: number) {\n  return a * 2;\n};\n"),
+        ),
+        ("[1].map((/*|*/a) => a * 2);\n", Some("[1].map(function (a) {\n  return a * 2;\n});\n")),
+        (
+            "[1].map(async (/*|*/a) => a * 2);\n",
+            Some("[1].map(async function (a) {\n  return a * 2;\n});\n"),
+        ),
+        ("[1].map(/*|*/a => a);\n", Some("[1].map(function (a) {\n  return a;\n});\n")),
+        (
+            "[1].map((/*|*/a) => ({\n  b: a,\n}));\n",
+            Some("[1].map(function (a) {\n  return ({\n    b: a,\n  });\n});\n"),
+        ),
+        (
+            "[1].map((/*|*/a) => `x\n  ${a}\n`);\n",
+            Some("[1].map(function (a) {\n  return `x\n  ${a}\n`;\n});\n"),
+        ),
+        (
+            "[1].map((/*|*/a) => import.meta.url);\n",
+            Some("[1].map(function (a) {\n  return import.meta.url;\n});\n"),
+        ),
+        (
+            "function g() {\n  return (/*|*/a: number) => a;\n}\n",
+            Some("function g() {\n  return function (a: number) {\n    return a;\n  };\n}\n"),
+        ),
+        (
+            "[1].map((a) /*|*/=> // note\n  a + 1);\n",
+            Some("[1].map(function (a) {\n  // note\n  return a + 1;\n});\n"),
+        ),
+        (
+            "function g(){return(/*|*/x: number)=>x;} g()(5);\n",
+            Some("function g(){return function (x: number) {\n  return x;\n};} g()(5);\n"),
+        ),
+        // A variable gets a named function, and a statement cannot start with one.
+        ("const f = () /*|*/=> // note\n{ return 1; };\n", None),
+        ("const /*|*/f = (a: number) => a * 2;\n", None),
+        ("(/*|*/a: number) => a;\n", None),
+        ("class A { x = 1; m() { [1].map((/*|*/a) => this.x); } }\n", None),
+        ("const f = (a: number) => { /*|*/a; };\n", None),
+    ] {
+        assert_eq!(
+            refactor("a.ts", source, "refactor.rewrite", "Convert to anonymous function")
+                .as_deref(),
+            expected,
+            "{source}"
+        );
     }
 }
