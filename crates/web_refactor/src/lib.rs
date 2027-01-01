@@ -12,6 +12,7 @@ mod members;
 mod modules;
 mod move_to_file;
 mod narrowing;
+mod overloads;
 mod parameter_object;
 mod properties;
 mod quick_fixes;
@@ -153,6 +154,7 @@ pub fn code_actions(
         found.extend(types::to_optional_chain(&selection));
         found.extend(types::infer_return_type(&selection));
         found.extend(types::generate_accessors(&selection));
+        found.extend(overloads::combine_overloads(&selection));
         if is_explicit {
             found.extend(parameter_object::parameters_to_object(&selection));
             found.extend(signature::delete_unused(&selection));
