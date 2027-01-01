@@ -23,9 +23,9 @@ use crate::crossproject::{
 };
 use crate::hover::get_quick_info_and_declaration_at_location;
 use crate::import_tracker::{
-    ExportInfo, ExportKind, ImpExpKind, ImportTracker, ImportsResult, ModuleReference,
-    ModuleReferenceKind, create_import_tracker, find_module_references, get_export_info,
-    get_import_or_export_symbol,
+    DirectImports, ExportInfo, ExportKind, ImpExpKind, ImportTracker, ImportsResult,
+    ModuleReference, ModuleReferenceKind, create_import_tracker, find_module_references,
+    get_direct_imports_map, get_export_info, get_import_or_export_symbol,
 };
 use crate::languageservice::LanguageService;
 use crate::lsconv;
@@ -72,6 +72,9 @@ pub struct RefOptions<'a> {
 #[derive(Default)]
 pub(crate) struct RequestSearches {
     made: RefCell<FxHashSet<SearchKey>>,
+    file_names: OnceCell<Set<String>>,
+    // With the checker that the modules in it are from.
+    direct_imports: RefCell<Option<(*const Checker, Rc<DirectImports>)>>,
 }
 
 // tsrs-only: all that a search for a symbol depends on, besides the program and the options.
@@ -1790,8 +1793,18 @@ impl LanguageService {
     ) -> Vec<SymbolAndEntries> {
         let mut node = node;
         // !!! cancellationToken
-        let mut source_files_set: Set<String> = new_set_with_size_hint(source_files.len());
-        source_files_set.m.extend(source_files.iter().map(|file| file.file_name().to_string()));
+        let file_names = || {
+            let mut source_files_set: Set<String> = new_set_with_size_hint(source_files.len());
+            source_files_set.m.extend(source_files.iter().map(|file| file.file_name().to_string()));
+            source_files_set
+        };
+        let own_file_names;
+        let source_files_set = if let Some(request) = options.request {
+            request.file_names.get_or_init(file_names)
+        } else {
+            own_file_names = file_names();
+            &own_file_names
+        };
 
         if options.use_ == ReferenceUse::References || options.use_ == ReferenceUse::Rename {
             node = get_adjusted_location(
@@ -1823,7 +1836,7 @@ impl LanguageService {
                     module_symbol,
                     false, /*excludeImportTypeOfExportEquals*/
                     source_files,
-                    &source_files_set,
+                    source_files_set,
                 );
             }
 
@@ -1896,7 +1909,7 @@ impl LanguageService {
                 parent,
                 false, /*excludeImportTypeOfExportEquals*/
                 source_files,
-                &source_files_set,
+                source_files_set,
             );
         }
 
@@ -1907,7 +1920,7 @@ impl LanguageService {
             source_files,
             checker,
             options,
-            &source_files_set,
+            source_files_set,
         );
         if let Some(module_references) = &module_references
             && !symbol.flags().intersects(SymbolFlags::Transient)
@@ -1925,7 +1938,7 @@ impl LanguageService {
                 source_files,
                 checker,
                 options,
-                &source_files_set,
+                source_files_set,
             );
 
         let references = get_referenced_symbols_for_symbol(
@@ -1934,7 +1947,7 @@ impl LanguageService {
             symbol,
             Some(node),
             source_files,
-            &source_files_set,
+            source_files_set,
             checker,
             options,
         );
@@ -2841,12 +2854,28 @@ impl RefState<'_> {
         export_info: ExportInfo,
     ) -> ImportsResult {
         if self.import_tracker.is_none() {
+            // tsrs-only: the searches of a request share the map of the imports.
+            let checker = std::ptr::from_ref::<Checker>(self.checker);
+            let shared = self.options.request.and_then(|request| {
+                let shared = request.direct_imports.borrow();
+                shared.as_ref().filter(|(of, _)| *of == checker).map(|(_, map)| Rc::clone(map))
+            });
+            let direct_imports = shared.unwrap_or_else(|| {
+                let map = Rc::new(get_direct_imports_map(
+                    self.ctx,
+                    self.program,
+                    self.source_files,
+                    self.checker,
+                ));
+                if let Some(request) = self.options.request {
+                    *request.direct_imports.borrow_mut() = Some((checker, Rc::clone(&map)));
+                }
+                map
+            });
             self.import_tracker = Some(create_import_tracker(
-                self.ctx,
-                self.program,
                 self.source_files,
                 self.source_files_set,
-                self.checker,
+                direct_imports,
             ));
         }
         let is_for_rename = self.options.use_ == ReferenceUse::Rename;
