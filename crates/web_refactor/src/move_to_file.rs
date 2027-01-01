@@ -378,9 +378,12 @@ fn add_related(file: P<SourceFile>, moved: &mut Vec<P<Node>>) {
             return None;
         }
         let binary = expression.as_binary_expression();
-        let is_assignment = binary.operator_token.kind() == Kind::EqualsToken
-            && binary.left.kind() == Kind::PropertyAccessExpression;
-        let object = binary.left.expression().filter(|_| is_assignment)?;
+        if binary.operator_token.kind() != Kind::EqualsToken
+            || binary.left.kind() != Kind::PropertyAccessExpression
+        {
+            return None;
+        }
+        let object = binary.left.expression()?;
         (object.kind() == Kind::Identifier && names.contains(&object.text())).then_some(())
     };
     let related: Vec<P<Node>> = file

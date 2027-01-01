@@ -691,6 +691,12 @@ fn unfinished_code() {
             "import { g } from ('./b');\nexport const /*|*/a = 1;\nexport const b = g;\n",
             Some("import { g } from ('./b');\nexport const b = g;\n"),
         ),
+        (
+            "refactor.move",
+            "Move to new file",
+            "export const /*|*/a <= 1;\nexport const b = 2;\n",
+            Some(" <= 1;\nexport const b = 2;\n"),
+        ),
         // The new file would need the import.
         (
             "refactor.move",
@@ -703,6 +709,22 @@ fn unfinished_code() {
         let text =
             result.map(|files| files.into_iter().find(|(name, _)| name == "a.ts").unwrap().1);
         assert_eq!(text.as_deref(), expected, "{source}");
+    }
+}
+
+/// Statements that are not declarations stay where they are.
+#[test]
+fn move_next_to_statements() {
+    for statement in ["b = 2;", "!b && b;", "b < 1;"] {
+        let source = format!("let b = 1;\n{statement}\nexport function mo/*|*/ved() {{}}\n");
+        assert_eq!(
+            refactor_files(&[("a.ts", &source)], "refactor.move", "Move to new file"),
+            Some(owned(&[
+                ("a.ts", &format!("let b = 1;\n{statement}\n")),
+                ("moved.ts", "export function moved() {}\n"),
+            ])),
+            "{statement}"
+        );
     }
 }
 
