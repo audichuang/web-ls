@@ -20,7 +20,7 @@ They add:
 7. a successful end of `tsrs_lsp`'s server when `exit` follows `shutdown`
 8. the text of the embedded libraries for the client (`workspace/textDocumentContent`)
 9. the requests of the type hierarchy, and formatting, answered by the extension
-10. `LanguageService::add_missing_imports`
+10. `LanguageService::add_missing_imports`; a default export that a file uses under two names is imported under the first
 11. `tsrs_astnav` and the token cache of `tsrs_ast`: unfinished code gives a token where it stopped the request
 12. moving a file: an import that a mapper generated does not cost the file its other edits
 13. the parameter that a `@param` names, if the function is the value of a variable or property

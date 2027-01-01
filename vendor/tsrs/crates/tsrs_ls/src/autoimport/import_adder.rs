@@ -178,10 +178,10 @@ impl ImportAdder for ImportAdderImpl {
                     };
                 } else {
                     // Default import
-                    assert!(
-                        entry.default_import.as_ref().is_none_or(|d| d.name == symbol_name),
-                        "(Add to Existing) Default import should be missing or match symbolName"
-                    );
+                    // `<B />` and `b` can both mean the default export of `./b`. The first gets it.
+                    if entry.default_import.as_ref().is_some_and(|d| d.name != symbol_name) {
+                        return;
+                    }
                     let prev_type_only =
                         entry.default_import.as_ref().map_or_default(|d| d.add_as_type_only);
                     entry.default_import = Some(NewImportBinding {
@@ -210,10 +210,10 @@ impl ImportAdder for ImportAdderImpl {
 
                 match fix.import_kind {
                     lsproto::ImportKind::DEFAULT => {
-                        assert!(
-                            entry.default_import.as_ref().is_none_or(|d| d.name == symbol_name),
-                            "(Add new) Default import should be missing or match symbolName"
-                        );
+                        // As above.
+                        if entry.default_import.as_ref().is_some_and(|d| d.name != symbol_name) {
+                            return;
+                        }
                         let prev_type_only =
                             entry.default_import.as_ref().map_or_default(|d| d.add_as_type_only);
                         entry.default_import = Some(NewImportBinding {
