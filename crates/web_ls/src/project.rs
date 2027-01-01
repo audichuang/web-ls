@@ -68,6 +68,11 @@ fn is_framework(package: &str) -> bool {
 }
 
 impl Libraries {
+    /// Forgets what was read from these files and directories, which changed on disk.
+    pub fn disk_changed(&self, index: &Index, paths: &FxHashSet<String>) {
+        self.angular.disk_changed(index, paths);
+    }
+
     /// Whether the package that exports from the file is made for the framework.
     fn is_for(&self, index: &Index, export: &Export, language: Language) -> bool {
         let package = &*export.package_name;

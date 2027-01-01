@@ -3,6 +3,7 @@ mod angular_test;
 mod astro_test;
 mod base_url_test;
 mod config_test;
+mod disk_test;
 mod embedded_library_test;
 mod formatting_test;
 mod harness;

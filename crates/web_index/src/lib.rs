@@ -8,7 +8,7 @@ mod script;
 use std::collections::VecDeque;
 use std::hash::Hasher;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 
 use memchr::memmem;
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
@@ -215,9 +215,11 @@ impl State {
 
 pub struct Index {
     fs: Arc<dyn FS>,
+    /// The directories of the workspace.
+    roots: Vec<String>,
     state: RwLock<State>,
     overlays: Mutex<FxHashMap<Box<str>, Overlay>>,
-    /// Files changed on disk since the last query.
+    /// Files and directories changed on disk since the last query.
     changed: Mutex<FxHashSet<Box<str>>>,
     postponed: Mutex<Postponed>,
     scanned: (Mutex<bool>, Condvar),
@@ -229,9 +231,10 @@ pub struct Index {
 }
 
 impl Index {
-    pub fn new(fs: Arc<dyn FS>) -> Index {
+    pub fn new(fs: Arc<dyn FS>, roots: &[String]) -> Index {
         Index {
             fs,
+            roots: roots.to_vec(),
             state: RwLock::default(),
             overlays: Mutex::default(),
             changed: Mutex::default(),
@@ -243,9 +246,16 @@ impl Index {
         }
     }
 
-    /// Indexes the files under `roots`. Runs once, on a thread of its own.
-    pub fn scan(&self, roots: &[String]) {
-        let mut queue: VecDeque<String> = roots.iter().cloned().collect();
+    /// Indexes the files of the workspace. Runs once, on a thread of its own.
+    pub fn scan(&self) {
+        self.read_directories(self.roots.iter().cloned().collect());
+        self.read_postponed();
+        self.finish_scan();
+        // The thread ends here, and nothing else would return what it read the files into.
+        tsrs_core::memsplit::heap_collect(true);
+    }
+
+    fn read_directories(&self, mut queue: VecDeque<String>) {
         let mut seen = FxHashSet::default();
         while let Some(directory) = queue.pop_front() {
             if !seen.insert(directory.clone()) {
@@ -275,18 +285,26 @@ impl Index {
                 entries
                     .directories
                     .iter()
-                    .filter(|name| {
-                        !name.starts_with('.')
-                            && !SKIPPED_DIRECTORIES.contains(&name.as_str())
-                            && !entries.symlinks.as_ref().is_some_and(|links| links.contains(*name))
-                    })
+                    .filter(|name| !is_skipped(name) && !is_symlink(&entries, name))
                     .map(|name| tspath::combine_paths(&directory, &[name])),
             );
         }
-        self.read_postponed();
-        self.finish_scan();
-        // The thread ends here, and nothing else would return what it read the files into.
-        tsrs_core::memsplit::heap_collect(true);
+    }
+
+    /// Whether tools keep it for themselves, as in `.cache` or `.git`.
+    pub fn is_hidden(&self, path: &str) -> bool {
+        self.roots.iter().any(|root| {
+            path.strip_prefix(root.trim_end_matches('/')).is_some_and(|rest| rest.contains("/."))
+        })
+    }
+
+    /// Whether `scan` gets to what is directly in the directory.
+    fn is_scanned(&self, directory: &str) -> bool {
+        self.roots.iter().any(|root| {
+            directory.strip_prefix(root.trim_end_matches('/')).is_some_and(|rest| {
+                rest.is_empty() || rest.starts_with('/') && !rest[1..].split('/').any(is_skipped)
+            })
+        })
     }
 
     fn read_postponed(&self) {
@@ -368,27 +386,31 @@ impl Index {
 
     pub fn remove_overlay(&self, path: &str) {
         self.overlays.lock().unwrap().remove(path);
-        self.file_changed(path);
+        self.changes().insert(path.into());
     }
 
     pub fn overlay(&self, path: &str) -> Option<Arc<str>> {
         self.overlays.lock().unwrap().get(path).map(|overlay| Arc::clone(&overlay.text))
     }
 
+    /// A file or directory was created, changed or deleted on disk.
     pub fn file_changed(&self, path: &str) {
+        let path = path.trim_end_matches('/');
         if path.ends_with("/package.json") {
             self.packages_version.fetch_add(1, Ordering::Release);
         }
-        let Some(kind) = FileKind::from_path(path) else {
-            return;
-        };
-        if !path.split('/').any(|part| SKIPPED_DIRECTORIES.contains(&part)) {
-            self.changed.lock().unwrap().insert(path.into());
-            self.note(path);
-        } else if matches!(kind, FileKind::Style(_)) {
+        // What builds write is not kept: in a workspace without styles no query may ever take it.
+        if self.is_scanned(&tspath::get_directory_path(path)) || self.is_scanned(path) {
+            self.changes().insert(path.into());
+        } else if is_style(path) {
             // Others can import it.
             self.styles_version.fetch_add(1, Ordering::Release);
         }
+    }
+
+    /// The changes, also after a query panicked while it read them.
+    fn changes(&self) -> MutexGuard<'_, FxHashSet<Box<str>>> {
+        self.changed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn note(&self, path: &str) {
@@ -408,8 +430,12 @@ impl Index {
     /// Brings the index up to date with edits. Every query starts with it.
     fn refresh(&self) {
         // Held until the end: another query must not answer before these are read, nor read an older text after them.
-        let mut changed = self.changed.lock().unwrap();
-        let mut paths: Vec<Box<str>> = changed.drain().collect();
+        let mut changes = self.changes();
+        let is_scanning = !*self.scanned.0.lock().unwrap();
+        // The scan can still write what it read before a change, so those are read again when it is done.
+        let changed = if is_scanning { changes.clone() } else { std::mem::take(&mut *changes) };
+        let mut has_styles = self.read_changed(changed);
+        let mut paths: Vec<Box<str>> = Vec::new();
         #[expect(clippy::iter_over_hash_type, reason = "the files are indexed independently")]
         for (path, overlay) in self.overlays.lock().unwrap().iter_mut() {
             if std::mem::take(&mut overlay.stale) {
@@ -419,11 +445,70 @@ impl Index {
         for path in &paths {
             self.update(path);
         }
-        if paths.iter().any(|path| matches!(FileKind::from_path(path), Some(FileKind::Style(_)))) {
+        has_styles |= paths.iter().any(|path| is_style(path));
+        if has_styles {
             // After the change itself, so that nobody keeps what was before it.
             self.styles_version.fetch_add(1, Ordering::Release);
         }
         self.read_postponed();
+    }
+
+    /// Returns whether stylesheets can be among what changed.
+    fn read_changed(&self, changed: FxHashSet<Box<str>>) -> bool {
+        let mut has_styles = changed.iter().any(|path| is_style(path));
+        let mut paths = Vec::new();
+        // Of a directory that is deleted or moved, clients report nothing but the directory itself.
+        let mut directories = FxHashSet::default();
+        let mut created = VecDeque::new();
+        #[expect(clippy::iter_over_hash_type, reason = "the files are indexed independently")]
+        for path in changed {
+            let parent = tspath::get_directory_path(&path);
+            let is_file = self.fs.file_exists(&path);
+            if FileKind::from_path(&path).is_some() {
+                let is_scanned = is_file && self.is_scanned(&parent);
+                if is_scanned {
+                    self.note(&path);
+                }
+                if is_scanned || self.overlay(&path).is_some() {
+                    paths.push(path);
+                    continue;
+                }
+                self.state.write().unwrap().remove(&path);
+            }
+            if self.is_scanned(&path) {
+                if !is_file && self.fs.directory_exists(&path) {
+                    let name = tspath::get_base_file_name(&path);
+                    if !is_symlink(&self.fs.get_accessible_entries(&parent), &name) {
+                        created.push_back(path.to_string());
+                    }
+                }
+                directories.insert(path);
+            }
+        }
+        if !directories.is_empty() {
+            let is_inside = |path: &str| {
+                path.rmatch_indices('/').any(|(at, _)| directories.contains(&path[..at]))
+            };
+            self.postponed.lock().unwrap().scripts.retain(|path| !is_inside(path));
+            // Those on disk are read with the directory, or not at all if it is a link now.
+            paths.retain(|path| !is_inside(path) || self.overlay(path).is_some());
+            let mut state = self.state.write().unwrap();
+            let files: Vec<_> =
+                state.files.keys().filter(|path| is_inside(path)).cloned().collect();
+            for path in files {
+                has_styles |= is_style(&path);
+                state.remove(&path);
+                if self.overlay(&path).is_some() {
+                    paths.push(Box::from(&*path));
+                }
+            }
+        }
+        for path in paths {
+            self.update(&path);
+        }
+        has_styles |= !created.is_empty();
+        self.read_directories(created);
+        has_styles
     }
 
     fn update(&self, path: &str) {
@@ -463,7 +548,9 @@ impl Index {
     fn name_of(&self, file: &FileFacts, fact: &Fact) -> Option<Name> {
         let scope = match fact.kind {
             NameKind::Class => match fact.import {
-                Some(import) => Scope::File(self.resolve(&file.path, import_of(file, import)?)?),
+                Some(import) => {
+                    Scope::File(self.resolve_indexed(&file.path, import_of(file, import)?)?)
+                }
                 None if file.local_classes && file.defines_class(&fact.name) => {
                     Scope::File(Arc::clone(&file.path))
                 }
@@ -531,7 +618,7 @@ impl Index {
                     .filter(|fact| match (&name.scope, fact.import) {
                         (_, _) if name.kind != NameKind::Class => true,
                         (Scope::File(target), Some(import)) => import_of(&file, import)
-                            .and_then(|specifier| self.resolve(&file.path, specifier))
+                            .and_then(|specifier| self.resolve_indexed(&file.path, specifier))
                             .is_some_and(|path| path == *target),
                         (Scope::File(target), None) => file.path == *target,
                         (_, Some(_)) => false,
@@ -553,7 +640,7 @@ impl Index {
         let mut edges: FxHashMap<Arc<str>, Vec<Arc<str>>> = FxHashMap::default();
         for file in &files {
             for import in file.imports.iter().filter(|import| import.loads) {
-                if let Some(target) = self.resolve(&file.path, &import.specifier) {
+                if let Some(target) = self.resolve_indexed(&file.path, &import.specifier) {
                     edges.entry(Arc::clone(&file.path)).or_default().push(Arc::clone(&target));
                     edges.entry(target).or_default().push(Arc::clone(&file.path));
                 }
@@ -571,6 +658,11 @@ impl Index {
 
     /// The indexed stylesheet a specifier in `from` refers to.
     pub fn resolve(&self, from: &str, specifier: &str) -> Option<Arc<str>> {
+        self.refresh();
+        self.resolve_indexed(from, specifier)
+    }
+
+    fn resolve_indexed(&self, from: &str, specifier: &str) -> Option<Arc<str>> {
         let state = self.state.read().unwrap();
         let find = |path: &str| {
             candidates(path).into_iter().find_map(|path| {
@@ -702,6 +794,19 @@ impl Index {
         names.dedup();
         names
     }
+}
+
+fn is_style(path: &str) -> bool {
+    matches!(FileKind::from_path(path), Some(FileKind::Style(_)))
+}
+
+/// Whether `Index::scan` does not enter directories of the name.
+fn is_skipped(name: &str) -> bool {
+    name.starts_with('.') || SKIPPED_DIRECTORIES.contains(&name)
+}
+
+fn is_symlink(entries: &Entries, name: &str) -> bool {
+    entries.symlinks.as_ref().is_some_and(|links| links.contains(name))
 }
 
 fn import_of(file: &FileFacts, import: u32) -> Option<&str> {
