@@ -189,3 +189,30 @@ fn elements_of_angular() {
         project.close();
     }
 }
+
+#[test]
+fn type_definitions_of_methods() {
+    for (template, expected) in [
+        ("<p (click)=\"pi/*|*/ck($event)\"></p>", "page.ts:7:pick"),
+        ("<p (click)=\"ma/*|*/ke()\"></p>", "page.ts:5:Row"),
+    ] {
+        let project = project(&[("page.html", template)]);
+        let found = found(&project, Method::TEXT_DOCUMENT_TYPE_DEFINITION);
+        assert_eq!(found, [expected], "{template}");
+        project.close();
+    }
+}
+
+#[test]
+fn type_definitions_of_functions() {
+    for (script, expected) in [
+        ("declare function pre/*|*/sent<T>(value: T): NonNullable<T>\n", "use.ts:1:T"),
+        ("declare function no/*|*/ne(): void\n", "use.ts:1:none"),
+    ] {
+        let config = r#"{"compilerOptions":{"lib":["es5"],"strict":true}}"#;
+        let project = Project::new(&[("tsconfig.json", config), ("use.ts", script)]);
+        let found = found(&project, Method::TEXT_DOCUMENT_TYPE_DEFINITION);
+        assert!(found.iter().any(|own| own == expected), "{script} {found:?}");
+        project.close();
+    }
+}
