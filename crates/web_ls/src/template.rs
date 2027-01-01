@@ -18,6 +18,9 @@ pub const SOURCE: &str = "angular";
 /// `noPropertyAccessFromIndexSignature`, which templates have no other way to satisfy.
 const INDEX_SIGNATURE: i32 = 4111;
 
+/// A parameter without a type, which the arrow functions of templates cannot have.
+const PARAMETER: i32 = 7006;
+
 /// A property that is `private`, which templates can use since Angular 22.2 if it is one of their component.
 const PRIVATE: i32 = 2341;
 
@@ -68,7 +71,7 @@ pub fn filter(
     let (_, file) = ls.get_program_and_file(uri);
     let unfinished = web_mapper::unfinished(file);
     if unfinished.is_empty()
-        && !diagnostics.iter().any(|d| matches!(code(d), INDEX_SIGNATURE | PRIVATE))
+        && !diagnostics.iter().any(|d| matches!(code(d), INDEX_SIGNATURE | PARAMETER | PRIVATE))
     {
         return;
     }
@@ -92,7 +95,7 @@ pub fn filter(
             return false;
         }
         match code(diagnostic) {
-            INDEX_SIGNATURE => false,
+            INDEX_SIGNATURE | PARAMETER => false,
             PRIVATE if !options.has(Options::PRIVATE) => {
                 let mut before =
                     document.text[around.map_or(0, |text| text.start)..start].to_string();

@@ -13,22 +13,29 @@ use tsrs_core::{P, tspath};
 use tsrs_scanner::get_token_pos_of_node;
 use tsrs_spanmap::{Feature, Kind};
 
+use crate::angular_facts::{strings, variables};
 use crate::angular_selector::{Selector, attribute_name, is_element, parse};
 use crate::code::{Code, Span};
 use crate::expression::{is_identifier, quoted};
+use crate::vue::markup::is_native;
 use crate::{Options, Output};
 
 /// Types for the generated code of a template. None uses `keyof __VLS_Angular`: with packages it has hundreds of names,
 /// and the checker would build that union again after every edit. `T` is one of the global interfaces, or `any` for an
 /// unknown selector. `C` and `D` are the classes whose selectors match an element, of those that `__VLS_Found` gets the
 /// interfaces of, known or not: the component that its name leads to, and the others. `H` is what the element has, see
-/// `angular_selector`. Which directives are in scope is not known. So the type of a component's input decides, then that
-/// of any of the directives, and an event of the DOM that is also the output of a directive can be either. `E` are classes,
+/// `angular_selector`. Which directives are in scope is not known. So the type of a component's input decides, then
+/// those of the directives, each of which a value has to fit (`__VLS_Every`), unless no value would, and an event of the DOM that is also the output of a directive can be either. `E` are classes,
 /// too, those for a structural directive: the variables have types if all of them say which, and one that narrows is enough.
 /// `__VLS_Held` is what has the input `K` as a member, if a value is assigned to that and it has the same name.
 /// `__VLS_Of` has the member that a class, or the nearest of those it extends, has for the public name `K`. A class is
 /// found by its name and type, so one that adds nothing to what it extends finds itself, too: `S` has the classes that
 /// were seen.
+///
+/// `__VLS_With` adds what the host directives of the classes give the element. `inputs` and `outputs` of such an entry lead
+/// to the public names of the class `via`, which is `never` if it is not found. One that is on the element by its own
+/// selector, too, only has its own names, like in Angular. TypeScript finds one more conditional type that refers to
+/// itself in `__VLS_InputOf` too deep, and has `any` for it then.
 ///
 /// `__VLS_make` is the function that makes an instance of a generic class from the values of its inputs, like the one that
 /// Angular checks: the checker infers the type parameters. `__VLS_unset` has `any` for the inputs without a value. The
@@ -53,17 +60,26 @@ type __VLS_On<N extends string> = N extends unknown ? __VLS_Angular extends { [P
 type __VLS_Fits<S, H> = S extends [infer A, infer N] ? [A] extends [H] ? [Extract<N, [H]>] extends [never] ? true : never : never : never;
 type __VLS_Match<E, H> = E extends { on: infer S } ? [__VLS_Fits<S, H>] extends [never] ? never : E : E;
 type __VLS_Found<N extends string, H> = __VLS_Match<__VLS_Each<__VLS_On<N>>, H>;
-type __VLS_InputOf<E, K extends string> = E extends { type: any } ? __VLS_Taken<E, __VLS_Instance<E>, __VLS_Known<E, __VLS_Of<E, \"inputs\", K>>, __VLS_InstanceOf<E>> : never;
+type __VLS_With<E> = E | __VLS_Without<__VLS_Bring<E>, E extends { name: infer Q } ? Q : never>;
+type __VLS_Without<B, N> = B extends { via: infer V } ? [V] extends [never] ? B : V extends { name: N } ? never : B : never;
+type __VLS_Bring<E, S = never> = E extends { hosts: any } | { parent: any } ? E extends { name: infer Q } ? [Q] extends [S] ? never : __VLS_Brought<E, S | Q> | __VLS_Bring<__VLS_Parent<E, S | Q>, S | Q> : never : never;
+type __VLS_Brought<E, S> = E extends { hosts: infer H } ? H extends { inputs: infer I; outputs: infer O } ? { via: __VLS_HostClass<H>; name: \"\"; inputs: I; outputs: O } | __VLS_Bring<__VLS_HostClass<H>, S> : never : never;
+type __VLS_HostClass<H> = H extends { of: infer P } ? P extends { named: infer N; statics: infer T } ? __VLS_Any<T> extends true ? never : __VLS_Same<__VLS_Each<N>, T> : P : never;
+type __VLS_InputOf<E, K extends string> = E extends { via: infer V } ? __VLS_InputBy<V, __VLS_Of<V, \"inputs\", __VLS_Of<E, \"inputs\", K>>> : __VLS_InputBy<E, __VLS_Of<E, \"inputs\", K>>;
+type __VLS_InputBy<E, M> = E extends { type: any } ? __VLS_Taken<E, __VLS_Instance<E>, __VLS_Known<E, M>, __VLS_InstanceOf<E>> : never;
 type __VLS_Known<E, M> = E extends { computed: any } ? E extends { made: any } ? M : Exclude<M, __VLS_Computed<E>> : M;
 type __VLS_Computed<E, S = never> = E extends { inputs: infer M; name: infer Q } ? (E extends { computed: infer U } ? U : never) | Exclude<__VLS_Computed<__VLS_Parent<E, S | Q>, S | Q>, M[keyof M]> : never;
-type __VLS_Input<C, D, K extends string> = __VLS_Or<__VLS_InputOf<C, K>, __VLS_Or<__VLS_InputOf<D, K>, any>>;
+type __VLS_Input<C, D, K extends string> = __VLS_Or<__VLS_InputOf<C, K>, __VLS_Every<__VLS_Or<__VLS_InputOf<D, K>, any>, D, K>>;
+type __VLS_Every<V, D, K extends string> = __VLS_Any<V> extends true ? any : (D extends unknown ? [__VLS_InputOf<D, K>] extends [never] ? never : (value: __VLS_InputOf<D, K>) => void : never) extends (value: infer W) => void ? __VLS_Or<W, V> : V;
 type __VLS_TwoWay<C, D, K extends string> = __VLS_Input<C, D, K> | import(\"@angular/core\").Signal<__VLS_Input<C, D, K>>;
 type __VLS_Emitted<V> = __VLS_Any<V> extends true ? any : V extends { emit(value?: infer E): void } ? [E] extends [undefined] ? V extends import(\"@angular/core\").EventEmitter<infer F> ? F : E : E : V extends { subscribe(next: (value: infer E) => void): any } ? E : any;
-type __VLS_Given<E, I, M> = M extends __VLS_Unclear<E> ? never : M extends keyof I ? __VLS_Emitted<I[M]> : any;
-type __VLS_OutputOf<E, K extends string> = E extends { type: any } ? __VLS_Given<E, __VLS_Instance<E>, __VLS_Known<E, __VLS_Of<E, \"outputs\", K>>> : never;
+type __VLS_Given<E, I, M> = M extends __VLS_Unclear<E> ? never : M extends keyof I ? __VLS_Emitted<I[M]> : __VLS_Emitted<__VLS_Hidden<I, M>>;
+type __VLS_OutputOf<E, K extends string> = E extends { via: infer V } ? __VLS_OutputBy<V, __VLS_Of<V, \"outputs\", __VLS_Of<E, \"outputs\", K>>> : __VLS_OutputBy<E, __VLS_Of<E, \"outputs\", K>>;
+type __VLS_OutputBy<E, M> = E extends { type: any } ? __VLS_Given<E, __VLS_Instance<E>, __VLS_Known<E, M>> : never;
 type __VLS_Emits<O, K, E> = [O] extends [never] ? E : K extends keyof HTMLElementEventMap ? any : O;
-type __VLS_Output<C, D, K extends string, E> = __VLS_Or<__VLS_OutputOf<C, K>, __VLS_Emits<__VLS_OutputOf<D, K>, K, E>>;
-type __VLS_AnyOutput<C, D, K extends string, E> = [__VLS_OutputOf<C, K> | __VLS_OutputOf<D, K>] extends [never] ? E : any;
+type __VLS_Unclaimed<E, K extends string, V> = [__VLS_Of<E, \"outputs\", K>] extends [never] ? V : any;
+type __VLS_Output<C, D, K extends string, E> = __VLS_Or<__VLS_OutputOf<C, K>, __VLS_Emits<__VLS_OutputOf<D, K>, K, __VLS_Unclaimed<C | D, K, E>>>;
+type __VLS_AnyOutput<C, D, K extends string, E> = __VLS_Unclaimed<C | D, K, E>;
 type __VLS_Coerced<M extends string> = { accepted: { [P in M]: any } } | { statics: { [P in `ngAcceptInputType_${M}`]: any } };
 type __VLS_Restricted<E, I, M> = M extends string ? M extends __VLS_Unclear<E> ? any : E extends __VLS_Coerced<M> ? any : M extends keyof I ? I[M] extends import(\"@angular/core\").InputSignalWithTransform<any, any> ? any : I : I : never;
 type __VLS_Held<E, K extends string> = E extends { type: abstract new (...args: any) => infer I } ? __VLS_Restricted<E, I, Extract<__VLS_Of<E, \"inputs\", K>, K>> : never;
@@ -81,7 +97,7 @@ type __VLS_Stop<E, K extends string> = __VLS_Any<E> extends true ? () => void : 
 declare function __VLS_guard<E, K extends string>(): __VLS_Any<E> extends true ? (directive: any, value: any) => boolean : __VLS_Or<Extract<__VLS_GuardOf<__VLS_Statics<E>, K>, (...args: any) => any>, (directive: any, value: any) => boolean>;
 type __VLS_Components<E> = E extends { component: true } ? E : never;
 type __VLS_Exporting<E, K extends string> = E extends { exported: infer N } ? K extends N ? E : never : never;
-type __VLS_HostsOf<E> = E extends { hosts: infer H extends string } ? H : never;
+type __VLS_HostsOf<E> = E extends { hosts: { name: infer H extends string } } ? H : never;
 type __VLS_Hosted<E, O> = E extends { name: `${string}#${__VLS_HostsOf<O>}` } ? E : never;
 type __VLS_Only<N, U = N> = N extends unknown ? [U] extends [N] ? N : never : never;
 type __VLS_Reference<E, D> = [E] extends [never] ? D : [__VLS_Only<E extends { name: infer N } ? N : never>] extends [never] ? any : __VLS_Instance<E>;
@@ -99,15 +115,23 @@ type __VLS_Or<T, D> = [T] extends [never] ? D : T;
 type __VLS_Accepted<V> = __VLS_Any<V> extends true ? any : V extends import(\"@angular/core\").InputSignalWithTransform<any, infer W> ? W : V;
 type __VLS_Same<E, S> = E extends { statics: infer T } ? __VLS_Any<T> extends true ? never : [T, S] extends [S, T] ? E : never : never;
 type __VLS_Parent<E, S> = E extends { parent: infer P } ? P extends { named: infer N; statics: infer T } ? __VLS_Any<T> extends true ? never : Exclude<__VLS_Same<__VLS_Each<N>, T>, { name: S }> : P : never;
-type __VLS_Named<M, K extends string> = M extends { [Q in K]: infer N extends string } ? N : never;
-type __VLS_Of<E, L extends string, K extends string, S = never> = E extends { [P in L]: infer M } & { name: infer Q } ? __VLS_Or<__VLS_Named<M, K>, Exclude<__VLS_Of<__VLS_Parent<E, S | Q>, L, K, S | Q>, M[keyof M]>> : never;
+type __VLS_Named<M, K> = K extends string ? M extends { [Q in K]: infer N extends string } ? N : never : never;
+type __VLS_Of<E, L extends string, K, S = never> = E extends { [P in L]: infer M } & { name: infer Q } ? __VLS_Or<__VLS_Named<M, K>, Exclude<__VLS_Of<__VLS_Parent<E, S | Q>, L, K, S | Q>, M[keyof M]>> : never;
 type __VLS_Unclear<E, S = never> = E extends { unclear: infer U; inputs: infer M; name: infer Q } ? U | Exclude<__VLS_Unclear<__VLS_Parent<E, S | Q>, S | Q>, M[keyof M]> : never;
-type __VLS_Taken<E, I, M, A> = M extends string ? E extends { accepted: { [P in M]: infer A } } ? A : M extends __VLS_Unclear<E> ? never : E extends { statics: { [P in `ngAcceptInputType_${M}`]: infer A } } ? A : M extends keyof I & keyof A ? __VLS_Kept<A[M], I[M]> : any : never;
+type __VLS_Taken<E, I, M, A> = M extends string ? E extends { accepted: { [P in M]: infer A } } ? A : E extends { statics: { [P in `ngAcceptInputType_${M}`]: infer A } } ? A : M extends __VLS_Unclear<E> ? __VLS_Passed<E, M> : M extends keyof I & keyof A ? __VLS_Kept<A[M], I[M]> : __VLS_Accepted<__VLS_Hidden<I, M>> : never;
+type __VLS_Hidden<I, M> = unknown extends I[M] ? any : I[M];
+type __VLS_Passed<E, M extends string, S = never> = E extends { accepted: { [P in M]: infer A } } ? A : E extends { unclear: infer U; name: infer Q } ? M extends U ? never : __VLS_Passed<__VLS_Parent<E, S | Q>, M, S | Q> : never;
 type __VLS_Kept<A, V> = __VLS_Any<A> extends true ? V : [A] extends [import(\"@angular/core\").InputSignalWithTransform<any, any>] ? __VLS_Accepted<V> : V;
 type __VLS_Names<E, S = never> = E extends { inputs: infer M; name: infer Q } ? keyof M | __VLS_Names<__VLS_Parent<E, S | Q>, S | Q> : never;
 type __VLS_Told<E, I, M, A> = E extends { listed: infer L } ? M extends L & keyof I & keyof A ? __VLS_Kept<A[M], I[M]> : __VLS_Taken<E, I, M, A> : __VLS_Taken<E, I, M, A>;
 type __VLS_Inputs<E, I> = { [P in __VLS_Names<E> & string]: __VLS_Told<E, I, __VLS_Of<E, \"inputs\", P>, __VLS_InstanceOf<E>> };
 ";
+
+/// What an element needs, besides what a selector says, for the classes of a test: only templates in the same file have
+/// them. Often they stand in for one of the project that has the same selector.
+pub fn own_token(file_name: &str) -> Option<String> {
+    file_name.ends_with(".spec.ts").then(|| format!(".{}", tspath::get_base_file_name(file_name)))
+}
 
 /// The type a template has for a selector. A name that is not declared would be slower: the checker compares it to every
 /// global name, to suggest a similar one.
@@ -168,7 +192,7 @@ pub struct Members {
     /// Whether the class can have inputs whose names are not written in it.
     pub is_open: bool,
     /// Whether it can have outputs with other names than those here.
-    has_open_outputs: bool,
+    pub has_open_outputs: bool,
     /// Those of the class whose type is not the one that Angular checks.
     unclear: Vec<&'static str>,
     /// What inputs take that is not the type of the property, as members of a type.
@@ -190,8 +214,7 @@ struct Class {
     is_component: bool,
     /// The names in `exportAs`.
     exported: Vec<&'static str>,
-    /// The names of its host directives.
-    hosts: Vec<&'static str>,
+    hosts: Vec<Host>,
     /// The class it extends, see `parent`.
     parent: Option<Parent>,
 }
@@ -312,6 +335,37 @@ fn is_computed(node: P<SyntaxNode>, parameters: &[&'static str]) -> bool {
         || node.for_each_child(&mut |child| is_computed(child, parameters))
 }
 
+/// How another module can name a class and the types of its module.
+pub struct Known<'a> {
+    class_type: &'a str,
+    module: &'a str,
+    exports: &'a FxHashMap<&'static str, &'static str>,
+    /// Whether Angular reports values for inputs that are `readonly`, whatever they are.
+    has_access: bool,
+}
+
+impl Known<'_> {
+    /// The text of a type in the class for other modules. None if it is about a type parameter of the class, too.
+    fn outside(
+        &self,
+        file: P<SourceFile>,
+        class: P<SyntaxNode>,
+        node: P<SyntaxNode>,
+    ) -> Option<String> {
+        let mut names = Vec::new();
+        type_names(node, &mut names, &mut Vec::new());
+        let parameters = class.type_parameters();
+        let is_parameter = |name: &P<SyntaxNode>| {
+            let mut own = parameters.iter().filter_map(|node| node.name());
+            own.any(|own| own.text() == name.text())
+        };
+        if names.iter().any(is_parameter) {
+            return None;
+        }
+        outside(file, self.module, self.exports, &[], node)
+    }
+}
+
 /// The text of a type for other modules, where the names in it need an import. None if one is not exported.
 fn outside(
     file: P<SourceFile>,
@@ -360,7 +414,7 @@ fn type_names(
     own: &mut Vec<&'static str>,
 ) -> bool {
     match node.kind() {
-        SyntaxKind::TypeQuery | SyntaxKind::ImportType => return false,
+        SyntaxKind::TypeQuery | SyntaxKind::ImportType | SyntaxKind::ThisType => return false,
         SyntaxKind::TypeParameter => own.extend(node.name().map(|name| name.text())),
         SyntaxKind::TypeReference => {
             let mut name = node.as_type_reference_node().type_name();
@@ -451,6 +505,12 @@ fn decorated(file: P<SourceFile>, module: &str, options: Options, code: &mut Cod
         };
         let class_type =
             exported(class, name, &exports).map(|exported| format!("import({module}).{exported}"));
+        let known = class_type.as_deref().map(|class_type| Known {
+            class_type,
+            module: &module,
+            exports: &exports,
+            has_access: options.has(Options::ACCESS),
+        });
         for (decorator, call) in decorators(class) {
             let options = call.arguments().first().copied();
             let text = |name| string_option(options?, name);
@@ -459,14 +519,24 @@ fn decorated(file: P<SourceFile>, module: &str, options: Options, code: &mut Cod
                 .map(|class_type| types_of(file, &module, class, &exports, class_type));
             let class = match decorator {
                 "Component" | "Directive" => {
-                    let mut members = members(file, class, class_type.as_deref());
+                    let mut members = members(file, class, known.as_ref());
                     if let Some(options) = options {
-                        list_members(file, class, class_type.as_deref(), options, &mut members);
+                        list_members(file, class, known.as_ref(), options, &mut members);
                     }
                     let is_component = decorator == "Component";
                     let exported = text("exportAs").map_or_else(Vec::new, export_names);
                     let interfaces = match text("selector") {
-                        Some(selector) => interfaces_of(&parse(selector), is_component),
+                        Some(selector) => {
+                            let mut selectors = parse(selector);
+                            for selector in &mut selectors {
+                                selector.tokens.extend(own_token(file.file_name()));
+                            }
+                            interfaces_of(&selectors, is_component)
+                        }
+                        // It can be on any element.
+                        None if options.is_some_and(|own| property(own, "selector").is_some()) => {
+                            exports_of("Plain", &["all"], &[])
+                        }
                         None => exports_of("Hosted", &exported, &[]),
                     };
                     Class {
@@ -476,14 +546,21 @@ fn decorated(file: P<SourceFile>, module: &str, options: Options, code: &mut Cod
                         members: Some(members),
                         is_component,
                         exported,
-                        hosts: options.map_or_else(Vec::new, |options| hosts_of(file, options)),
+                        hosts: options.map_or_else(Vec::new, |options| {
+                            hosts_of(file, options, &is_directive)
+                        }),
                         parent: parent(file, class, &is_directive),
                     }
                 }
+                // One of a test would hide the type of the project's that has the same name.
                 "Pipe" => Class {
                     name,
                     interfaces: text("name")
-                        .map(|name| (interface("Pipe", name), Vec::new()))
+                        .map(|name| match own_token(file.file_name()) {
+                            Some(own) => interface("Pipe", &format!("{name}{own}")),
+                            None => interface("Pipe", name),
+                        })
+                        .map(|interface| (interface, Vec::new()))
                         .into_iter()
                         .collect(),
                     types,
@@ -553,9 +630,17 @@ fn parent(
         SyntaxKind::PropertyAccessExpression => (extended.expression()?, extended.name()),
         _ => return None,
     };
-    if local.kind() != SyntaxKind::Identifier {
-        return None;
-    }
+    let is_name = local.kind() == SyntaxKind::Identifier;
+    is_name.then(|| entry_of(file, local, member, is_directive)).flatten()
+}
+
+/// The same for a name in the file, or the `member` of a module that is imported whole.
+fn entry_of(
+    file: P<SourceFile>,
+    local: P<SyntaxNode>,
+    member: Option<P<SyntaxNode>>,
+    is_directive: &dyn Fn(P<SyntaxNode>) -> bool,
+) -> Option<Parent> {
     let local = local.text();
     if let Some(own) =
         classes(file).find(|class| class.name().is_some_and(|name| name.text() == local))
@@ -623,6 +708,10 @@ fn compiled(file: P<SourceFile>, base: &str, code: &mut Code) -> Option<()> {
         let mut interfaces = interfaces_of(&selectors, kind == "ɵcmp");
         if !plain.is_empty() {
             interfaces.extend(exports_of("Export", &names, &plain));
+            // An event of a plain element can be an output of these.
+            if !compiled_members(*outputs).is_empty() {
+                interfaces.extend(exports_of("Plain", &["all"], &plain));
+            }
         } else if selectors.is_empty() {
             interfaces.extend(exports_of("Hosted", &names, &[]));
         }
@@ -635,19 +724,56 @@ fn compiled(file: P<SourceFile>, base: &str, code: &mut Code) -> Option<()> {
         };
         let inputs = named(inputs);
         let listed = list_inputs(class, inputs.iter().map(|(_, member)| *member));
+        let class_type =
+            exported(class, name, &exports).map(|exported| format!("import({module}).{exported}"));
+        let known = class_type.as_deref().map(|class_type| Known {
+            class_type,
+            module: &module,
+            exports: &exports,
+            has_access: false,
+        });
+        let mut accepted = accept_any(&listed);
+        for node in class.members().iter().filter(|node| node.kind() == SyntaxKind::SetAccessor) {
+            let member = node.name().and_then(name_text).filter(|member| unclear.contains(member));
+            let value = node.parameters().first().and_then(|value| value.type_node());
+            if let (Some(member), Some(value), Some(known)) = (member, value, &known)
+                && let Some(value) = known.outside(file, class, value)
+            {
+                let _ = write!(accepted, "{}: {value}; ", quoted(member));
+            }
+        }
+        // One that is `protected` is no member for `extends`, but Angular takes its type.
+        let is_hidden =
+            |kind| matches!(kind, SyntaxKind::ProtectedKeyword | SyntaxKind::PrivateKeyword);
+        for node in class.members() {
+            let name = node.name().and_then(name_text).unwrap_or_default();
+            if let Some(member) = name.strip_prefix("ngAcceptInputType_")
+                && let Some(class_type) = &class_type
+                && node.modifier_nodes().iter().any(|own| is_hidden(own.kind()))
+            {
+                let _ = write!(
+                    accepted,
+                    "{}: (typeof {class_type})[{}]; ",
+                    quoted(member),
+                    quoted(name)
+                );
+            }
+        }
         unclear.extend(&listed);
         let members = Members {
             unclear,
-            accepted: accept_any(&listed),
+            accepted,
             inputs,
             outputs: named(outputs),
             listed,
             ..Default::default()
         };
-        let types = exported(class, name, &exports).map(|exported| {
-            let class_type = format!("import({module}).{exported}");
-            types_of(file, &module, class, &exports, &class_type)
-        });
+        let types = class_type
+            .as_deref()
+            .map(|class_type| types_of(file, &module, class, &exports, class_type));
+        let is_directive = |class| {
+            compiled_arguments(class).is_some_and(|(kind, _)| matches!(kind, "ɵcmp" | "ɵdir"))
+        };
         let class = Class {
             name,
             interfaces,
@@ -655,10 +781,8 @@ fn compiled(file: P<SourceFile>, base: &str, code: &mut Code) -> Option<()> {
             members: Some(members),
             is_component: kind == "ɵcmp",
             exported: names,
-            hosts: compiled_hosts(file, arguments),
-            parent: parent(file, class, &|class| {
-                compiled_arguments(class).is_some_and(|(kind, _)| matches!(kind, "ɵcmp" | "ɵdir"))
-            }),
+            hosts: compiled_hosts(file, arguments, &is_directive),
+            parent: parent(file, class, &is_directive),
         };
         push_class(code, file, &class);
     }
@@ -687,12 +811,12 @@ fn accept_any(members: &[&str]) -> String {
 pub fn list_members(
     file: P<SourceFile>,
     class: P<SyntaxNode>,
-    class_type: Option<&str>,
+    known: Option<&Known>,
     options: P<SyntaxNode>,
     members: &mut Members,
 ) {
     let listed = |name| {
-        let list = option(options, name).map(bare);
+        let list = value(options, name);
         let list = list.filter(|list| list.kind() == SyntaxKind::ArrayLiteralExpression);
         list.map_or_else(Vec::new, |list| list.elements().to_vec()).into_iter().map(bare)
     };
@@ -717,17 +841,22 @@ pub fn list_members(
         }
     }
     let count = property(options, "inputs").map_or(0, |_| {
-        let list = option(options, "inputs").map(bare);
+        let list = value(options, "inputs");
         let list = list.filter(|list| list.kind() == SyntaxKind::ArrayLiteralExpression);
         list.map_or(usize::MAX, |list| list.elements().len())
     });
     members.is_open |= inputs.len() < count;
     let only_listed = list_inputs(class, inputs.iter().map(|input| input.1));
     for &(_, member, options) in inputs.iter().filter(|input| !only_listed.contains(&input.1)) {
-        if options.is_some_and(can_transform) || !has_known_type(file, class, member, false) {
+        let accepted = taken(file, class, member, known, options);
+        // A class that extends this one looks for the type here then.
+        if accepted.is_some()
+            || options.is_some_and(can_transform)
+            || !has_known_type(file, class, member, false)
+        {
             members.unclear.push(member);
         }
-        if let Some(accepted) = taken(file, class, member, class_type, options) {
+        if let Some(accepted) = accepted {
             let _ = write!(members.accepted, "{}: {accepted}; ", quoted(member));
         }
     }
@@ -737,7 +866,7 @@ pub fn list_members(
     members.inputs.extend(inputs.into_iter().map(|(public, member, _)| (public, member)));
     let count = members.outputs.len();
     members.outputs.extend(listed("outputs").filter_map(text).map(parts));
-    let is_all = option(options, "outputs").map(bare).is_none_or(|list| {
+    let is_all = value(options, "outputs").is_none_or(|list| {
         list.kind() == SyntaxKind::ArrayLiteralExpression
             && list.elements().len() == members.outputs.len() - count
     });
@@ -941,11 +1070,13 @@ fn accepted_type(
     file: P<SourceFile>,
     class: P<SyntaxNode>,
     member: &str,
-    class_type: &str,
+    known: &Known,
 ) -> Option<String> {
+    let class_type = known.class_type;
     let accepted = format!("ngAcceptInputType_{member}");
     let mut getter = None;
     let mut setter = None;
+    let mut is_hidden = false;
     for &node in class.members() {
         let Some(name) = node.name().and_then(name_text) else {
             continue;
@@ -953,36 +1084,64 @@ fn accepted_type(
         if name == accepted {
             return Some(format!("(typeof {class_type})[{}]", quoted(name)));
         }
+        is_hidden |= name == member
+            && node.modifier_nodes().iter().any(|own| {
+                matches!(own.kind(), SyntaxKind::ProtectedKeyword | SyntaxKind::PrivateKeyword)
+            });
         if name == member && node.kind() == SyntaxKind::SetAccessor {
             setter = node.parameters().first().and_then(|value| value.type_node());
         } else if name == member && node.kind() == SyntaxKind::GetAccessor {
             getter = node.type_node();
         }
     }
+    if !known.has_access
+        && let Some(widened) = class
+            .members()
+            .iter()
+            .filter(|node| node.name().and_then(name_text) == Some(member))
+            .find_map(|&node| widened(node))
+    {
+        // It has the type of its value, which can be an enum's.
+        let own = format!("{class_type}[{}]", quoted(member));
+        return Some(match widened {
+            "" if class.type_parameters().is_empty() => {
+                format!(
+                    "({own} extends infer V ? V extends number ? number : V extends string ? string : V : never)"
+                )
+            }
+            "" => "any".to_string(),
+            _ => widened.to_string(),
+        });
+    }
+    // Without a type of its own, a getter has that of the setter.
     let (getter, setter) = (getter?, setter?);
     let count = class.type_parameters().len();
     // The instance tells what a type parameter is.
     if count > 0 && text_of(file, getter) == text_of(file, setter) {
         return None;
     }
-    if is_closed(setter) {
-        return Some(text_of(file, setter).to_string());
+    // Angular does not assign to one that a template cannot use, but takes its type.
+    if is_hidden && !known.has_access && count == 0 {
+        return Some(format!("{class_type}[{}]", quoted(member)));
+    }
+    if let Some(setter) = known.outside(file, class, setter) {
+        return Some(setter);
     }
     let parts = |node: P<SyntaxNode>| match node.kind() {
         SyntaxKind::UnionType => node.as_union_type_node().types().nodes().to_vec(),
         _ => vec![node],
     };
-    let known: Vec<_> = parts(getter).into_iter().map(|part| text_of(file, part)).collect();
+    let same: Vec<_> = parts(getter).into_iter().map(|part| text_of(file, part)).collect();
     let any =
         if count == 0 { String::new() } else { format!("<{}>", vec!["any"; count].join(", ")) };
     let mut accepted = format!("{class_type}{any}[{}]", quoted(member));
     for part in parts(setter) {
         let text = text_of(file, part);
-        if known.contains(&text) {
+        if same.contains(&text) {
             continue;
         }
         let writable = text.strip_prefix("readonly ").map(str::trim_start);
-        if writable.is_some_and(|text| known.contains(&text)) {
+        if writable.is_some_and(|text| same.contains(&text)) {
             let _ = write!(accepted, " | Readonly<{class_type}{any}[{}]>", quoted(member));
             continue;
         }
@@ -997,6 +1156,25 @@ fn accepted_type(
         }
     }
     Some(accepted)
+}
+
+/// What Angular lets one give an input that is `readonly` and has the type of its first value: `boolean` for `false`.
+/// Empty if the value does not say it.
+fn widened(property: P<SyntaxNode>) -> Option<&'static str> {
+    if property.kind() != SyntaxKind::PropertyDeclaration
+        || property.type_node().is_some()
+        || !property.modifier_nodes().iter().any(|m| m.kind() == SyntaxKind::ReadonlyKeyword)
+    {
+        return None;
+    }
+    let value = property.initializer()?;
+    match value.kind() {
+        SyntaxKind::TrueKeyword | SyntaxKind::FalseKeyword => Some("boolean"),
+        SyntaxKind::NumericLiteral => Some("number"),
+        SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral => Some("string"),
+        SyntaxKind::PrefixUnaryExpression | SyntaxKind::PropertyAccessExpression => Some(""),
+        _ => None,
+    }
 }
 
 /// Whether no string is of this type.
@@ -1056,7 +1234,7 @@ fn is_closed(node: P<SyntaxNode>) -> bool {
 fn is_html(token: &str) -> bool {
     match token.strip_prefix('[') {
         Some(rest) => HTML_ATTRIBUTES.contains(&rest.split(['=', ']']).next().unwrap_or_default()),
-        None => token.starts_with('.') || !token.contains('-'),
+        None => token.starts_with('.') || is_native(token),
     }
 }
 
@@ -1116,31 +1294,101 @@ pub fn compiled_exports(list: P<SyntaxNode>) -> Vec<&'static str> {
     list.elements().iter().filter_map(|&name| string_type(name)).collect()
 }
 
-/// The names of the classes in `hostDirectives`.
-fn hosts_of(file: P<SourceFile>, options: P<SyntaxNode>) -> Vec<&'static str> {
-    let list = option(options, "hostDirectives").map(bare);
-    let list = list.filter(|list| list.kind() == SyntaxKind::ArrayLiteralExpression);
-    let items = list.iter().flat_map(|list| list.elements()).filter_map(|&item| {
+/// A host directive as a member of the global interfaces: its name, where it is, see `parent`, and the names that it gives
+/// inputs and outputs, with those that it has for them itself.
+struct Host {
+    text: String,
+    interfaces: Vec<String>,
+}
+
+impl Host {
+    fn new(
+        file: P<SourceFile>,
+        class: Option<(P<SyntaxNode>, Option<P<SyntaxNode>>)>,
+        names: [Vec<(String, String)>; 2],
+        is_directive: &dyn Fn(P<SyntaxNode>) -> bool,
+    ) -> Host {
+        let class = class.filter(|(local, _)| local.kind() == SyntaxKind::Identifier);
+        let entry = class.and_then(|(local, member)| entry_of(file, local, member, is_directive));
+        let name = class.map(|(local, member)| quoted(member.unwrap_or(local).text()));
+        let mut text = format!(
+            "{{ name: {}; of: {}; inputs: {{",
+            name.as_deref().unwrap_or("never"),
+            entry.as_ref().map_or("never", |entry| &entry.text)
+        );
+        let [inputs, outputs] = names;
+        for (public, own) in inputs {
+            let _ = write!(text, " {}: {};", quoted(&public), quoted(&own));
+        }
+        text.push_str(" }; outputs: {");
+        for (public, own) in outputs {
+            let _ = write!(text, " {}: {};", quoted(&public), quoted(&own));
+        }
+        text.push_str(" } }");
+        Host { text, interfaces: entry.map_or_else(Vec::new, |entry| entry.interfaces) }
+    }
+}
+
+/// The classes in `hostDirectives`. One without a name stands for what is not written there.
+fn hosts_of(
+    file: P<SourceFile>,
+    options: P<SyntaxNode>,
+    is_directive: &dyn Fn(P<SyntaxNode>) -> bool,
+) -> Vec<Host> {
+    if property(options, "hostDirectives").is_none() {
+        return Vec::new();
+    }
+    let unknown = || Host::new(file, None, Default::default(), is_directive);
+    let list = value(options, "hostDirectives");
+    let Some(list) = list.filter(|list| list.kind() == SyntaxKind::ArrayLiteralExpression) else {
+        return vec![unknown()];
+    };
+    let hosts = list.elements().iter().map(|&item| {
         let item = bare(item);
         let is_object = item.kind() == SyntaxKind::ObjectLiteralExpression;
-        if is_object { option(item, "directive").map(bare) } else { Some(item) }
+        let class = if is_object { option(item, "directive").map(bare)? } else { item };
+        let class = match class.kind() {
+            SyntaxKind::PropertyAccessExpression => (class.expression()?, class.name()),
+            _ => (class, None),
+        };
+        let names = |name| match property(item, name) {
+            Some(_) => strings(option(item, name)?),
+            None => Some(Vec::new()),
+        };
+        Some(Host::new(file, Some(class), [names("inputs")?, names("outputs")?], is_directive))
     });
-    items
-        .filter(|class| class.kind() == SyntaxKind::Identifier)
-        .map(|class| text_of(file, class))
-        .collect()
+    hosts.map(|host| host.unwrap_or_else(unknown)).collect()
 }
 
 /// The same in the types of a package: `[{ directive: typeof i1.Tip; inputs: {}; outputs: {}; }]`.
-fn compiled_hosts(file: P<SourceFile>, arguments: &[P<SyntaxNode>]) -> Vec<&'static str> {
+fn compiled_hosts(
+    file: P<SourceFile>,
+    arguments: &[P<SyntaxNode>],
+    is_directive: &dyn Fn(P<SyntaxNode>) -> bool,
+) -> Vec<Host> {
     let list = arguments.get(8).filter(|list| list.kind() == SyntaxKind::TupleType);
     let items = list.into_iter().flat_map(|list| list.elements());
-    let items = items.filter(|item| item.kind() == SyntaxKind::TypeLiteral);
-    let classes = items.filter_map(|item| {
-        let mut members = item.members().iter();
-        members.find(|own| own.name().and_then(name_text) == Some("directive"))?.type_node()
+    let hosts = items.filter(|item| item.kind() == SyntaxKind::TypeLiteral).map(|item| {
+        let find = |name| {
+            let mut members = item.members().iter();
+            members.find(|own| own.name().and_then(name_text) == Some(name))?.type_node()
+        };
+        let class = find("directive").filter(|class| class.kind() == SyntaxKind::TypeQuery);
+        let class = class.map(|class| class.as_type_query_node().expr_name());
+        let class = class.map(|class| match class.kind() {
+            SyntaxKind::QualifiedName => {
+                let name = class.as_qualified_name();
+                (name.left(), Some(name.right()))
+            }
+            _ => (class, None),
+        });
+        let names = |name| {
+            let members = find(name).map_or_else(Vec::new, compiled_members).into_iter();
+            members.map(|own| (own.public, own.member.to_string())).collect()
+        };
+        Host::new(file, class, [names("inputs"), names("outputs")], is_directive)
     });
-    classes.filter_map(|class| text_of(file, class).rsplit(['.', ' ']).next()).collect()
+    hosts.collect()
 }
 
 /// The global interfaces where `#name="exported"` finds a class that no attribute or tag leads to: one whose selector is
@@ -1178,7 +1426,8 @@ fn push_class(code: &mut Code, file: P<SourceFile>, class: &Class) {
     let mut types = format!("{{ {}}}", class.types.as_deref().unwrap_or_default());
     if let Some(members) = &class.members {
         let own = class.name.parent().map_or_else(String::new, class_interface);
-        for interface in class.parent.iter().flat_map(|parent| &parent.interfaces) {
+        let parents = class.parent.iter().flat_map(|parent| &parent.interfaces);
+        for interface in parents.chain(class.hosts.iter().flat_map(|host| &host.interfaces)) {
             let _ = writeln!(code.text, "interface {interface} {{}}");
         }
         let _ = write!(
@@ -1191,11 +1440,13 @@ fn push_class(code: &mut Code, file: P<SourceFile>, class: &Class) {
         push_members(&mut code.text, &members.outputs);
         let _ = write!(code.text, " }}; unclear: {}", union(&members.unclear));
         code.push(if class.is_component { "; component: true" } else { "" });
+        code.push(if members.has_open_outputs { "; open: true" } else { "" });
         if !class.exported.is_empty() {
             let _ = write!(code.text, "; exported: {}", union(&class.exported));
         }
         if !class.hosts.is_empty() {
-            let _ = write!(code.text, "; hosts: {}", union(&class.hosts));
+            let hosts: Vec<&str> = class.hosts.iter().map(|host| &*host.text).collect();
+            let _ = write!(code.text, "; hosts: {}", hosts.join(" | "));
         }
         if !members.accepted.is_empty() {
             let _ = write!(code.text, "; accepted: {{ {}}}", members.accepted);
@@ -1309,11 +1560,34 @@ pub fn property(options: P<SyntaxNode>, name: &str) -> Option<P<SyntaxNode>> {
     properties.find(|property| property.name().and_then(name_text) == Some(name))
 }
 
+/// The text of an option, which can be a constant of the file.
 pub fn string_option(options: P<SyntaxNode>, name: &str) -> Option<&'static str> {
-    option(options, name)
-        .map(bare)
-        .filter(|&value| ast::is_string_literal_like(value))
-        .map(|v| v.text())
+    let value = value(options, name)?;
+    ast::is_string_literal_like(value).then(|| value.text())
+}
+
+/// The value of an option, or of the constant of the file that it is.
+pub fn value(options: P<SyntaxNode>, name: &str) -> Option<P<SyntaxNode>> {
+    let own = property(options, name)?;
+    Some(constant(match own.kind() {
+        SyntaxKind::ShorthandPropertyAssignment => own.name()?,
+        _ => own.initializer()?,
+    }))
+}
+
+/// The value of a constant of the file, or else the expression itself.
+pub fn constant(node: P<SyntaxNode>) -> P<SyntaxNode> {
+    let value = bare(node);
+    if value.kind() != SyntaxKind::Identifier {
+        return value;
+    }
+    let own = ast::get_source_file_of_node(value).and_then(|file| variable(file, value.text()));
+    own.and_then(|own| own.initializer()).map_or(value, bare)
+}
+
+/// The declaration of a variable of the file. One that takes an object apart has no name.
+fn variable(file: P<SourceFile>, name: &str) -> Option<P<SyntaxNode>> {
+    variables(file).find(|own| own.name().and_then(name_text) == Some(name))
 }
 
 /// Without parentheses and `as const`.
@@ -1335,31 +1609,71 @@ fn is_written(options: P<SyntaxNode>) -> bool {
         || options.kind() == SyntaxKind::ObjectLiteralExpression && !has_spread(options)
 }
 
+/// What a function for `transform` takes, which can be one that the file declares or imports.
+fn parameter(
+    file: P<SourceFile>,
+    class: P<SyntaxNode>,
+    known: &Known,
+    function: P<SyntaxNode>,
+) -> Option<String> {
+    // `this` is no parameter.
+    let is_value = |own: &&P<SyntaxNode>| own.name().and_then(name_text) != Some("this");
+    let first = |function: P<SyntaxNode>| match function.parameters().iter().find(is_value) {
+        Some(value) => known.outside(file, class, value.type_node()?),
+        None => Some("unknown".to_string()),
+    };
+    let is_function = |node: &P<SyntaxNode>| {
+        matches!(node.kind(), SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression)
+    };
+    if is_function(&function) {
+        return first(function);
+    }
+    if function.kind() != SyntaxKind::Identifier {
+        return None;
+    }
+    let is_named =
+        |node: &P<SyntaxNode>| node.name().is_some_and(|name| name.text() == function.text());
+    let mut functions = file.statements().nodes().iter().copied();
+    if let Some(own) =
+        functions.find(|own| own.kind() == SyntaxKind::FunctionDeclaration && is_named(own))
+    {
+        return first(own);
+    }
+    if let Some(own) = variable(file, function.text()) {
+        return own.initializer().map(bare).filter(is_function).and_then(first);
+    }
+    let function = match imported(file, function.text()) {
+        Some((module, name)) => format!("import({module}).{}", name?),
+        None => format!("globalThis.{}", function.text()),
+    };
+    Some(format!("(typeof {function} extends (value: infer V, ...rest: any) => any ? V : any)"))
+}
+
 /// What an input with these options takes, if that is not the type of its property.
 fn taken(
     file: P<SourceFile>,
     class: P<SyntaxNode>,
     member: &str,
-    class_type: Option<&str>,
+    known: Option<&Known>,
     options: Option<P<SyntaxNode>>,
 ) -> Option<String> {
     match options.and_then(|options| property(options, "transform")) {
         // A transform takes other types than the member has.
-        Some(_) => {
-            let declared = options
-                .and_then(|options| option(options, "transform"))
-                .filter(|value| value.kind() == SyntaxKind::ArrowFunction)
-                .and_then(|value| value.parameters().first()?.type_node())
-                .filter(|&declared| is_closed(declared));
-            Some(declared.map_or("any", |node| text_of(file, node)).to_string())
+        Some(transform) => {
+            let function = match transform.kind() {
+                SyntaxKind::ShorthandPropertyAssignment => transform.name(),
+                _ => transform.initializer().map(bare),
+            };
+            let taken = function.and_then(|function| parameter(file, class, known?, function));
+            Some(taken.unwrap_or_else(|| "any".to_string()))
         }
-        None if options.is_none_or(is_written) => accepted_type(file, class, member, class_type?),
+        None if options.is_none_or(is_written) => accepted_type(file, class, member, known?),
         // Options from elsewhere can have a transform.
         None => Some("any".to_string()),
     }
 }
 
-pub fn members(file: P<SourceFile>, class: P<SyntaxNode>, class_type: Option<&str>) -> Members {
+pub fn members(file: P<SourceFile>, class: P<SyntaxNode>, known: Option<&Known>) -> Members {
     let mut result = Members::default();
     for &member in class.members() {
         let is_property = matches!(
@@ -1371,7 +1685,7 @@ pub fn members(file: P<SourceFile>, class: P<SyntaxNode>, class_type: Option<&st
         };
         for (decorator, call) in member.modifier_nodes().iter().filter_map(|&node| decorator(node))
         {
-            let argument = call.arguments().first().copied().map(bare);
+            let argument = call.arguments().first().copied().map(constant);
             let public = match argument.filter(|&argument| ast::is_string_literal_like(argument)) {
                 Some(alias) => Some(alias.text()),
                 None => public_name(argument, name),
@@ -1384,13 +1698,14 @@ pub fn members(file: P<SourceFile>, class: P<SyntaxNode>, class_type: Option<&st
                 // A transform takes other types than the member has.
                 "Input" => {
                     // One that takes a signal itself looks like `input()`.
-                    if argument.is_some_and(can_transform)
+                    let accepted = taken(file, class, name, known, argument);
+                    if accepted.is_some()
+                        || argument.is_some_and(can_transform)
                         || !has_known_type(file, class, name, false)
                     {
                         result.unclear.push(name);
                     }
                     result.is_open |= !argument.is_none_or(is_written);
-                    let accepted = taken(file, class, name, class_type, argument);
                     if let Some(accepted) = accepted {
                         let key = quoted(name);
                         let _ = write!(result.accepted, "{key}: {accepted}; ");

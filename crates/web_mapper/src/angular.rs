@@ -26,6 +26,7 @@ use crate::angular_types::{self, HTML_ATTRIBUTES, any_element, interface, lookup
 use crate::code::{Code, Edit, Piece, Span};
 use crate::expression::{camelize, capitalize, closers, is_identifier, quoted};
 use crate::scope::{FreeName, free_names};
+use crate::vue::markup::is_native as is_native_tag;
 use crate::{Options, Output, with_syntax_tree};
 
 mod blocks;
@@ -37,12 +38,13 @@ const HELPERS: &str = "\
 declare function $any(value: any): any;
 declare function $safeNavigationMigration<T>(value: T): T;
 declare function __VLS_truthy<T>(value: T): Exclude<T, false | 0 | \"\" | null | undefined>;
-type __VLS_Event<K extends string> = K extends keyof HTMLElementEventMap ? HTMLElementEventMap[K] : any;
+type __VLS_Event<K extends string, M, E, H> = K extends keyof M ? M[K] : true extends __VLS_Open<E> ? any : __VLS_Unclaimed<__VLS_Found<\"__VLS_Plain_all\", H>, K, Event>;
+type __VLS_Open<E, S = never> = E extends { via: infer V } ? [V] extends [never] ? true : never : E extends { open: true } ? true : E extends { parent: any; name: infer Q } ? [__VLS_Parent<E, S | Q>] extends [never] ? true : __VLS_Open<__VLS_Parent<E, S | Q>, S | Q> : never;
 type __VLS_Dom<K extends string> = K extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[K] : K extends keyof HTMLElementDeprecatedTagNameMap ? HTMLElementDeprecatedTagNameMap[K] : HTMLElement;
 declare function __VLS_each<T>(list: T): __VLS_Any<T> extends true ? any[] : NonNullable<T> extends Iterable<infer U> ? U[] : any[];
 type __VLS_List<T> = __VLS_Any<typeof __VLS_Class> extends true ? T extends Iterable<any> ? T : any : T;
 declare function __VLS_misused(value: () => void): any;
-declare function __VLS_target<K extends keyof HTMLElementTagNameMap>(target: unknown): asserts target is typeof import(\"@angular/core\") extends { ɵassertType: any } ? HTMLElementTagNameMap[K] : unknown;
+declare function __VLS_target<T>(target: unknown): asserts target is typeof import(\"@angular/core\") extends { ɵassertType: any } ? T : unknown;
 type __VLS_ClassOf<C> = C extends abstract new (...args: any) => infer I ? abstract new () => I : C;
 type __VLS_Common = typeof import(\"@angular/common\");
 type __VLS_Pipe<K extends string> = __VLS_Common extends { [P in K]: new (...args: any) => { transform: infer F } } ? F : any;
@@ -234,8 +236,7 @@ pub struct TemplateNames {
     pub elements: Vec<TemplateElement>,
     /// The names of pipes.
     pub pipes: Vec<Span>,
-    /// Whether Angular reports an element with several components.
-    pub has_one_component: bool,
+    pub options: Options,
     /// The names after `*`, and what selectors see of the template that each makes of its element. Nothing reports them,
     /// so these are all, whatever is checked.
     pub structural: Vec<(Span, Vec<String>)>,
@@ -247,6 +248,8 @@ pub struct TemplateElement {
     pub tokens: Vec<String>,
     /// The names of properties that are bound. Not those that are always right, or only in some versions of Angular.
     pub bound: Vec<Span>,
+    /// The names of events that can only be outputs or a mistake.
+    pub events: Vec<Span>,
     /// The values of `#name="exported"`, and the names in them.
     pub references: Vec<(Span, String)>,
     /// Whether it is in an element with `ngNonBindable`, where nothing is bound.
@@ -263,13 +266,8 @@ pub fn template_names(file: P<SourceFile>, source: &str) -> Vec<TemplateNames> {
         let (own, others) = pipes.iter().partition(|pipe| pipe.end as usize <= end);
         pipes = others;
         let options = Options(file.parse_options().mapper_options);
-        let has_one_component = options.has(Options::ONE_COMPONENT);
-        let mut names = TemplateNames {
-            elements: Vec::new(),
-            pipes: own,
-            has_one_component,
-            structural: Vec::new(),
-        };
+        let mut names =
+            TemplateNames { elements: Vec::new(), pipes: own, options, structural: Vec::new() };
         add_elements(&template.text, &template.nodes, false, &mut names);
         for (value, _) in names.elements.iter_mut().flat_map(|element| &mut element.references) {
             *value = template.to_source(*value);
@@ -322,6 +320,7 @@ fn add_elements(source: &str, nodes: &[Node], is_text: bool, result: &mut Templa
                 let bound = element.attributes.iter().filter(|_| !is_text);
                 // Names are never decoded, so their places are those in the file.
                 let bound = bound.filter_map(|&(name, value)| bound_name(source, name, value));
+                let names = element.attributes.iter().filter(|_| !is_text);
                 let references = element.attributes.iter().filter_map(|&(name, value)| {
                     reference_name(name.text(source))?;
                     let exported = exported_name(source, value)?;
@@ -332,6 +331,7 @@ fn add_elements(source: &str, nodes: &[Node], is_text: bool, result: &mut Templa
                     tag: element.tag,
                     tokens: tokens(source, element, &selected(source, element)),
                     bound: bound.collect(),
+                    events: names.filter_map(|&(name, _)| event_name(source, name)).collect(),
                     references: references.collect(),
                     is_text,
                 });
@@ -368,12 +368,32 @@ fn bound_name(source: &str, attribute: Span, value: Option<Span>) -> Option<Span
         return None;
     };
     let span = Span { start: attribute.start + brackets, end: attribute.end - brackets };
-    let name = span.text(source);
-    let is_plain = name.starts_with(|c: char| c.is_ascii_alphabetic())
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    is_property(span.text(source)).then_some(span)
+}
+
+/// Whether a name that is bound to can only be that of a property.
+fn is_property(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '$'))
         && !["aria-", "data-", "on"].iter().any(|prefix| name.starts_with(prefix))
-        && !matches!(name, "class" | "style");
-    is_plain.then_some(span)
+        && !matches!(name, "class" | "style")
+}
+
+/// The name in `(name)` and `on-name`. None if Angular takes any such name: `my-event`, `keydown.enter`, `window:load`, and
+/// one without capital letters.
+fn event_name(source: &str, attribute: Span) -> Option<Span> {
+    let text = attribute.text(source);
+    let (before, after) = if text.starts_with('(') && text.ends_with(')') {
+        (1, 1)
+    } else {
+        text.starts_with("on-").then_some((3, 0))?
+    };
+    let span = Span { start: attribute.start + before, end: attribute.end - after };
+    let name = span.text(source);
+    let is_candidate = name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '$' | '_'))
+        && name.contains(|c: char| c.is_ascii_uppercase());
+    is_candidate.then_some(span)
 }
 
 /// The templates in a file that is one or a module.
@@ -444,6 +464,7 @@ fn translate(
 ) -> Output {
     let parsed = angular_html::parse(source, start);
     let mut writer = Writer::new(&parsed.text, options);
+    writer.own = angular_types::own_token(file_name);
     for (name, pipe) in PIPES {
         let _ =
             writeln!(writer.code.text, "declare const __VLS_pipe_{name}: __VLS_Pipe<\"{pipe}\">;");
@@ -712,6 +733,8 @@ struct Writer<'a> {
     source: &'a str,
     options: Options,
     code: Code,
+    /// What only the elements of a test have, see `angular_types::own_token`.
+    own: Option<String>,
     /// Generated ranges to look for names of the component in.
     expressions: Vec<(u32, u32)>,
     /// The conditions around the position, as statements that leave a function if they do not hold, and how many names
@@ -745,6 +768,7 @@ impl<'a> Writer<'a> {
             source,
             options,
             code: Code::default(),
+            own: None,
             expressions: Vec::new(),
             guards: Vec::new(),
             declared: Vec::new(),
@@ -915,7 +939,7 @@ impl<'a> Writer<'a> {
             let is_typed = self.options.has(Options::FULL);
             let after = pipe_before(self.source, pipe).filter(|_| is_typed);
             if let Some(name) = after {
-                let helper = format!("__VLS_pipe_after<{}>()(", lookup("Pipe", name));
+                let helper = format!("__VLS_pipe_after<{}>()(", self.pipe_type(name));
                 self.code.mapped(&helper, start, Kind::ATOM, Feature::None);
                 self.code.push(" ");
             }
@@ -928,7 +952,7 @@ impl<'a> Writer<'a> {
                 self.code.mapped("(", start, Kind::ATOM, Feature::None);
                 if is_typed {
                     let name = if is_identifier(name) { name } else { "" };
-                    let pipe = lookup("Pipe", name);
+                    let pipe = self.pipe_type(name);
                     self.code.push(&format!("{{}} as __VLS_Transform<{pipe}>"));
                 } else {
                     self.code.push("{} as any");
@@ -1543,6 +1567,7 @@ impl<'a> Writer<'a> {
         // What the values have no part in is the same for all uses of the directive with these inputs.
         let classes: Vec<_> = names.iter().map(|name| interface("Directive", name)).collect();
         let mut host = vec!["ng-template".to_string()];
+        host.extend(self.own.clone());
         host.extend(names.iter().map(|name| angular_selector::attribute(name, "")));
         let names = names.join(" ");
         let name = interface("Directive", &names);
@@ -1676,7 +1701,7 @@ impl<'a> Writer<'a> {
         } else if structural.is_some() {
             self.declarations(Some(element), element.bound_children());
         }
-        if tag.contains('-') {
+        if is_own_name(tag) {
             self.code.push(&format!("({{}} as {}).", lookup("Component", tag)));
             self.code.mapped("tag", element.tag, Kind::ATOM, LINK);
             self.code.push(";\n");
@@ -1873,7 +1898,7 @@ impl<'a> Writer<'a> {
         let tag = local_name(element.tag.text(source));
         let mut directives = vec![any_element(), interface("Element", tag)];
         let mut component = Vec::new();
-        let own = if tag.contains('-') { &mut component } else { &mut directives };
+        let own = if is_own_name(tag) { &mut component } else { &mut directives };
         own.push(interface("Component", tag));
         let mut native = Vec::new();
         for (name, _) in &selected {
@@ -1888,11 +1913,13 @@ impl<'a> Writer<'a> {
             let mut names = element.attributes.iter().map(|(name, _)| name.text(source));
             names.any(|text| bound(text).is_some_and(|(key, _)| key == *name))
         });
+        let mut tokens = tokens(source, element, &selected);
+        tokens.extend(self.own.clone());
         Classes {
             component,
             directives,
             native,
-            tokens: tokens(source, element, &selected),
+            tokens,
             is_telling,
             is_text_telling: selected.iter().any(|(name, _)| {
                 let mut names = element.attributes.iter().map(|(name, _)| name.text(source));
@@ -1919,7 +1946,8 @@ impl<'a> Writer<'a> {
         given: Option<&[(String, Given)]>,
     ) {
         self.code.push(&format!("type {prefix}Host = {};\n", union(&classes.tokens)));
-        let found = |names: &[String]| format!("__VLS_Found<{}, {prefix}Host>", union(names));
+        let found =
+            |names: &[String]| format!("__VLS_With<__VLS_Found<{}, {prefix}Host>>", union(names));
         let own = given.filter(|_| !classes.component.is_empty());
         self.make(&format!("{prefix}Component"), &found(&classes.component), own);
         let own = given.filter(|given| classes.is_telling && !given.is_empty());
@@ -1934,7 +1962,7 @@ impl<'a> Writer<'a> {
         let selected = selected(source, element);
         let tag = local_name(element.tag.text(source));
         let has_text = tag != "ng-content"
-            && (tag.contains('-')
+            && (is_own_name(tag)
                 || selected.iter().any(|(name, _)| !is_native(source, element, name)))
             && names().any(is_text);
         if !has_text && !names().any(|name| name.starts_with(['[', '(']) || name.starts_with("on-"))
@@ -1961,7 +1989,7 @@ impl<'a> Writer<'a> {
             return Some("__VLS_Directives");
         }
         classes.directives.retain(|directive| !classes.native.contains(directive));
-        let rest = format!("__VLS_Found<{}, __VLS_Host>", union(&classes.directives));
+        let rest = format!("__VLS_With<__VLS_Found<{}, __VLS_Host>>", union(&classes.directives));
         let rest = if is_made {
             format!("__VLS_Typed<{rest}, typeof {prefix}Directives_made>")
         } else {
@@ -1981,7 +2009,7 @@ impl<'a> Writer<'a> {
     ) {
         let key = name.text(self.source);
         let tag = element.tag.text(self.source);
-        if tag.contains('-') && !matches!(key, "class" | "id" | "style" | "slot" | "ngProjectAs") {
+        if is_own_name(tag) && !matches!(key, "class" | "id" | "style" | "slot" | "ngProjectAs") {
             self.member("__VLS_Component", name, 0);
         }
         let text = value.map_or("", |value| value.text(self.source));
@@ -2027,7 +2055,10 @@ impl<'a> Writer<'a> {
             ("", 0, "")
         };
         let is_empty = value.text(self.source).trim().is_empty();
-        if !is_identifier(inner) || is_empty && brackets == 2 {
+        let is_input = !inner.is_empty()
+            && !inner.starts_with('@')
+            && !["attr.", "class.", "style.", "animate."].iter().any(|p| inner.starts_with(p));
+        if !is_input || is_empty && brackets == 2 {
             if is_empty && brackets != 2 {
                 self.empty(value);
             } else {
@@ -2036,7 +2067,7 @@ impl<'a> Writer<'a> {
             return;
         }
         let tag = element.tag.text(self.source);
-        let classes = if tag.contains('-') {
+        let classes = if is_own_name(tag) {
             "__VLS_Component".to_string()
         } else {
             format!("__VLS_Found<{}, __VLS_Host>", quoted(&interface("Directive", inner)))
@@ -2111,12 +2142,11 @@ impl<'a> Writer<'a> {
         self.code.push("\n__VLS_nothing;\n");
     }
 
-    /// Writes the function for an event whose `$event` is a `kind`. The target is the element `tag`, if there is one.
-    fn handler(&mut self, kind: &str, tag: Option<&str>, value: Span) {
+    /// Writes the function for an event whose `$event` is a `kind`. The target is a `target`, if that is known.
+    fn handler(&mut self, kind: &str, target: Option<&str>, value: Span) {
         self.code.push(&format!("(($event: {kind}) => {{\n"));
-        if let Some(tag) = tag {
-            let tag = quoted(&tag.to_ascii_lowercase());
-            self.code.push(&format!("__VLS_target<{tag}>($event.target);\n"));
+        if let Some(target) = target {
+            self.code.push(&format!("__VLS_target<{target}>($event.target);\n"));
         }
         for (guard, at) in self.guards.clone() {
             if is_hidden(&guard, &self.declared[at..]) {
@@ -2133,6 +2163,52 @@ impl<'a> Writer<'a> {
         self.code.push(");\n");
     }
 
+    /// The class of a pipe, which in a test can be one of the same file.
+    fn pipe_type(&self, name: &str) -> String {
+        let all = lookup("Pipe", name);
+        match &self.own {
+            Some(own) => {
+                let own = quoted(&interface("Pipe", &format!("{name}{own}")));
+                format!("__VLS_Or<__VLS_On<{own}>, {all}>")
+            }
+            None => all,
+        }
+    }
+
+    /// The type of an event that is not the output of a class.
+    fn event(&self, event: &str, tag: &str) -> String {
+        if event.starts_with("animate.") {
+            return "import(\"@angular/core\").AnimationCallbackEvent".to_string();
+        }
+        if event.starts_with('@') {
+            let is_checked = self.options.has(Options::OUTPUTS);
+            let known = "import(\"@angular/animations\").AnimationEvent";
+            return if is_checked { known } else { "any" }.to_string();
+        }
+        if !self.options.has(Options::EVENTS) {
+            return "any".to_string();
+        }
+        let (target, name) = event.split_once(':').unwrap_or(("", event));
+        let events = match (target, tag) {
+            ("window", _) => "WindowEventMap",
+            ("document", _) => "DocumentEventMap",
+            (_, "video") => "HTMLVideoElementEventMap",
+            (_, "audio") => "HTMLMediaElementEventMap",
+            (_, "body") => "HTMLBodyElementEventMap",
+            _ => "HTMLElementEventMap",
+        };
+        // For Angular `keyup.enter` is no `keyup`, but an event that it does not know.
+        let known = format!(
+            "__VLS_Event<{}, {events}, __VLS_Component | __VLS_Directives, __VLS_Host>",
+            quoted(name)
+        );
+        // An element with a name of its own can have outputs that are not known here.
+        if is_own_name(tag) {
+            return format!("[__VLS_Component] extends [never] ? any : {known}");
+        }
+        known
+    }
+
     fn attribute(&mut self, element: &Element, name: Span, value: Span) {
         let source = self.source;
         let text = name.text(source);
@@ -2144,23 +2220,21 @@ impl<'a> Writer<'a> {
             .and_then(|event| event.strip_suffix(')'))
             .or_else(|| text.strip_prefix("on-"));
         if let Some(event) = event {
-            // `keyup.enter` is a `keyup` event, but not an output `keyup`. Other elements can have outputs with the
-            // names of events.
-            let output = quoted(event);
-            // Without content it can only be the element itself. Angular knows that since 20.2.
+            // In `(window:resize)` it is an output of the element's classes, too.
+            let (elsewhere, public) = event.split_once(':').unwrap_or(("", event));
+            let output = quoted(public);
+            // Without content it can only be what listens. Angular knows that since 20.2.
             let tag = element.tag.text(source);
             let has_target = self.options.has(Options::EVENTS)
                 && is_void(tag)
-                && !event.contains(':')
                 && mentions(value.text(source), "target");
-            let event = event.split('.').next().unwrap_or_default();
-            let event = quoted(event.split(':').next_back().unwrap_or_default());
-            let is_custom = tag.contains('-');
-            // Other elements can have the outputs of components, too, but which is not known.
-            let own = match (is_custom, self.options.has(Options::EVENTS)) {
-                (false, true) => format!("__VLS_Event<{event}>"),
-                _ => "any".to_string(),
+            let is_custom = is_own_name(tag);
+            let target = match elsewhere {
+                "window" => "Window & typeof globalThis".to_string(),
+                "document" => "Document".to_string(),
+                _ => format!("HTMLElementTagNameMap[{}]", quoted(&tag.to_ascii_lowercase())),
             };
+            let own = self.event(event, tag);
             let output_type =
                 if self.options.has(Options::OUTPUTS) { "__VLS_Output" } else { "__VLS_AnyOutput" };
             if is_custom {
@@ -2170,7 +2244,7 @@ impl<'a> Writer<'a> {
                 self.member("__VLS_Component", name, 0);
             }
             let kind = format!("{output_type}<__VLS_Component, __VLS_Directives, {output}, {own}>");
-            self.handler(&kind, has_target.then_some(tag), value);
+            self.handler(&kind, has_target.then_some(&*target), value);
         } else if text.starts_with('[') || text.starts_with("bind-") {
             // An animation can be named without a state.
             if !value.text(source).trim().is_empty() || !text.starts_with("[@") {
@@ -2215,6 +2289,12 @@ fn is_html_attribute(name: &str) -> bool {
 fn is_native(source: &str, element: &Element, name: &str) -> bool {
     is_html_attribute(name)
         && element.attributes.iter().any(|(written, _)| written.text(source) == name)
+}
+
+/// Whether an element's name is not one of HTML, so that only a component or directive tells what it has: `<app-card>` and
+/// `<markdown>`.
+fn is_own_name(tag: &str) -> bool {
+    tag.contains('-') || !is_native_tag(tag) && !is_native_tag(&tag.to_ascii_lowercase())
 }
 
 /// The name in `#name` and `ref-name`.

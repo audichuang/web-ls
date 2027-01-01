@@ -1050,7 +1050,7 @@ fn inputs_that_only_selectors_name() {
     }
 }
 
-/// The problems of a template that two components name are about the one that the program has first, and so is the fix.
+/// The fix for a template that two components name is that of the one that the program has first.
 #[test]
 fn templates_of_two_components() {
     let component = |class: &str, import: &str, options: &str| {

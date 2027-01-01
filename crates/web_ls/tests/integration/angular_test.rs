@@ -394,8 +394,8 @@ fn inputs_outputs_and_pipes() {
         ),
         ("<app-card [(page)]=\"count\" /><app-card [(page)]=\"created\" />", vec!["2345 created"]),
         (
-            "<app-card (picked)=\"$event.nope; $event.id\" (pageChange)=\"$event.nope\" (click)=\"$event.any\" />",
-            vec!["2339 nope", "2339 nope"],
+            "<app-card (picked)=\"$event.nope; $event.id\" (pageChange)=\"$event.nope\" (click)=\"$event.no\" />",
+            vec!["2339 nope", "2339 nope", "2339 no"],
         ),
         (
             "<p [appMark]=\"count\" [id]=\"count\"></p><app-other [appMark]=\"count\" />",
@@ -492,7 +492,7 @@ fn components_of_packages() {
         ),
         // The setter takes more than the getter returns, which its type does not say.
         ("<ui-panel [title]=\"hidden\" [uiWidth]=\"1\" [open]=\"''\" [size]=\"'1'\" />", vec![]),
-        ("<ui-panel [nope]=\"1\" (gone)=\"$event.a\" [class]=\"hidden\" />", vec![]),
+        ("<ui-panel [nope]=\"1\" (gone)=\"$event.a\" [class]=\"hidden\" />", vec!["2339 a"]),
         (
             "<ui-panel [(page)]=\"count\" (pageChange)=\"$event.nope\" /><ui-panel [(page)]=\"created\" />",
             vec!["2339 nope", "2345 created"],
@@ -586,7 +586,7 @@ fn compound_selectors() {
         // Another element, no attribute, and a name in another case.
         (
             "<p ui-button [tone]=\"count\" (pressed)=\"$event.nope\"></p><button [tone]=\"count\"></button><a uiButton [tone]=\"count\"></a><button UI-BUTTON [tone]=\"1\"></button>",
-            vec![],
+            vec!["2339 nope"],
         ),
         // The value of an attribute, in any case, but not one that is bound.
         (
@@ -844,7 +844,7 @@ fn inherited_inputs_and_outputs() {
         ),
         (
             "<app-child [caption]=\"count\" [label]=\"created\" [old]=\"created\" [flag]=\"''\" (removed)=\"$event.any\" />",
-            vec!["2345 count"],
+            vec!["2345 count", "2339 any"],
         ),
         // The nearest class decides, also where the type of its parent's is not known.
         (
@@ -1827,15 +1827,13 @@ fn target_of_events() {
         found.sort();
         found
     };
-    let of_others = ["18047 $event.target", "18047 $event.target", "2339 value", "2339 value"];
+    // The target of the last one is the document.
     let mut expected = vec!["2322 count", "2339 nope", "2339 nope"];
-    expected.extend(of_others);
+    expected.extend(["18047 $event.target", "2339 value", "2339 value"]);
     expected.sort_unstable();
     assert_eq!(run(&core), expected);
-    let mut expected = vec!["2339 nope", "2339 nope", "2339 value"];
-    expected.extend(of_others);
-    expected.extend(["18047 $event.target", "18047 $event.target"]);
-    expected.sort_unstable();
+    let mut expected = vec!["18047 $event.target"; 4];
+    expected.extend(["2339 nope", "2339 nope", "2339 value", "2339 value", "2339 value"]);
     assert_eq!(run(DECLARATIONS), expected);
 }
 

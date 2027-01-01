@@ -22,7 +22,7 @@ struct Host {
     events: &'static str,
     /// Its own outputs and their members, which come before the events of the element. None if some names are unknown.
     outputs: Option<Vec<(String, &'static str)>>,
-    /// What the global interfaces have about the class, if it can inherit outputs.
+    /// What the global interfaces have about the class, if it can have outputs of others.
     inherits: Option<String>,
     /// Whether an event with an unknown name can be an output that is not known here.
     is_open: bool,
@@ -251,7 +251,7 @@ impl Host {
         };
         match &self.inherits {
             Some(class) if has_outputs => {
-                format!("__VLS_Or<__VLS_OutputOf<{class}, {name}>, {event}>")
+                format!("__VLS_Or<__VLS_OutputOf<__VLS_With<{class}>, {name}>, {event}>")
             }
             Some(class) => format!("__VLS_AnyOutput<{class}, never, {name}, {event}>"),
             None => event,
@@ -318,6 +318,10 @@ fn hosts(file: P<SourceFile>) -> Option<(Vec<Host>, Template<'static>)> {
         let selectors = angular_selector::parse(selector.unwrap_or_default());
         let mut tags = selectors.iter().flat_map(|selector| &selector.tokens);
         let tag = tags.find(|token| angular_selector::is_element(token)).map(String::as_str);
+        let is_open = is_heir
+            || options.is_some_and(|options| {
+                angular_types::property(options, "hostDirectives").is_some()
+            });
         hosts.push(Host {
             name: name.text(),
             class: format!("import({module}).{exported}"),
@@ -332,16 +336,85 @@ fn hosts(file: P<SourceFile>) -> Option<(Vec<Host>, Template<'static>)> {
             } else {
                 Some(Vec::new())
             },
-            inherits: (is_heir && has_events).then(|| angular_types::entry(file, class, name)),
-            is_open: is_heir
-                || options.is_some_and(|options| {
-                    angular_types::property(options, "hostDirectives").is_some()
-                }),
+            inherits: (is_open && has_events).then(|| angular_types::entry(file, class, name)),
+            is_open,
             parameters: class.type_parameters().len(),
             bindings,
         });
     }
     (!hosts.is_empty()).then(|| (hosts, strings.finish()))
+}
+
+/// The names of the properties that the bindings of each class set, where they are and with their brackets.
+pub fn properties(file: P<SourceFile>) -> Vec<(&'static str, Vec<(Span, &'static str)>)> {
+    let source = file.text();
+    if file.is_declaration_file() || !has_bindings(source) {
+        return Vec::new();
+    }
+    let mut result = Vec::new();
+    for class in angular_types::classes(file) {
+        let mut decorators =
+            class.modifier_nodes().iter().filter_map(|&n| angular_types::decorator(n));
+        let call = decorators.find(|(name, _)| matches!(*name, "Component" | "Directive"));
+        let (Some((_, call)), Some(name)) = (call, class.name()) else {
+            continue;
+        };
+        let mut names = Vec::new();
+        let mut add = |node: P<SyntaxNode>, open: &str, close: &str| {
+            if ast::is_unterminated_literal(node) {
+                return;
+            }
+            let mut span = span_of(file, node);
+            if ast::is_string_literal_like(node) {
+                span = Span { start: span.start + 1, end: span.end - 1 };
+            }
+            // One with an escape is not what the script has there.
+            let name = Some(node.text()).filter(|name| *name == span.text(source));
+            let name = name.and_then(|name| name.strip_prefix(open)?.strip_suffix(close));
+            names.extend(name.filter(|name| is_property(name)).map(|name| (span, name)));
+        };
+        if let Some(&options) = call.arguments().first() {
+            // Which elements it is on is not known.
+            if angular_types::property(options, "selector").is_some()
+                && angular_types::string_option(options, "selector").is_none()
+            {
+                continue;
+            }
+            let host = angular_types::option(options, "host");
+            let host = host.filter(|host| host.kind() == SyntaxKind::ObjectLiteralExpression);
+            for property in host.iter().flat_map(|host| host.properties()) {
+                if let Some(name) =
+                    property.name().filter(|&name| ast::is_string_literal_like(name))
+                    && property.initializer().is_some_and(ast::is_string_literal_like)
+                {
+                    add(name, "[", "]");
+                }
+            }
+        }
+        let is_static = |member: &&P<SyntaxNode>| {
+            member.modifier_nodes().iter().any(|own| own.kind() == SyntaxKind::StaticKeyword)
+        };
+        for member in class.members().iter().filter(|member| !is_static(member)) {
+            let decorators = member.modifier_nodes().iter();
+            for (decorator, call) in decorators.filter_map(|&node| angular_types::decorator(node)) {
+                if decorator != "HostBinding" || member.kind() != SyntaxKind::PropertyDeclaration {
+                    continue;
+                }
+                let name = call.arguments().first().copied().or(member.name());
+                let is_name = |node: &P<SyntaxNode>| {
+                    node.kind() == SyntaxKind::Identifier && call.arguments().is_empty()
+                        || ast::is_string_literal_like(*node)
+                };
+                if let Some(name) = name.filter(is_name) {
+                    add(name, "", "");
+                }
+            }
+        }
+        if !names.is_empty() {
+            result.push((name.text(), names));
+        }
+    }
+    result
 }
 
 /// The bindings in `host: { ... }`. Like Angular, only those whose name and value are strings.

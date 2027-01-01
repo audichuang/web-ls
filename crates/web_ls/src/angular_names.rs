@@ -6,6 +6,7 @@
 //! import leads to, so the names are followed to the classes like Angular's compiler does.
 
 use std::cell::OnceCell;
+use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -15,13 +16,34 @@ use tsrs_core::{CompilerOptions, P};
 use tsrs_ls::LanguageService;
 use tsrs_lsproto::{self as lsproto, DocumentUri};
 use web_mapper::{
-    AngularClass, AngularFacts, AngularGroup, AngularItem, AngularSchemas, AngularSelector, Span,
-    TemplateElement, TemplateNames, angular_facts_of, inline_templates, template_names,
+    AngularClass, AngularFacts, AngularGroup, AngularItem, AngularSchemas, AngularSelector,
+    Options, Span, TemplateElement, TemplateNames, angular_facts_of, host_properties,
+    inline_templates, is_element, template_names,
 };
 
 use crate::Workspace;
 use crate::angular::is_standalone_by_default;
 use crate::document::Document;
+
+/// Events that Angular knows, but that the types of the DOM have for other things than elements, or not at all.
+const OTHER_EVENTS: [&str; 16] = [
+    "beforecopy",
+    "beforecut",
+    "beforepaste",
+    "beforexrselect",
+    "begin",
+    "contentvisibilityautostatechange",
+    "end",
+    "mousewheel",
+    "promptaction",
+    "promptdismiss",
+    "repeat",
+    "search",
+    "validationstatuschange",
+    "webglcontextcreationerror",
+    "webglcontextlost",
+    "webglcontextrestored",
+];
 
 /// Elements that Angular knows and the types of the DOM do not. Any property of them is right, as those that Angular knows
 /// are not known here.
@@ -63,6 +85,9 @@ const OLD_PROPERTIES: [&str; 9] = [
 const ELEMENTS: [&str; 3] =
     ["HTMLElementTagNameMap", "SVGElementTagNameMap", "MathMLElementTagNameMap"];
 
+/// What a problem says before the component that has it, if that is not the first of those that share the template.
+pub const OTHER_COMPONENT: &str = " Error occurs in the template of component ";
+
 /// Names that lead to others beyond this are not followed: two modules can have each other.
 const MAX_DEPTH: usize = 32;
 
@@ -75,6 +100,9 @@ pub struct Cache {
     known: Mutex<FxHashMap<String, Known>>,
 }
 
+/// The files and names of components, by the template that they name.
+type Owners = FxHashMap<String, Vec<(String, String)>>;
+
 /// What is the same until a file declares something else for Angular.
 #[derive(Default)]
 struct Known {
@@ -85,8 +113,8 @@ struct Known {
     modules: usize,
     /// These lead the names of modules elsewhere, too, and the address of modules that are gone can be used again.
     options: CompilerOptions,
-    /// The components that name template files, by these: the file and the class.
-    owners: Option<FxHashMap<String, (String, String)>>,
+    /// The components that name template files, by these.
+    owners: Option<Owners>,
     /// The modules that declare a class, by its file and place there: their files and places.
     declaring: Option<Declaring>,
     /// The scopes of components, by file and class. None if not all of one is known.
@@ -122,14 +150,19 @@ struct Usable {
 struct Members {
     /// The names in templates, and those in the class.
     inputs: Vec<(String, String)>,
+    /// The names in templates, and whether each is that of a host directive.
+    outputs: Vec<(String, bool)>,
     /// Those that elements need, with "component Card".
     required: Vec<(String, String)>,
     /// The names in `exportAs`, and whether each is that of a host directive.
     exported: Vec<(String, bool)>,
     /// Whether there can be other names in `exportAs`.
     has_other_exports: bool,
-    /// Whether there can be others.
+    /// Whether there can be other inputs, and other outputs.
     is_open: bool,
+    has_other_outputs: bool,
+    /// The elements that its selectors and those of its host directives name.
+    tags: Vec<String>,
 }
 
 /// A class or a group in the facts of a file.
@@ -355,14 +388,21 @@ impl Reader<'_> {
         let of = name(class);
         let mut result = Members {
             inputs: class.inputs.clone(),
+            outputs: class.outputs.iter().map(|name| (name.clone(), false)).collect(),
+            has_other_outputs: class.has_open_outputs,
             required: class.required.iter().map(|name| (name.clone(), of.clone())).collect(),
             exported: class.exported.iter().flatten().map(|name| (name.clone(), false)).collect(),
             has_other_exports: class.exported.is_none(),
             is_open: class.is_open,
+            tags: {
+                let tokens = class.selectors.iter().flat_map(|own| &own.tokens);
+                tokens.filter(|token| is_element(token)).cloned().collect()
+            },
         };
         let key = (place.file.addr(), place.at);
         if around.contains(&key) {
             result.is_open = true;
+            result.has_other_outputs = true;
             return result;
         }
         around.push(key);
@@ -370,12 +410,17 @@ impl Reader<'_> {
         for host in hosts {
             let Some(Found::Class(directive)) = self.find(place.file, &host.class, 0) else {
                 result.is_open = true;
+                result.has_other_outputs = true;
                 result.has_other_exports = true;
                 continue;
             };
             let is_around = around.contains(&(directive.file.addr(), directive.at));
             let members = self.members(&directive, around, hosted);
             result.is_open |= members.is_open && !is_around;
+            result.has_other_outputs |= members.has_other_outputs && !is_around;
+            result.tags.extend(members.tags);
+            result.outputs.extend(members.outputs.into_iter().filter(|(_, is_host)| *is_host));
+            result.outputs.extend(host.outputs.iter().map(|(public, _)| (public.clone(), true)));
             result.has_other_exports |= members.has_other_exports;
             result.exported.extend(members.exported.into_iter().map(|(name, _)| (name, true)));
             // What the host directives of that one have can be used here in any case. Those inputs have no member.
@@ -418,10 +463,13 @@ impl Reader<'_> {
                     (public, own)
                 }));
                 result.is_open |= inherited.is_open;
+                result.has_other_outputs |= inherited.has_other_outputs;
+                result.outputs.append(&mut inherited.outputs);
                 result.has_other_exports |= inherited.has_other_exports;
             }
             Some(_) => {
                 result.is_open = true;
+                result.has_other_outputs = true;
                 result.has_other_exports = true;
             }
         }
@@ -518,7 +566,7 @@ impl Reader<'_> {
     pub fn owner(
         &self,
         template: &str,
-        owners: &mut Option<FxHashMap<String, (String, String)>>,
+        owners: &mut Option<Owners>,
     ) -> Option<(P<SourceFile>, String)> {
         let is_owner = |class: &&AngularClass| class.template.as_deref() == Some(template);
         let own = format!("{}.ts", template.strip_suffix(".html")?);
@@ -527,17 +575,35 @@ impl Reader<'_> {
         {
             return Some((file, class.name.clone()));
         }
-        let (file, class) = owners.get_or_insert_with(|| self.owners()).get(template)?;
+        let (file, class) = owners.get_or_insert_with(|| self.owners()).get(template)?.first()?;
         Some((self.program.get_source_file(file)?, class.clone()))
     }
 
-    fn owners(&self) -> FxHashMap<String, (String, String)> {
-        let mut owners = FxHashMap::default();
+    /// All components that name a template file, `owner` before the others.
+    fn owners_of(
+        &self,
+        template: &str,
+        owners: &mut Option<Owners>,
+    ) -> Vec<(P<SourceFile>, String)> {
+        let mut result: Vec<_> = self.owner(template, owners).into_iter().collect();
+        let all = owners.get_or_insert_with(|| self.owners()).get(template);
+        for (file, class) in all.into_iter().flatten().filter(|own| !own.0.ends_with(".spec.ts")) {
+            let is_first =
+                result.first().is_some_and(|own| own.0.file_name() == file && own.1 == *class);
+            if !is_first && let Some(file) = self.program.get_source_file(file) {
+                result.push((file, class.clone()));
+            }
+        }
+        result
+    }
+
+    fn owners(&self) -> Owners {
+        let mut owners = Owners::default();
         for file in self.program.source_files().iter().filter(|file| !file.is_declaration_file()) {
             for class in &self.facts(*file).classes {
                 if let Some(template) = &class.template {
-                    let owner = || (file.file_name().to_string(), class.name.clone());
-                    owners.entry(template.clone()).or_insert_with(owner);
+                    let owner = (file.file_name().to_string(), class.name.clone());
+                    owners.entry(template.clone()).or_default().push(owner);
                 }
             }
         }
@@ -597,6 +663,21 @@ impl Dom<'_> {
         interface.kind() != SyntaxKind::Identifier || self.has_member(interface.text(), name)
     }
 
+    /// Whether an element, the window or the document has such an event, or did in an older browser.
+    fn has_event(&self, name: &str) -> bool {
+        let maps = [
+            "HTMLElementEventMap",
+            "WindowEventMap",
+            "DocumentEventMap",
+            "HTMLVideoElementEventMap",
+            "SVGSVGElementEventMap",
+        ];
+        name.starts_with("webkit")
+            || name.starts_with("moz")
+            || OTHER_EVENTS.contains(&name)
+            || maps.iter().any(|map| self.has_member(map, name))
+    }
+
     /// Whether there is such an element, with the property if that is not empty.
     fn has(&mut self, tag: &str, property: &str) -> bool {
         let key = (tag.to_string(), property.to_string());
@@ -626,7 +707,7 @@ fn check(
     element: &TemplateElement,
     scope: &Scope,
     dom: &mut Dom,
-    has_one_component: bool,
+    options: Options,
     problems: &mut Vec<(Span, i32, String)>,
 ) {
     let tag = element.tag.text(source);
@@ -640,11 +721,14 @@ fn check(
     let is_match =
         |usable: &&Usable| usable.selectors.iter().any(|own| own.is_match(&element.tokens));
     let classes: Vec<&Usable> = scope.classes.iter().filter(is_match).collect();
-    if classes.is_empty()
-        && !is_angular
-        && !is_allowed
-        && !OLD_ELEMENTS.contains(&tag)
-        && !dom.has(tag, "")
+    // Several can be on it, a component or not.
+    let is_known = if options.has(Options::UNKNOWN_ELEMENTS) {
+        let is_tag = |own: &String| own.eq_ignore_ascii_case(tag);
+        classes.iter().any(|class| class.name.is_some() || class.members.tags.iter().any(is_tag))
+    } else {
+        !classes.is_empty()
+    };
+    if !is_known && !is_angular && !is_allowed && !OLD_ELEMENTS.contains(&tag) && !dom.has(tag, "")
     {
         problems.push((element.tag, 8001, format!("'{tag}' is not a known element.")));
     }
@@ -652,7 +736,7 @@ fn check(
         return;
     }
     let components: Vec<_> = classes.iter().filter_map(|class| class.name.as_ref()).collect();
-    if has_one_component && components.len() > 1 && tag != "ng-template" {
+    if options.has(Options::ONE_COMPONENT) && components.len() > 1 && tag != "ng-template" {
         let names: Vec<String> = components.iter().map(|name| format!("'{name}'")).collect();
         let names = names.join(", ");
         let text = format!("Multiple components match node with tagname {tag}: {names}.");
@@ -683,23 +767,70 @@ fn check(
             problems.push((element.tag, 8008, text));
         }
     }
-    // Before Angular 22.4 it does not look at the inputs of templates.
-    if is_allowed || tag == "ng-template" || OLD_ELEMENTS.contains(&tag) {
+    // For Angular, one that can have such an event without a directive says so with a schema.
+    let is_event_known = scope.schemas.is_any
+        || scope.has_other_classes
+        || scope.schemas.is_custom && components.is_empty()
+        || classes.is_empty()
+        || is_angular
+        || !options.has(Options::UNKNOWN_EVENTS);
+    for &span in element.events.iter().filter(|_| !is_event_known) {
+        let name = span.text(source);
+        let is_output = classes.iter().any(|class| {
+            let Members { outputs, has_other_outputs, .. } = &class.members;
+            *has_other_outputs || outputs.iter().any(|(public, _)| public == name)
+        });
+        if !is_output && !dom.has_event(&name.to_ascii_lowercase()) {
+            let text = format!(
+                "Event '{name}' is not emitted by any directive applied to '{tag}' and it isn't a known native DOM event."
+            );
+            problems.push((span, 8030, text));
+        }
+    }
+    let is_template = tag == "ng-template";
+    for &span in element.bound.iter().filter(|_| !is_template && !scope.has_other_classes) {
+        let name = span.text(source);
+        let is_two_way = source[..span.start as usize].ends_with("[(");
+        let has_input = |class: &Usable| {
+            class.members.is_open || class.members.inputs.iter().any(|(public, _)| public == name)
+        };
+        let has_output = |class: &Usable| {
+            let is_output = |public: &str| public.strip_suffix("Change") == Some(name);
+            class.members.has_other_outputs
+                || class.members.outputs.iter().any(|(public, _)| is_output(public))
+        };
+        let mut owners = classes.iter().filter(|class| has_input(class)).peekable();
+        // Angular checks it with the values of events.
+        let is_checked = is_two_way && options.has(Options::OUTPUTS);
+        if is_checked && owners.peek().is_some() && !owners.any(|class| has_output(class)) {
+            let text = format!(
+                "The property and event halves of the two-way binding '{name}' are not bound to the same target."
+            );
+            problems.push((span, 8007, text));
+        }
+    }
+    if is_allowed || is_template && !options.has(Options::TEMPLATES) || OLD_ELEMENTS.contains(&tag)
+    {
         return;
     }
     for &span in &element.bound {
         let name = span.text(source);
-        let property = match name {
-            "for" => "htmlFor",
-            "formaction" => "formAction",
-            "innerHtml" => "innerHTML",
-            "readonly" => "readOnly",
-            "tabindex" => "tabIndex",
-            _ => name,
-        };
+        let property = property_of(name);
         let is_input = classes.iter().any(|class| {
             class.members.is_open || class.members.inputs.iter().any(|(public, _)| public == name)
         });
+        // A directive for `[name]` can be without such an input, but only here.
+        let is_selected = || {
+            let mut tokens =
+                classes.iter().flat_map(|class| &class.selectors).flat_map(|s| &s.tokens);
+            tokens.any(|token| {
+                let own = token.strip_prefix('[').and_then(|own| own.strip_suffix(']'));
+                own.is_some_and(|own| own.split('=').next() == Some(name))
+            })
+        };
+        if is_template && is_selected() {
+            continue;
+        }
         if is_input || OLD_PROPERTIES.contains(&name) || !is_angular && dom.has(tag, property) {
             continue;
         }
@@ -709,7 +840,88 @@ fn check(
     }
 }
 
+/// The property that Angular sets for a name.
+fn property_of(name: &str) -> &str {
+    match name {
+        "for" => "htmlFor",
+        "formaction" => "formAction",
+        "innerHtml" => "innerHTML",
+        "readonly" => "readOnly",
+        "tabindex" => "tabIndex",
+        _ => name,
+    }
+}
+
 impl Workspace {
+    /// The properties that the bindings of host elements set in a script, but the elements do not have.
+    pub(crate) fn unknown_host_names(
+        &self,
+        ls: &LanguageService,
+        uri: &DocumentUri,
+        document: impl FnOnce() -> Option<Document>,
+    ) -> Vec<lsproto::Diagnostic> {
+        let (program, file) = ls.get_program_and_file(uri);
+        let hosts = if Options(file.parse_options().mapper_options).has(Options::HOST) {
+            host_properties(file)
+        } else {
+            Vec::new()
+        };
+        if hosts.is_empty() {
+            return Vec::new();
+        }
+        let mut known = FxHashMap::default();
+        let mut dom = Dom { program, file: OnceCell::new(), known: &mut known };
+        let reader = self.angular_reader(program);
+        // Not from the cache, where the names in the template still compare them to the old ones.
+        let facts = angular_facts_of(file);
+        let mut problems = Vec::new();
+        // A project can be without these types.
+        let has_dom = dom.has("div", "");
+        for (class, names) in hosts.iter().filter(|_| has_dom) {
+            let own = facts.classes.iter().find(|own| own.name == *class);
+            let Some(own) = own.filter(|own| !own.schemas.is_any) else {
+                continue;
+            };
+            // The schemas of a module would count for one that it declares.
+            let is_standalone = own.is_standalone.unwrap_or_else(|| {
+                let core = reader.module(file, "@angular/core");
+                core.is_some_and(|core| is_standalone_by_default(core.text()))
+            });
+            if !is_standalone {
+                continue;
+            }
+            let tokens = own.selectors.iter().flat_map(|own| &own.tokens);
+            let mut tags: Vec<&str> = tokens.map(|t| &**t).filter(|t| is_element(t)).collect();
+            if tags.is_empty() {
+                tags.push(if own.is_component { "ng-component" } else { "ng-directive" });
+            }
+            for &(span, name) in names {
+                let property = property_of(name);
+                let is_missing = |tag: &&&str| {
+                    let is_allowed = tag.contains(':')
+                        || own.schemas.is_custom && tag.contains('-')
+                        || OLD_ELEMENTS.contains(tag);
+                    !is_allowed && !dom.has(tag, property)
+                };
+                if !OLD_PROPERTIES.contains(&name)
+                    && let Some(tag) = tags.iter().find(is_missing)
+                {
+                    let text = format!(
+                        "Can't bind to '{property}' since it isn't a known property of '{tag}'."
+                    );
+                    problems.push((span, 8002, text));
+                }
+            }
+        }
+        let Some(document) = (!problems.is_empty()).then(document).flatten() else {
+            return Vec::new();
+        };
+        let problems = problems
+            .into_iter()
+            .map(|(span, code, text)| crate::template::diagnostic(&document, span, code, text));
+        problems.collect()
+    }
+
     pub(crate) fn angular_reader(&self, program: &'static Program) -> Reader<'_> {
         Reader {
             program,
@@ -754,11 +966,11 @@ impl Workspace {
         }
         known.texts = texts;
         let Known { owners, declaring, scopes, dom: known, .. } = known;
-        let owners: Vec<(P<SourceFile>, String)> = if document.inline.is_none() {
-            reader().owner(&document.path, owners).into_iter().collect()
+        let owners: Vec<Vec<(P<SourceFile>, String)>> = if document.inline.is_none() {
+            vec![reader().owners_of(&document.path, owners)]
         } else {
             let classes = inline_templates(file).into_iter();
-            classes.map(|(class, ..)| (file, class.to_string())).collect()
+            classes.map(|(class, ..)| vec![(file, class.to_string())]).collect()
         };
         if templates.len() != owners.len() {
             return Vec::new();
@@ -767,35 +979,50 @@ impl Workspace {
         // A project can be without these types.
         let has_dom = dom.has("div", "");
         let mut problems = Vec::new();
-        for ((owner, class), names) in owners.into_iter().zip(templates) {
-            let TemplateNames { elements, pipes, has_one_component, .. } = names;
-            let scope = scopes.entry((owner.file_name().to_string(), class)).or_insert_with_key(
-                |(_, class)| {
-                    let mut reader = reader();
-                    let exported = match class.as_str() {
-                        "default" => reader.exported(owner, class, 0),
-                        _ => None,
-                    };
-                    match exported {
-                        Some(Found::Class(place)) => {
-                            reader.scope(owner, &place.class().name, declaring)
+        for (owners, names) in owners.into_iter().zip(templates) {
+            let TemplateNames { elements, pipes, options, .. } = names;
+            // Those of the first one, and what only the others lack.
+            let first = problems.len();
+            for (at, (owner, class)) in owners.into_iter().enumerate() {
+                let known = problems.len();
+                let scope = scopes
+                    .entry((owner.file_name().to_string(), class.clone()))
+                    .or_insert_with(|| {
+                        let mut reader = reader();
+                        let exported = match class.as_str() {
+                            "default" => reader.exported(owner, &class, 0),
+                            _ => None,
+                        };
+                        match exported {
+                            Some(Found::Class(place)) => {
+                                reader.scope(owner, &place.class().name, declaring)
+                            }
+                            _ => reader.scope(owner, &class, declaring),
                         }
-                        _ => reader.scope(owner, class, declaring),
-                    }
-                    .map(Arc::new)
-                },
-            );
-            let Some(scope) = scope else {
-                continue;
-            };
-            for element in elements.iter().filter(|_| has_dom) {
+                        .map(Arc::new)
+                    });
+                let Some(scope) = scope else {
+                    continue;
+                };
                 let text = &document.text;
-                check(text, element, scope, &mut dom, has_one_component, &mut problems);
-            }
-            for name in pipes {
-                let text = name.text(&document.text);
-                if !scope.has_other_pipes && !scope.pipes.contains(text) {
-                    problems.push((name, 8004, format!("No pipe found with name '{text}'.")));
+                for element in elements.iter().filter(|_| has_dom) {
+                    check(text, element, scope, &mut dom, options, &mut problems);
+                }
+                for &name in &pipes {
+                    let text = name.text(text);
+                    if !scope.has_other_pipes && !scope.pipes.contains(text) {
+                        problems.push((name, 8004, format!("No pipe found with name '{text}'.")));
+                    }
+                }
+                if at > 0 {
+                    for (span, code, mut text) in problems.split_off(known) {
+                        let is_same =
+                            |own: &(Span, i32, String)| *own == (span, code, text.clone());
+                        if !problems[first..].iter().any(is_same) {
+                            let _ = write!(text, "{OTHER_COMPONENT}{class}.");
+                            problems.push((span, code, text));
+                        }
+                    }
                 }
             }
         }
