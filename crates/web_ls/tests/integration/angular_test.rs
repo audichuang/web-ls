@@ -516,6 +516,353 @@ fn components_of_packages() {
     }
 }
 
+/// Classes whose selectors have more than one part, with an input or output of its own each, so that a problem shows
+/// that the element has the class.
+const COMPOUND: &str = "import * as i0 from '@angular/core'
+export declare class Button {
+  tone: string
+  pressed: i0.EventEmitter<number>
+  static ɵcmp: i0.ɵɵComponentDeclaration<Button, \"    button[ui-button], a[ui-button],\\n    button[uiButton]\", never, { \"tone\": \"tone\"; }, { \"pressed\": \"pressed\"; }, never, never, true, never>
+}
+export declare class Field {
+  mask: string
+  static ɵdir: i0.ɵɵDirectiveDeclaration<Field, \"input[type='Text'][uiField], textarea[uiField]:not([rows]):not(.plain)\", never, { \"mask\": \"mask\"; }, {}, never, never, true, never>
+}
+export declare class Common {
+  open: string
+  static ɵdir: i0.ɵɵDirectiveDeclaration<Common, \"form:not([uiPlain]), a[href], .box\", never, { \"open\": \"open\"; }, {}, never, never, true, never>
+}
+";
+const OWN: &str = "import { Component, Directive, Input } from '@angular/core'
+@Directive({ selector: 'td.money.round, [appA][appB], :not(p)[appC]' })
+export class Cell { @Input() digits = 1 }
+@Directive({ selector: 'panel, [mode=edit]' })
+export class Panel { @Input() head = '' }
+@Component({ selector: 'app-part[wide]', template: '' })
+export class Part { @Input() wide = true }
+@Directive({ selector: 'i:not(.off), b[type=text], [save]' })
+export class Mark { @Input() mark = '' }
+@Directive({ selector: 'use:not([href]), u.café' })
+export class Use { @Input() mark = '' }
+@Component({ selector: 'app-tile', template: '' })
+export class Tile { @Input() name = '' }
+@Directive({ selector: 'app-tile.big' })
+export class Big { @Input() name: string | number = ''; @Input() scale = '' }
+";
+
+#[test]
+fn compound_selectors() {
+    let strict =
+        CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
+    for (template, expected) in [
+        (
+            "<button ui-button [tone]=\"count\" (pressed)=\"$event.nope\"></button><a uiButton ui-button [tone]=\"1\"></a><button [uiButton]=\"hidden\" [tone]=\"2\"></button>",
+            vec!["2345 count", "2339 nope", "2345 1", "2345 2"],
+        ),
+        // Another element, no attribute, and a name in another case.
+        (
+            "<p ui-button [tone]=\"count\" (pressed)=\"$event.nope\"></p><button [tone]=\"count\"></button><a uiButton [tone]=\"count\"></a><button UI-BUTTON [tone]=\"1\"></button>",
+            vec![],
+        ),
+        // The value of an attribute, in any case, but not one that is bound.
+        (
+            "<input uiField type=\"TEXT\" [mask]=\"1\"><input uiField type=\"url\" [mask]=\"2\"><input uiField [mask]=\"3\"><input uiField [type]=\"'text'\" [mask]=\"4\"><input uiField type=\"{{ hidden }}\" [mask]=\"5\">",
+            vec!["2345 1"],
+        ),
+        (
+            "<textarea uiField class=\"a b\" [mask]=\"1\"></textarea><textarea uiField rows=\"2\" [mask]=\"2\"></textarea><textarea uiField [rows]=\"2\" [mask]=\"3\"></textarea><textarea uiField class=\"a Plain\" [mask]=\"4\"></textarea>",
+            vec!["2345 1"],
+        ),
+        // Of plain HTML, and the directive may not be in scope.
+        (
+            "<form [open]=\"1\"></form><a href=\"/\" [open]=\"1\"></a><p class=\"box\" [open]=\"1\"></p>",
+            vec![],
+        ),
+        // Two on one element, and one of them behind `*ngIf`.
+        (
+            "<button ui-button appA (appB)=\"count\" [tone]=\"1\" [digits]=\"'a'\"></button><a *ngIf=\"count\" ui-button [tone]=\"2\"></a>",
+            vec!["2345 1", "2345 'a'", "2345 2"],
+        ),
+        (
+            "<td class=\" round  money\" [digits]=\"'a'\"></td><td class=\"money\" [digits]=\"'b'\"></td><td [class.money]=\"count\" class=\"round\" [digits]=\"'c'\"></td>",
+            vec!["2345 'a'"],
+        ),
+        (
+            "<b appC [digits]=\"'a'\"></b><p appC [digits]=\"'b'\"></p><b appA [digits]=\"'c'\"></b><b appA [attr.appB]=\"1\" [digits]=\"'d'\"></b>",
+            vec!["2345 'a'"],
+        ),
+        (
+            "<panel [head]=\"1\"></panel><b mode=\"edit\" [head]=\"2\"></b><b mode=\"view\" [head]=\"3\"></b>",
+            vec!["2345 1", "2345 2"],
+        ),
+        ("<app-part [wide]=\"1\" /><app-part [(wide)]=\"count\" />", vec!["2345 1", "2345 count"]),
+        // A binding hides the value that is written, and a name in parentheses is the whole name.
+        (
+            "<i CLASS=\"Off\" [mark]=\"1\"></i><i class=\"off\" [class]=\"hidden\" [mark]=\"2\"></i><b type=\"text\" [type]=\"hidden\" [mark]=\"3\"></b><p (on-save)=\"count\" [mark]=\"4\"></p><p on-save=\"count\" [mark]=\"5\"></p>",
+            vec!["2345 2", "2345 5"],
+        ),
+        (
+            "<b type=\"text\" type=\"url\" [mark]=\"1\"></b><svg><use xlink:href=\"#a\" [mark]=\"2\" /><use [mark]=\"3\" /></svg><u class=\"café\" [mark]=\"4\"></u><u class=\"caf\" [mark]=\"5\"></u>",
+            vec!["2345 3", "2345 5"],
+        ),
+        // An attribute without brackets is one that selects, and can be the input.
+        ("<app-part wide=\"\\d\" /><app-part other=\"\\d\" />", vec!["1360 \\d"]),
+        // The component decides about its own inputs.
+        ("<app-tile class=\"big\" [name]=\"1\" [scale]=\"2\" />", vec!["2345 1", "2345 2"]),
+        // On the template, and what `*` names is not on the element.
+        (
+            "<ng-template appA appB [digits]=\"'a'\"></ng-template><b *appA=\"count\" appB [digits]=\"'b'\"></b>",
+            vec!["2345 'a'"],
+        ),
+    ] {
+        let component = format!("import 'ui'\n{CLASS}");
+        let source = format!("/*|*/{template}\n");
+        let mut found = errors(Project::new(&[
+            ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
+            ("node_modules/@angular/common/index.d.ts", COMMON),
+            ("node_modules/ui/index.d.ts", COMPOUND),
+            ("tsconfig.json", &strict),
+            (TEMPLATE, &source),
+            (COMPONENT.0, &component),
+            ("own.ts", OWN),
+        ]));
+        let mut expected = expected;
+        found.sort();
+        expected.sort_unstable();
+        assert_eq!(found, expected, "{template}");
+    }
+}
+
+/// Classes that inherit inputs and outputs, as a package has them: from a class of the same file that is not exported,
+/// and from one of another file under a short name.
+const INHERITED: &str = "import * as i0 from '@angular/core'
+import { b as Base } from './chunk'
+import * as i1 from './chunk'
+declare class Local extends Base<string> {
+  tone: string
+  get wide(): number
+  set wide(value: number | string)
+  static ngAcceptInputType_open: boolean | ''
+  open: boolean
+  static ɵdir: i0.ɵɵDirectiveDeclaration<Local, never, never, { \"tone\": \"tone\"; \"wide\": \"wide\"; \"open\": \"open\"; }, {}, never, never, true, never>
+}
+export declare class Button extends Local {
+  static ɵcmp: i0.ɵɵComponentDeclaration<Button, \"button[ui-button], ui-button\", never, {}, {}, never, never, true, never>
+}
+export declare class Table<T> extends i1.b<T> {
+  size: string
+  static ɵcmp: i0.ɵɵComponentDeclaration<Table<any>, \"ui-table\", never, { \"size\": \"tableSize\"; }, {}, never, never, true, never>
+}
+declare const Mixed: new () => { value: string }
+export declare class Mixin extends Mixed {
+  static ɵcmp: i0.ɵɵComponentDeclaration<Mixin, \"ui-mixin\", never, {}, {}, never, never, true, never>
+}
+";
+const CHUNK: &str = "import * as i0 from '@angular/core'
+declare class Base<T> {
+  value: T
+  size: number
+  chosen: i0.EventEmitter<T>
+  static ɵdir: i0.ɵɵDirectiveDeclaration<Base<any>, never, never, { \"value\": \"value\"; \"size\": \"size\"; }, { \"chosen\": \"chosen\"; }, never, never, true, never>
+}
+export { Base as b }
+";
+const PARENTS: &str =
+    "import { Directive, EventEmitter, Input, Output, input, model, type InputSignal } from '@angular/core'
+const transform = Number
+const options = { transform }
+@Directive()
+export abstract class Parent<T> {
+  @Input() item!: T
+  @Input('label') text = ''
+  @Input() old = 1
+  @Input({ transform: Boolean }) flag = false
+  level = input(1)
+  page = model(1)
+  @Output() chosen = new EventEmitter<T>()
+  @Output('gone') removed = new EventEmitter<number>()
+  @Input() given!: InputSignal<number>
+  @Input(options) amount = 0
+  @Input({ transform }) total = 0
+  static ngAcceptInputType_marked: boolean
+  @Input() marked = false
+  @Input('both') former: string | number = 0
+  @Input() set most(value: number | string) {}
+  get most(): number { return 1 }
+}
+export class Plain extends Parent<string> {}
+";
+const CHILDREN: &str = "import { Component, Directive, Input } from '@angular/core'
+import { Parent as Super, Plain } from './parents'
+import * as parents from './parents'
+export interface User { id: number; name: string }
+@Directive()
+class Middle extends Super<User> { @Input() extra = '' }
+@Component({ selector: 'app-child', template: '' })
+export class Child extends Middle {
+  @Input('caption') override text = ''
+  override old: any = 1
+  @Input() both = ''
+  @Input({ transform: Boolean }) override marked = false
+  @Input() override most = 1
+}
+@Component({ selector: 'app-spaced', template: '' })
+export class Spaced extends parents.Parent<number> {}
+@Component({ selector: 'app-plain', template: '' })
+export class Under extends Plain {}
+";
+
+/// The same as what it extends, down to the name.
+const THEMED: &str = "import { Component } from '@angular/core'
+import { Child as Base } from './children'
+@Component({ selector: 'app-themed', template: '' })
+export class Child extends Base {}
+";
+
+#[test]
+fn parents_by_default_and_half_written() {
+    let strict =
+        CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
+    let source = "import { Directive, Input } from '@angular/core'\n@Directive()\nexport default class Actual { disabled = ''; @Input() size = 1 }\n";
+    let other = "import { Directive, Input } from '@angular/core'\n@Directive()\nexport class Base { @Input() disabled = ''; size = 1 }\n";
+    let child = "import { Directive } from '@angular/core'\nimport Base from './source'\n@Directive({ selector: '[flag]' })\nexport class Child extends Base {}\n";
+    // Two default exports, one of which extends the other.
+    let own = "import { Component } from '@angular/core'\nimport Base from './source'\n@Component({ selector: 'app-own', template: '' })\nexport default class Own extends Base {}\n";
+    let template = "/*|*/<b flag [disabled]=\"1\"></b><b flag [size]=\"'a'\"></b><app-own [disabled]=\"2\" [size]=\"'b'\" />\n";
+    for (child, expected) in [
+        (child.to_string(), vec!["2345 'a'", "2345 'b'"]),
+        // While the name of the module is being written.
+        (child.replace("'./source'", "ui/base"), vec!["2345 'b'"]),
+        (child.replace("'./source'", ""), vec!["2345 'b'"]),
+    ] {
+        let found = errors(Project::new(&[
+            ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
+            ("node_modules/@angular/common/index.d.ts", COMMON),
+            ("tsconfig.json", &strict),
+            (TEMPLATE, template),
+            COMPONENT,
+            ("source.ts", source),
+            ("other.ts", other),
+            ("child.ts", &child),
+            ("own.ts", own),
+        ]));
+        assert_eq!(found, expected, "{child}");
+    }
+}
+
+#[test]
+fn rename_skips_classes_that_do_not_match() {
+    let decor = "import { Directive, Input } from '@angular/core'\n@Directive({ selector: 'app-card.big, button[tip]' })\nexport class Decor { title = 0; @Input() tip = '' }\n@Directive({ selector: 'a[tip]' })\nexport class Link { @Input() tip = '' }\n";
+    for (template, card, decor_after) in [
+        (
+            "<app-card class=\"big\" [ti/*|*/tle]=\"''\" />",
+            CARD.replace("title = ''", "label = ''"),
+            decor.to_string(),
+        ),
+        (
+            "<a [t/*|*/ip]=\"''\"></a>",
+            CARD.to_string(),
+            decor.replace("Link { @Input() tip", "Link { @Input() label"),
+        ),
+    ] {
+        let project = Project::new(&[
+            ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
+            ("node_modules/@angular/common/index.d.ts", COMMON),
+            ("tsconfig.json", CONFIG),
+            (TEMPLATE, template),
+            COMPONENT,
+            ("card.ts", CARD),
+            ("decor.ts", decor),
+        ]);
+        let edit: lsproto::WorkspaceEdit =
+            project.typed(Method::TEXT_DOCUMENT_RENAME, r#","newName":"label""#);
+        let mut found = project.apply(edit);
+        found.retain(|(name, _)| name != TEMPLATE);
+        let mut expected =
+            vec![("card.ts".to_string(), card), ("decor.ts".to_string(), decor_after)];
+        expected.retain(|(_, text)| text != CARD && text != decor);
+        assert_eq!(found, expected, "{template}");
+        project.close();
+    }
+}
+
+#[test]
+fn inherited_inputs_and_outputs() {
+    let strict =
+        CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
+    for (template, expected) in [
+        (
+            "<button ui-button [tone]=\"count\" [value]=\"1\" [size]=\"'a'\" (chosen)=\"$event.nope\"></button>",
+            vec!["2345 count", "2345 1", "2345 'a'", "2339 nope"],
+        ),
+        // The setter takes more than the getter returns; `ngAcceptInputType_open` is inherited.
+        ("<ui-button [wide]=\"'a'\" [open]=\"''\" /><ui-button [open]=\"1\" />", vec!["2345 1"]),
+        // The alias of the class replaces the one of its parent. The parameter is not known.
+        (
+            "<ui-table [tableSize]=\"count\" [size]=\"created\" [value]=\"count\" (chosen)=\"$event.any\" />",
+            vec!["2345 count"],
+        ),
+        ("<ui-mixin [value]=\"count\" />", vec![]),
+        (
+            "<app-child [item]=\"count\" [extra]=\"1\" [level]=\"'a'\" [(page)]=\"created\" (chosen)=\"$event.nope\" (gone)=\"$event.no\" (pageChange)=\"$event.none\" />",
+            vec![
+                "2345 count",
+                "2345 1",
+                "2345 'a'",
+                "2345 created",
+                "2339 nope",
+                "2339 no",
+                "2339 none",
+            ],
+        ),
+        (
+            "<app-child [caption]=\"count\" [label]=\"created\" [old]=\"created\" [flag]=\"''\" (removed)=\"$event.any\" />",
+            vec!["2345 count"],
+        ),
+        // The nearest class decides, also where the type of its parent's is not known.
+        (
+            "<app-child [both]=\"1\" [most]=\"'a'\" /><app-spaced [most]=\"'b'\" />",
+            vec!["2345 1", "2345 'a'"],
+        ),
+        ("<app-child [marked]=\"'a'\" /><app-spaced [marked]=\"'b'\" />", vec!["2345 'b'"]),
+        ("<app-spaced [given]=\"created\" [amount]=\"'1'\" [total]=\"'1'\" />", vec![]),
+        ("<app-spaced [item]=\"hidden\" [label]=\"count\" />", vec!["2345 hidden", "2345 count"]),
+        // Without brackets, too.
+        (
+            "<app-spaced item=\"a\" label=\"b\" amount=\"c\" /><app-child extra=\"d\" most=\"e\" />",
+            vec!["1360 a", "1360 e"],
+        ),
+        (
+            "<app-themed [item]=\"count\" [caption]=\"created\" />",
+            vec!["2345 count", "2345 created"],
+        ),
+        // Angular does not look past a class without a decorator.
+        ("<app-plain [item]=\"count\" [label]=\"count\" />", vec![]),
+    ] {
+        let component = format!("import 'ui'\n{CLASS}");
+        let source = format!("/*|*/{template}\n");
+        let mut found = errors(Project::new(&[
+            ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
+            ("node_modules/@angular/common/index.d.ts", COMMON),
+            ("node_modules/ui/index.d.ts", INHERITED),
+            ("node_modules/ui/chunk.d.ts", CHUNK),
+            ("tsconfig.json", &strict),
+            (TEMPLATE, &source),
+            (COMPONENT.0, &component),
+            ("parents.ts", PARENTS),
+            ("children.ts", CHILDREN),
+            ("themed.ts", THEMED),
+            ("theme/themed.ts", &THEMED.replace("./children", "../children")),
+            // Another class with a name that is looked for.
+            ("other.ts", &PARENTS.replace("item!: T", "item!: Date").replace("abstract ", "")),
+        ]));
+        let mut expected = expected;
+        found.sort();
+        expected.sort_unstable();
+        assert_eq!(found, expected, "{template}");
+    }
+}
+
 const UNUSUAL: &str = "import * as i0 from '@angular/core'
 declare const key: 'v'
 export declare class Tip {
@@ -956,6 +1303,12 @@ export class Signal<T extends { id: number }> {
   appSignal = input.required<T>()
   static ngTemplateContextGuard<T extends { id: number }>(directive: Signal<T>, context: any): context is { appSignal: T } { return true }
 }
+@Directive({ selector: '[appRowsOf][appRows]' })
+export class Rows<T> {
+  @Input() appRowsOf: T[] | null = null
+  @Input() appRowsBy: unknown
+  static ngTemplateContextGuard<T>(directive: Rows<T>, context: any): context is { $implicit: T; index: number } { return true }
+}
 @Directive({ selector: '[appPlain]' })
 export class Plain {
   @Input({ transform: (value: unknown) => !!value }) appPlainFlag = false
@@ -969,6 +1322,8 @@ export class Derived<T> extends Var {
 }
 @Directive({ selector: '[appWhen]' })
 export class When { @Input() appWhen: unknown; @Input({ transform: Boolean }) appWhenFlag = false; static ngTemplateGuard_appWhen: 'binding' }
+@Directive({ selector: '[appWhenElse]' })
+export class WhenElse { @Input() appWhenElse: unknown }
 @Directive({ selector: '[appIs]' })
 export class Is<T> {
   @Input() appIs: T | null = null
@@ -1019,6 +1374,12 @@ fn variables_of_structural_directives() {
             "<p *appSignal=\"users[0] as u\">{{ u.name }}{{ u.nope }}</p><p *appPlain=\"let a\">{{ a.length }}{{ a.nope }}</p>",
             vec!["2339 nope", "2339 nope"],
         ),
+        // Selected by the name and an input, which Angular reads as attributes of the template.
+        (
+            "<p *appRows=\"let r of users; let i = index\">{{ r.id }}{{ r.nope }}{{ i.nope }}</p><p *appRows=\"let r of users; by: track\">{{ r.nope }}</p>
+             <p *appRows=\"let r\">{{ r.any }}</p><p *appRows=\"let r; by: track\">{{ r.any }}</p>",
+            vec!["2339 nope", "2339 nope", "2339 nope"],
+        ),
         // No such member of the context.
         ("<p *appLet=\"count; let i = nope\">{{ i }}</p>", vec!["2339 nope"]),
         // Directives that do not say what the variables are, or that are not known.
@@ -1065,6 +1426,8 @@ fn variables_of_structural_directives() {
             "<p *appWhen=\"user !== null\" (click)=\"select(user)\">{{ user.id }}</p>{{ user.id }}",
             vec!["2531 user"],
         ),
+        // With another directive that an input selects.
+        ("<p *appWhen=\"user !== null; else: a\">{{ user.id }}</p>", vec![]),
         (
             "<p *appIs=\"user\" (click)=\"select(user)\">{{ user.id }}</p>{{ user.id }}",
             vec!["2531 user"],
@@ -1475,6 +1838,11 @@ export declare class Let<T> {
   static ngTemplateContextGuard<T>(directive: Let<T>, context: unknown): context is { $implicit: T; uiLet: T; index: number }
   static ɵdir: i0.ɵɵDirectiveDeclaration<Let<any>, \"[uiLet]\", never, { \"uiLet\": { \"alias\": \"uiLet\"; \"required\": true; }; \"uiLetFlag\": { \"alias\": \"uiLetFlag\"; \"required\": false; }; }, {}, never, never, true, never>
 }
+export declare class Rows<T> {
+  uiRowsOf: T[] | null
+  static ngTemplateContextGuard<T>(directive: Rows<T>, context: any): context is { $implicit: T; even: boolean }
+  static ɵdir: i0.ɵɵDirectiveDeclaration<Rows<any>, \"ng-template[uiRows][uiRowsOf]\", never, { \"uiRowsOf\": { \"alias\": \"uiRowsOf\"; \"required\": false; }; }, {}, never, never, true, never>
+}
 export declare class When {
   uiWhen: unknown
   static ngTemplateGuard_uiWhen: 'binding'
@@ -1483,9 +1851,9 @@ export declare class When {
 ";
     let strict =
         CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
-    let template = "/*|*/<p *uiLet=\"users[0] as u; flag: 1; let v; let i = index\">{{ u.nope }}{{ v.nope }}{{ i.nope }}{{ u.id }}</p><p *uiWhen=\"user\">{{ user.id }}</p>\n";
+    let template = "/*|*/<p *uiLet=\"users[0] as u; flag: 1; let v; let i = index\">{{ u.nope }}{{ v.nope }}{{ i.nope }}{{ u.id }}</p><p *uiWhen=\"user\">{{ user.id }}</p><p *uiRows=\"let r of users; let e = even\">{{ r.id }}{{ r.nope }}{{ e.nope }}</p>\n";
     let found = errors(package(types, template, &strict));
-    assert_eq!(found, ["2339 nope", "2339 nope", "2339 nope"]);
+    assert_eq!(found, ["2339 nope"; 5]);
 }
 
 #[test]
