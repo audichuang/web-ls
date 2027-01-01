@@ -238,8 +238,12 @@ fn the_project_of_an_opened_file_stays() {
     let hover = || format!("{:?}", project.request(Method::TEXT_DOCUMENT_HOVER, ""));
     assert!(hover().contains("real"), "{}", hover());
     project.edit_script("src/real.ts", "export const value = 'real' as const;\n");
-    // There, the name is the one of the mock.
-    assert!(references(&project).contains(&"src/mock.ts:1:value".to_string()));
+    // For the editor, the name is the one of the mock. The second search finds that project loaded.
+    for _ in 0..2 {
+        let found = references(&project);
+        assert!(found.contains(&"src/other.ts:1:value".to_string()), "{found:?}");
+        assert!(!found.contains(&"src/mock.ts:1:value".to_string()), "{found:?}");
+    }
     // A request for another file comes with the change, so that nothing looks for the project of this one.
     project.change_on_disk("unrelated.ts", Some("export {};\n"));
     project.visit("src/real.ts");
@@ -354,6 +358,36 @@ fn a_module_is_not_mistaken_for_its_first_name() {
         }
         project.close();
     }
+}
+
+/// The library is asked as the owner of the module, which the application has from a reference.
+#[test]
+fn a_module_of_a_referenced_project() {
+    let listed = solution(r#"{"path":"./tsconfig.app.json"},{"path":"./tsconfig.spec.json"}"#);
+    let project = Project::new(&[
+        ("tsconfig.json", &listed),
+        (
+            "tsconfig.app.json",
+            r#"{"files":["src/main.ts"],"references":[{"path":"./lib"}],"compilerOptions":{"noLib":true}}"#,
+        ),
+        (
+            "tsconfig.spec.json",
+            r#"{"files":["src/main.spec.ts"],"compilerOptions":{"noLib":true}}"#,
+        ),
+        (
+            "lib/tsconfig.json",
+            r#"{"files":["shared.ts","user.ts"],"compilerOptions":{"composite":true,"noLib":true}}"#,
+        ),
+        ("lib/shared.ts", "export function first() {}\n"),
+        ("lib/user.ts", "import { first } from './shared';\nfirst();\n"),
+        ("src/main.ts", "import '../lib//*|*/shared';\n"),
+        ("src/main.spec.ts", "import { first } from '../lib/shared';\nfirst();\n"),
+    ]);
+    for _ in 0..2 {
+        let found = references(&project);
+        assert!(found.iter().all(|place| !place.ends_with(":first")), "{found:?}");
+    }
+    project.close();
 }
 
 /// Another project is asked at the definition, and a package may rename its own names.
