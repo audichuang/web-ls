@@ -13,8 +13,8 @@ use tsrs_ls::lsconv::file_name_to_document_uri;
 use tsrs_lsproto as lsproto;
 use web_index::is_plain_script;
 use web_mapper::{AngularItem, AngularSelector, UsedNames, used_names};
-use web_syntax::Span;
 use web_syntax::markup::{self, Language};
+use web_syntax::{Span, script};
 
 use crate::Workspace;
 use crate::document::Document;
@@ -845,11 +845,12 @@ impl Workspace {
         let component =
             format!("{}.ts", template.trim_end_matches(".html").trim_end_matches(".ts"));
         // A script can have several components; the template is in the decorator before the class.
-        let class = document.inline.as_ref().and_then(|(_, script)| {
+        let class = document.inline.as_ref().and_then(|(_, text)| {
             let decorator = "@Component(";
-            let start = script[..offset as usize].rfind(decorator)? + decorator.len();
-            let object = balanced(&script[start..])?;
-            Some(class_after(&script[start + object.len()..]))
+            let starts = script::find_in_code(text, decorator);
+            let start = starts.into_iter().rfind(|at| *at <= offset as usize)? + decorator.len();
+            let object = balanced(&text[start..])?;
+            Some(class_after(&text[start + object.len()..]))
         });
         let is_own = |declaration: &&Arc<Declaration>| {
             matches!(&declaration.origin, Origin::File(path) if **path == *component)
@@ -1002,36 +1003,14 @@ fn pipes(document: &Document) -> Vec<Span> {
             expressions.push(value);
         }
     }
-    pipes_in(text, expressions)
+    pipes_in(text, &expressions)
 }
 
-fn pipes_in(text: &str, expressions: Vec<Span>) -> Vec<Span> {
-    let mut found = Vec::new();
-    for expression in expressions {
-        let bytes = expression.text(text).as_bytes();
-        let start = expression.start as usize;
-        let mut quote = None;
-        let mut i = 0;
-        while i < bytes.len() {
-            match (quote, bytes[i]) {
-                (Some(_), b'\\') => i += 1,
-                (Some(own), byte) if own == byte => quote = None,
-                (None, byte @ (b'"' | b'\'' | b'`')) => quote = Some(byte),
-                (None, b'|') if bytes.get(i + 1) == Some(&b'|') => i += 1,
-                (None, b'|') => {
-                    let rest = &text[start + i + 1..expression.end as usize];
-                    let name = identifier(rest.trim_start());
-                    let at = start + i + 1 + (rest.len() - rest.trim_start().len());
-                    if !name.is_empty() {
-                        found.push(Span::new(at, at + name.len()));
-                    }
-                }
-                _ => {}
-            }
-            i += 1;
-        }
-    }
-    found
+fn pipes_in(text: &str, expressions: &[Span]) -> Vec<Span> {
+    let names = expressions.iter().flat_map(|own| {
+        web_mapper::pipe_names(text, web_mapper::Span { start: own.start, end: own.end })
+    });
+    names.map(|name| Span { start: name.start, end: name.end }).collect()
 }
 
 /// What the names in a template are. Of a script, each template is read on its own.

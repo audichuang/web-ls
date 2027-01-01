@@ -477,7 +477,7 @@ fn pipe_names(document: &Document) -> Vec<Span> {
         let start = at + mark.len();
         others.push(Span::new(start, start + interpolated(&document.text[start..])));
     }
-    found.extend(pipes_in(&document.text, others));
+    found.extend(pipes_in(&document.text, &others));
     found
 }
 

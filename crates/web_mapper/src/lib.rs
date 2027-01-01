@@ -38,7 +38,7 @@ pub use angular::host::{
 };
 pub use angular::uses::{TemplateHost, TemplateName, UsedNames, used_names};
 pub use angular::{
-    Problem, TemplateElement, TemplateNames, inline_templates, problems, template_names,
+    Problem, TemplateElement, TemplateNames, inline_templates, pipe_names, problems, template_names,
 };
 pub use angular_facts::{
     AngularClass, AngularFacts, AngularGroup, AngularHost, AngularItem, AngularSchemas,

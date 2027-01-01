@@ -1,8 +1,18 @@
 //! Expressions embedded in markup.
 
+use web_syntax::script::pattern_end;
+
 /// What to add after `text` to close every bracket, string and comment it opens. None if it closes one it did not
 /// open: such text would end the code it is embedded in.
 pub fn closers(text: &str) -> Option<String> {
+    closers_with(text, pattern_end)
+}
+
+/// `closers` with what finds the end of a regular expression.
+pub fn closers_with(
+    text: &str,
+    pattern_end: impl Fn(&str, usize) -> Option<usize>,
+) -> Option<String> {
     let bytes = text.as_bytes();
     // `` ` `` marks a template string; a `{` on top of it is a substitution.
     let mut stack: Vec<u8> = Vec::new();
@@ -47,6 +57,7 @@ pub fn closers(text: &str) -> Option<String> {
                 };
                 i += end + 3;
             }
+            b'/' if let Some(end) = pattern_end(text, i) => i = end - 1,
             b'(' | b'[' | b'{' | b'`' => stack.push(byte),
             b')' | b']' | b'}' => {
                 let open = match byte {
@@ -173,6 +184,7 @@ pub fn scan_to(text: &str, from: usize, stop: Stop) -> usize {
                 i = memchr::memmem::find(&bytes[i + 2..], b"*/")
                     .map_or(bytes.len(), |end| i + 2 + end + 1);
             }
+            b'/' if let Some(end) = pattern_end(&text[from..], i - from) => i = from + end - 1,
             b'(' | b'[' | b'{' | b'`' => stack.push(byte),
             b')' | b']' | b'}' => {
                 stack.pop();

@@ -25,7 +25,7 @@ use crate::angular_html::{
 use crate::angular_selector;
 use crate::angular_types::{self, HTML_ATTRIBUTES, any_element, interface, lookup, union};
 use crate::code::{Code, Edit, Piece, Span};
-use crate::expression::{camelize, capitalize, closers, is_identifier, quoted};
+use crate::expression::{camelize, capitalize, closers_with, is_identifier, quoted};
 use crate::scope::{FreeName, free_names};
 use crate::vue::markup::is_native as is_native_tag;
 use crate::{Options, Output, with_syntax_tree};
@@ -34,6 +34,7 @@ mod blocks;
 
 pub use blocks::Problem;
 use blocks::{Found, LOOP_VARIABLES, Scope};
+use web_syntax::script::angular_pattern_end;
 
 const HELPERS: &str = "\
 declare function $any(value: any): any;
@@ -177,9 +178,9 @@ fn plain_text(file: P<SourceFile>, string: P<SyntaxNode>) -> Option<Span> {
     let source = file.text();
     let end = string.end().source_offset().unwrap_or_default() as usize - 1;
     let start = get_token_pos_of_node(string, file, false) as usize + 1;
-    let is_plain = start <= end
-        && !source[start..end].contains('\\')
-        && source.as_bytes()[start - 1] == source.as_bytes()[end];
+    // Without its quote, the last byte is a part of the text.
+    let text = source.get(start..end)?;
+    let is_plain = !text.contains('\\') && source.as_bytes()[start - 1] == source.as_bytes()[end];
     is_plain.then(|| Span::new(start, end))
 }
 
@@ -891,7 +892,7 @@ impl<'a> Writer<'a> {
     /// In handlers Angular has no pipes: a `|` stays what it is, which is an error, too.
     fn content_with(&mut self, span: Span, has_pipes: bool) {
         let text = span.text(self.source);
-        match closers(text) {
+        match closers_with(text, angular_pattern_end) {
             None => self.code.push("undefined"),
             Some(_) if text.trim().is_empty() => {
                 // Completion needs something to complete: a member of the component.
@@ -980,7 +981,10 @@ impl<'a> Writer<'a> {
     fn repeated(&mut self, span: Span) -> Option<String> {
         let text = span.text(self.source);
         // A mistake would be shown again, where no source is: `user.` still needs a name.
-        if text.trim().is_empty() || is_unfinished(text) || !closers(text)?.is_empty() {
+        if text.trim().is_empty()
+            || is_unfinished(text)
+            || !closers_with(text, angular_pattern_end)?.is_empty()
+        {
             return None;
         }
         let code = std::mem::take(&mut self.code);
@@ -1604,7 +1608,8 @@ impl<'a> Writer<'a> {
             .zip(codes)
             .filter(|((_, value), _)| {
                 let text = value.text(source).trim_start();
-                !text.starts_with(['"', '\'', '`', '[', '{']) && !has_pipe(text)
+                !text.starts_with(['"', '\'', '`', '[', '{'])
+                    && pipes_of(source, *value).pipes.is_empty()
             })
             .filter_map(|((input, _), code)| Some((input, code?)))
             .collect();
@@ -2447,25 +2452,29 @@ fn is_word(c: char) -> bool {
 fn is_unfinished(text: &str) -> bool {
     let is_operator = |c| ".+-*%&|^?:<>=".contains(c);
     let mut quote = None;
-    // Of a regular expression, where a slash does not end it.
-    let mut is_in_set = false;
     let mut last = ' ';
-    for c in text.chars() {
+    let mut pattern = 0;
+    for (i, c) in text.char_indices() {
+        if i < pattern {
+            continue;
+        }
         if quote.is_some() {
-            if quote == Some('/') && last != '\\' && matches!(c, '[' | ']') {
-                is_in_set = c == '[';
-            } else if quote == Some(c) && last != '\\' && !is_in_set {
+            if quote == Some(c) && last != '\\' {
                 quote = None;
-                // Not a division, if it is the end of a regular expression.
                 last = '"';
                 continue;
             }
         } else if c.is_whitespace() {
             continue;
-        } else if matches!(c, '"' | '\'' | '`')
-            || c == '/' && (is_operator(last) || " (,[{!".contains(last))
-        {
+        } else if matches!(c, '"' | '\'' | '`') {
             quote = Some(c);
+        } else if c == '/'
+            && let Some(end) = angular_pattern_end(text, i)
+        {
+            pattern = end;
+            // Not a division, if it is the end of a regular expression.
+            last = ' ';
+            continue;
         } else if matches!(c, ')' | ']' | '}' | ',' | ';') && is_operator(last)
             || c == '|' && last == '.'
         {
@@ -2527,17 +2536,32 @@ fn pipe_before<'a>(source: &'a str, mut pipe: &Pipe) -> Option<&'a str> {
     None
 }
 
+/// The names of the pipes in `span`, an expression or the value of a structural directive.
+pub fn pipe_names(source: &str, span: Span) -> Vec<Span> {
+    fn add(source: &str, expression: Expression, names: &mut Vec<Span>) {
+        for pipe in expression.pipes {
+            add(source, pipe.value, names);
+            let name = pipe.name.text(source);
+            // A word can follow: `list | async as name`.
+            let length = name.find(|c| !is_word(c)).unwrap_or(name.len());
+            if length > 0 {
+                names.push(Span { end: pipe.name.start + length as u32, ..pipe.name });
+            }
+            for argument in pipe.arguments {
+                add(source, argument, names);
+            }
+        }
+    }
+    let mut names = Vec::new();
+    add(source, pipes_of(source, span), &mut names);
+    names
+}
+
 /// Finds the pipes of an expression.
 fn pipes_of(source: &str, span: Span) -> Expression {
     let mut pipes = Vec::new();
     if has_pipe(span.text(source)) {
-        let mut scanner = Pipes {
-            bytes: &source.as_bytes()[..span.end as usize],
-            source,
-            pos: span.start as usize,
-            depth: 0,
-        };
-        scanner.list(&mut pipes);
+        Pipes::new(source, span).list(&mut pipes);
     }
     Expression { span, pipes }
 }
@@ -2547,11 +2571,19 @@ struct Pipes<'a> {
     /// The source up to the end of the expression.
     bytes: &'a [u8],
     source: &'a str,
+    /// Where the expression starts.
+    start: usize,
     pos: usize,
     depth: usize,
 }
 
-impl Pipes<'_> {
+impl<'a> Pipes<'a> {
+    fn new(source: &'a str, span: Span) -> Self {
+        let start = span.start as usize;
+        let bytes = &source.as_bytes()[..span.end as usize];
+        Pipes { bytes, source, start, pos: start, depth: 0 }
+    }
+
     fn peek(&self) -> Option<u8> {
         self.bytes.get(self.pos).copied()
     }
@@ -2623,8 +2655,7 @@ impl Pipes<'_> {
                     self.pos = memchr::memchr(b'\n', &self.bytes[self.pos..])
                         .map_or(self.bytes.len(), |length| self.pos + length);
                 }
-                // `/a|b/.test(value)`
-                b'/' if self.is_pattern(start) => self.pattern(),
+                b'/' if self.pattern() => {}
                 b'(' | b'[' | b'{' => {
                     self.pos += 1;
                     self.list(&mut pipes);
@@ -2730,10 +2761,7 @@ impl Pipes<'_> {
                         is_complete = true;
                     }
                     // `/,/.test(value)`
-                    b'/' if !is_complete => {
-                        self.pattern();
-                        is_complete = true;
-                    }
+                    b'/' if self.pattern() => is_complete = true,
                     // `value!`
                     b'!' if is_complete && self.bytes.get(self.pos + 1) != Some(&b'=') => {
                         self.pos += 1;
@@ -2748,30 +2776,12 @@ impl Pipes<'_> {
         self.pos = self.pos.min(self.bytes.len());
     }
 
-    /// Whether the slash after an expression from `start` on is no division.
-    fn is_pattern(&self, start: usize) -> bool {
-        // `!/a/.test(b)` or `a! / b`
-        let before =
-            self.source[start..self.pos].trim_end_matches(|c: char| c == '!' || c.is_whitespace());
-        before.is_empty() || before.ends_with(|c| "=<>&|?+-*/%~^".contains(c))
-    }
-
-    /// A regular expression.
-    fn pattern(&mut self) {
-        let mut is_in_set = false;
-        self.pos += 1;
-        while let Some(byte) = self.peek() {
-            self.pos += 1;
-            match byte {
-                b'\\' => self.pos += 1,
-                b'[' => is_in_set = true,
-                b']' => is_in_set = false,
-                b'/' if !is_in_set => break,
-                _ => {}
-            }
-        }
-        let rest = self.rest();
-        self.pos += rest.find(|c| !is_word(c)).unwrap_or(rest.len());
+    /// Skips the regular expression that starts here, if one does.
+    fn pattern(&mut self) -> bool {
+        let code = &self.source[self.start..self.bytes.len()];
+        let end = angular_pattern_end(code, self.pos - self.start);
+        self.pos = end.map_or(self.pos, |end| self.start + end);
+        end.is_some()
     }
 
     /// A string, with the pipes in the substitutions of a template.
@@ -2818,12 +2828,7 @@ fn microsyntax(source: &str, directive: &str, value: Option<Span>) -> Microsynta
     let Some(span) = value else {
         return result;
     };
-    let mut scanner = Pipes {
-        bytes: &source.as_bytes()[..span.end as usize],
-        source,
-        pos: span.start as usize,
-        depth: 0,
-    };
+    let mut scanner = Pipes::new(source, span);
     scanner.binding(directive.to_string(), &mut result);
     loop {
         scanner.space();
@@ -2897,7 +2902,7 @@ fn split_top_level(source: &str, span: Span, separator: u8) -> Vec<Span> {
         let byte = bytes[pos];
         match byte {
             b'"' | b'\'' | b'`' => {
-                let mut scanner = Pipes { bytes: &bytes[..end], source, pos, depth: 0 };
+                let mut scanner = Pipes::new(source, Span::new(pos, end));
                 scanner.string(byte, &mut Vec::new());
                 let last = scanner.pos.min(end) - 1;
                 if last > pos && bytes[last] == byte {

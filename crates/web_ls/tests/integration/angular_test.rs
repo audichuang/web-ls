@@ -2345,6 +2345,40 @@ fn pipes_without_strict_templates() {
     }
 }
 
+/// Angular's lexer reads a `/` after a value as a division, and as the start of a regular expression elsewhere.
+#[test]
+fn regular_expressions() {
+    for (template, expected) in [
+        ("{{ /a|b/.test(hidden) }}{{ !/a|b/.test(hidden) }}{{ !!/a|b/i.test(hidden) }}", vec![]),
+        ("{{ [/a|b/, /[|/]/g].length }}{{ count ? /a|b/ : /\\/|b/ }}{{ shorten(hidden.replace(/a|b/, '')) }}", vec![]),
+        ("{{ hidden && /a|b/.test(hidden) }}{{ { a: /a|b/ }.a.source }}{{ `${/a|`/.source}` }}", vec![]),
+        ("<p [title]=\"hidden.replace(/a|b/g, '')\" (click)=\"shorten(hidden.replace(/a|b/, ''))\"></p>", vec![]),
+        ("@let a = /a|b/.exec(hidden); {{ a?.nope }}", vec!["2339 nope"]),
+        // Brackets and quotes in one are not those of the expression. But with a quote in it Angular finds no end of `{{`.
+        ("{{ /[(]/.nope }}{{ /\\)/.nope }}{{ /['\"]/.nope }}", vec!["2339 nope", "2339 nope"]),
+        ("<p [title]=\"/['`]/.nope\"></p>", vec!["2339 nope"]),
+        ("{{ /a|b/.source | date: /[:|]/.source }}{{ (/a|b/.source | date)?.nope }}", vec!["2339 nope"]),
+        // Divisions.
+        ("{{ count / 2 | date }}{{ count / 2 | date: '/' }}{{ count! / 2 | date: '/' }}", vec![]),
+        ("{{ (count) / 2 | date: '/' }}{{ users[0].id / 2 | date: '/' }}{{ (count / 2 | date: '/')?.nope }}", vec!["2339 nope"]),
+        ("@let of = 8; {{ of / 2 | date: '/' }}", vec![]),
+        ("@let new = 8; {{ new / 2 | date: '/' }}{{ ((new / 2) / 3 | date)?.nope }}", vec!["2339 nope"]),
+        ("<p *ngIf=\"user &&\u{a0}/[,;]/.test(user.name)\">{{ user.name }}</p>", vec![]),
+        // The condition is known where it is repeated.
+        (
+            "@if (user && /[.]/.test(user.name)) { <p (click)=\"select(user)\">{{ user.name }}</p> }
+             @if (user && /a|b/.test(user.name); as c) { <p (click)=\"select(user)\">{{ user.name }}</p> }
+             <p *ngIf=\"user && /a|b/.test(user.name)\" (click)=\"select(user)\">{{ user.name }}</p>",
+            vec![],
+        ),
+    ] {
+        let source = format!("/*|*/{template}\n");
+        let mut found = errors(project(&[(TEMPLATE, &source), COMPONENT]));
+        found.sort();
+        assert_eq!(found, expected, "{template}");
+    }
+}
+
 #[test]
 fn names_in_nested_pipes() {
     let template = "{{ [created | date: ('a' | shout: count)] }}\n";
@@ -2483,6 +2517,47 @@ fn inline_templates_are_markup() {
     project.close();
 }
 
+/// A decorator in a string or a comment is none, and one that is still being written ends before the next one.
+#[test]
+fn decorators_that_are_not_code() {
+    let real = "@Component({ selector: 'app-real', template: `<h1 id=\"real\"></h1>` })\nexport class Real {}\n";
+    for before in [
+        "/* @Component({ template: `<h1 id=\"fake\"></h1> */\n",
+        "// @Component({ template: `<h1 id=\"fake\"></h1>\n",
+        "const a = `@Component({ template: '<h1 id=\"fake\"></h1>' ${`}`}`\n",
+        "const a = \"@Component({ template: '<h1 id='fake'></h1>'\"\n",
+        "const a = /[`/]@Component({ template: '<h1 id=\"fake\"><\\/h1>' })`/\n",
+        "const a = `\n@Component({ styles: ['`; const b = `@Component({ template: '<h1 id=\"fake\"></h1>' })`\n",
+        "@Component({ template: \nexport class Other {}\n",
+        "@Component({ styles: \nexport class Other {}\n",
+        // A `/` or a quote that is read wrong would hide the component after it.
+        "if (Math) /* a */ /[`]/.test('a')\nlet i = 1\ni = i++ / 2 + '`'.length / 2\ni = (i /* px */ / 2) + '`'.length / 2\n",
+        "const a = 'a\\\r\n`'\nconst b = /[`\n",
+        "const a = /a\\\n",
+        "const a = [ // a\n  /[`]/, /* b */ /[`]/,\n]\nconst b = 4 // c.\n  / 2 + '`'.length / 2\n",
+        "@Component({ template: 'a })\nexport class Other {}\nconst b = '<h1 id=\"fake\"></h1>'\n",
+    ] {
+        let source = format!(
+            "import {{ Component }} from '@angular/core'\n{before}{real}const end = 'a'; const last = ['b']/*|*/\n"
+        );
+        let project = page_project(&[("page.ts", &source)]);
+        let symbols = project.request(Method::TEXT_DOCUMENT_DOCUMENT_SYMBOL, "");
+        let symbols = format!("{:?}", symbols.expect(before));
+        project.request(Method::TEXT_DOCUMENT_DIAGNOSTIC, "").expect(before);
+        project.close();
+        assert!(symbols.contains("real"), "{before}: {symbols}");
+        assert!(!symbols.contains("fake"), "{before}: {symbols}");
+    }
+    let fixture = "export const code = `\n@Component({ selector: 'app-fake', template: '' })\nexport class Fake {}\n`\n";
+    let project =
+        page_project(&[("page.ts", &pages("template: `</*|*/`")), ("fixture.ts", fixture)]);
+    let response: lsproto::CompletionResponse = project.typed(Method::TEXT_DOCUMENT_COMPLETION, "");
+    project.close();
+    let items = response.list.map(|list| list.items).or(response.items).unwrap_or_default();
+    assert!(items.iter().any(|item| item.label == "app-row"));
+    assert!(!items.iter().any(|item| item.label == "app-fake"));
+}
+
 #[test]
 fn default_exported_components_have_types() {
     for (files, expected) in [
@@ -2506,6 +2581,7 @@ fn pipes_have_to_be_imported() {
         ("{{ 'a' | uppercase }}/*|*/", "UpperCasePipe] ", vec![]),
         ("{{ 'a' | uppercase }}/*|*/", "NgClass]", vec!["8004 uppercase"]),
         ("<p [title]=\"'a|b' | nope\"></p>/*|*/", "NgClass]", vec!["8004 nope"]),
+        ("{{ /a|b/.source }}{{ count / 2 | nope }}/*|*/", "NgClass]", vec!["8004 nope"]),
         // What cannot be found can have it.
         ("{{ 'a' | nope }}/*|*/", "Unknown]", vec![]),
         ("{{ 'a' | uppercase }}/*|*/", "...SHARED]", vec![]),

@@ -1,5 +1,6 @@
 //! Files as they are while being written.
 
+use tsrs_core::ScriptKind;
 use web_mapper::{Options, generate};
 
 /// Every mapped range must be in both texts, and copied text must be the same in both.
@@ -75,5 +76,29 @@ fn angular() {
         format!("{{{{ {}a | b }}}}", "a ? b : ".repeat(1000)),
     ] {
         check("/p/a.component.html", &source);
+    }
+}
+
+/// A string without its last quote can end with any character.
+#[test]
+fn angular_components() {
+    let source = "import { Component } from '@angular/core'\n/* @Component({ template: `é` }) */\n\
+        @Component({ selector: '表', template: '中{{ /é|[)]/.test(a) }}', styles: ['.é {}', `.b {}`] })\n\
+        export class A { a = /`/ }\n\
+        @Component({ templateUrl: './中.html', styles: `.文 {}` })\nexport class B {}\n\
+        @Component({ template: '<p title=\"表\"></p>文' })\nexport default class C {}";
+    let check = |source: &str| {
+        web_mapper::with_syntax_tree("/p/a", source, ".ts", ScriptKind::TS, |file| {
+            web_mapper::embedded(file, u32::MAX).len() + web_mapper::referenced(file).len()
+        });
+        let markup = web_syntax::angular::inline(source).markup(source);
+        assert_eq!(markup.len(), source.len(), "{source}");
+    };
+    for (i, c) in source.char_indices() {
+        check(&source[..i]);
+        check(&source[i..]);
+        check(&format!("{}{}", &source[..i], &source[i + c.len_utf8()..]));
+        // A line that is still being written: without what follows in it.
+        check(&format!("{}\n{}", &source[..i], &source[i + c.len_utf8()..]));
     }
 }

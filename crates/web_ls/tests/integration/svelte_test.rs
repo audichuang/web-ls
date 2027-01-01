@@ -56,6 +56,13 @@ fn markup_types() {
     for (markup, expected) in [
         ("{count.nope}{missing}{$store.nope}", vec!["2339 nope", "2304 missing", "2339 nope"]),
         ("{#if user}{user.name}{:else}{user.name}{/if}", vec!["18047 user"]),
+        // Brackets and quotes in a regular expression are not those of the script.
+        (
+            "{#if /[}']/.test('a')}{(/[({]/).nope}{/if}<p title={/}/.nope} />",
+            vec!["2339 nope", "2339 nope"],
+        ),
+        ("{(10 /* px */ / 2) / missing}", vec!["2304 missing"]),
+        ("{@const e\u{301} = 1}{e\u{301} / 2}{missing / 3}", vec!["2304 missing"]),
         (
             "{#each [{ id: 1 }] as { id }, i (id)}{id.nope}{i.toFixed()}{:else}{count}{/each}",
             vec!["2339 nope"],
