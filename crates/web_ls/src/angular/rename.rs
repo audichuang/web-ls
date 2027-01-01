@@ -682,7 +682,8 @@ impl Workspace {
         };
         // The class that the template has it from, if there are several.
         let scoped = |mut target: Target, is_own: &dyn Fn(&Declaration) -> bool| {
-            let available = self.available(document, offset, &self.angular_scope(document, offset));
+            let available =
+                self.available(document, offset, &self.angular_scope(document, offset, None));
             let own = only(&available, is_own);
             if own.is_some_and(|own| matches!(own.origin, Origin::Package(_))) {
                 return Err(IN_PACKAGE.to_string());
@@ -787,7 +788,7 @@ impl Workspace {
             let member = member.cloned();
             found.push((source, member));
         }
-        let scope = self.angular_scope(document, offset);
+        let scope = self.angular_scope(document, offset, None);
         let available = self.available(document, offset, &scope);
         let is_packaged = available.iter().any(|package| {
             matches!(package.origin, Origin::Package(_))
@@ -926,7 +927,8 @@ impl Workspace {
             let template = document.path.rsplit_once('.').map(|(stem, _)| format!("{stem}.html"));
             let template = template.and_then(|path| self.document(&path));
             let found = template.and_then(|template| {
-                let available = self.available(&template, 0, &self.angular_scope(&template, 0));
+                let available =
+                    self.available(&template, 0, &self.angular_scope(&template, 0, None));
                 only(&available, &is_own).map(|own| own.class == *class && own.file == *path)
             });
             found.ok_or_else(|| refused.clone())

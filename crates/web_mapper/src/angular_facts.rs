@@ -22,6 +22,10 @@ pub struct AngularFacts {
     pub exports: Vec<(String, AngularItem)>,
     /// The modules of `export * from`.
     pub reexported: Vec<String>,
+    /// Those of them from which it has only types: `export type * from`.
+    pub type_modules: Vec<String>,
+    /// The names of exports that are only types. The types of packages can lead to classes through these.
+    pub types: Vec<String>,
     /// The constants that are strings.
     pub texts: Vec<(String, String)>,
     /// The classes that are none of Angular's.
@@ -164,6 +168,27 @@ pub fn facts(file: P<SourceFile>) -> AngularFacts {
     facts
 }
 
+/// The object in the `@Component` or `@NgModule` of a class and, if it has `imports`, the list. None if another item
+/// cannot be added to them there, as some of it is written elsewhere.
+pub fn imports_of(
+    file: P<SourceFile>,
+    class: &str,
+) -> Option<(P<SyntaxNode>, Option<P<SyntaxNode>>)> {
+    let mut classes = classes(file);
+    let class = classes.find(|own| own.name().is_some_and(|name| name.text() == class))?;
+    let mut decorators = class.modifier_nodes().iter().filter_map(|&node| decorator(node));
+    let (_, call) = decorators.find(|(name, _)| matches!(*name, "Component" | "NgModule"))?;
+    let options = bare(*call.arguments().first()?);
+    if !is_plain(options) {
+        return None;
+    }
+    if property(options, "imports").is_none() {
+        return Some((options, None));
+    }
+    let list = bare(option(options, "imports")?);
+    (list.kind() == SyntaxKind::ArrayLiteralExpression).then_some((options, Some(list)))
+}
+
 /// Whether a file has names of its own for what declares classes and inputs: `Input as Prop`, `ng.Input`.
 fn has_other_names(file: P<SourceFile>) -> bool {
     file.statements().nodes().iter().any(|statement| {
@@ -204,7 +229,9 @@ fn add_exports(file: P<SourceFile>, statement: P<SyntaxNode>, facts: &mut Angula
                 .module_specifier()
                 .filter(|&module| ast::is_string_literal_like(module))
                 .map(|module| module.text().to_string());
+            let is_type = statement.is_type_only();
             let Some(clause) = statement.as_export_declaration().export_clause else {
+                facts.type_modules.extend(module.clone().filter(|_| is_type));
                 facts.reexported.extend(module);
                 return;
             };
@@ -224,6 +251,12 @@ fn add_exports(file: P<SourceFile>, statement: P<SyntaxNode>, facts: &mut Angula
                     },
                     None => named(file, source, None),
                 };
+                if is_type
+                    || specifier.is_type_only()
+                    || module.is_none() && is_type_import(file, source)
+                {
+                    facts.types.push(name.text().to_string());
+                }
                 facts.exports.push((name.text().to_string(), item));
             }
         }
@@ -256,6 +289,24 @@ fn add_exports(file: P<SourceFile>, statement: P<SyntaxNode>, facts: &mut Angula
         }
         _ => {}
     }
+}
+
+/// Whether a name of the file is imported as a type.
+fn is_type_import(file: P<SourceFile>, local: &str) -> bool {
+    file.statements().nodes().iter().any(|statement| {
+        let clause = match statement.kind() {
+            SyntaxKind::ImportDeclaration => statement.import_clause(),
+            _ => None,
+        };
+        let is_local = |own: &P<SyntaxNode>| own.name().is_some_and(|name| name.text() == local);
+        clause.is_some_and(|clause| {
+            let bindings = clause.as_import_clause().named_bindings;
+            let named = bindings.filter(|own| own.kind() == SyntaxKind::NamedImports);
+            let mut named = named.map_or(&[][..], |own| own.elements()).iter();
+            named.any(|own| is_local(own) && (clause.is_type_only() || own.is_type_only()))
+                || clause.is_type_only() && is_local(&clause)
+        })
+    })
 }
 
 /// The variables at the top of a file.
@@ -370,7 +421,9 @@ fn add(file: P<SourceFile>, node: P<SyntaxNode>, result: &mut Vec<AngularItem>, 
         SyntaxKind::CallExpression => {
             let callee = node.expression();
             let is_forward = callee.is_some_and(|callee| {
-                callee.kind() == SyntaxKind::Identifier && callee.text() == "forwardRef"
+                let is_core = |name| matches!(named(file, name, None), AngularItem::Imported { module, name, .. } if module == "@angular/core" && name == "forwardRef");
+                callee.kind() == SyntaxKind::Identifier
+                    && (callee.text() == "forwardRef" || is_core(callee.text()))
             });
             if !is_forward {
                 push(result, callee.map_or(AngularItem::Unknown, |callee| method(file, callee)));

@@ -13,7 +13,7 @@ use crate::document::Document;
 use crate::rename::offsets;
 
 /// Of the problems that the type checker does not find.
-const SOURCE: &str = "angular";
+pub const SOURCE: &str = "angular";
 
 /// `noPropertyAccessFromIndexSignature`, which templates have no other way to satisfy.
 const INDEX_SIGNATURE: i32 = 4111;

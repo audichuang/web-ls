@@ -118,12 +118,6 @@ impl Project<'_> {
         component::interface(self.ctx, self.ls, self.uri, position)
     }
 
-    /// The text of a file of the program, with the edits that are not saved.
-    pub fn text(&self, path: &str) -> Option<&'static str> {
-        let (program, _) = self.ls.get_program_and_file(self.uri);
-        Some(program.get_source_file(path)?.text())
-    }
-
     /// The components of packages that a tag can use, and whether there are more.
     pub fn components(
         &self,

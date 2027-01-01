@@ -11,7 +11,7 @@ git diff tsrs-upstream:vendor/tsrs main:vendor/tsrs   # all patches
 They add:
 
 1. more public items in `tsrs_ls` and `tsrs_lsproto`
-2. `tsrs_ls::importable`: a query of the auto-import index
+2. `tsrs_ls::importable`: a query of the auto-import index, and the path that an automatic import has for a file
 3. `tsrs_lint::engine::lint_program_file`
 4. `tsrs_contentmapper::BuiltinContentMappers`: mappers that run inside the process, and may depend on the configuration of
    the project (`SourceFileParseOptions::mapper_options`, which is in the keys of the parse caches)

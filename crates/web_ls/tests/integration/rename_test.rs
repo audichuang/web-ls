@@ -717,7 +717,13 @@ fn classes_that_are_imported_or_exported_twice() {
     let page = format!(
         "import {{ Card as Legacy }} from './a'\n{own}@Component({{ imports: [Card], template: '<app-c/*|*/ard/>' }})\nexport class Page {{ previous?: Legacy }}\n"
     );
-    assert!(rename(&angular(&[("a.ts", &own), ("b.ts", &page)]), "app-tile").is_err());
+    assert_eq!(
+        rename(&angular(&[("a.ts", &own), ("b.ts", &page)]), "app-tile").unwrap(),
+        [
+            "b.ts: @Component({ imports: [Card], template: '<app-tile/>' })",
+            "b.ts: @Component({ selector: 'app-tile', template: '' })",
+        ]
+    );
     // Two components of a test use one class each.
     let test = "import { Component } from '@angular/core'\nimport { Card as First } from './a'\nimport { Card as Second } from './b'\n@Component({ imports: [First], template: '<app-card/>' })\nclass A {}\n@Component({ imports: [Second], template: '<app-card/>' })\nclass B {}\n";
     let files = [("a.ts", &*first), ("b.ts", &*own), ("both.spec.ts", test)];
@@ -874,24 +880,27 @@ fn members_in_the_bindings_of_the_host() {
 
 #[test]
 fn inputs_that_directives_of_packages_have_too() {
-    let run = |member: &str, html: &str| {
+    let run = |all: &str, member: &str, html: &str| {
         let parts = format!(
             "{HEAD}@Component({{ selector: 'app-item', template: '', standalone: false }})\nexport class Item {{ @Input() {member} = '' }}\n"
         );
         let page = format!(
-            "{HEAD}import {{ NgModule }} from '@angular/core'\nimport {{ Item }} from './parts'\nimport {{ KitLink }} from 'kit'\n@Component({{ templateUrl: './page.html', standalone: false }})\nexport class Page {{}}\nconst ALL = [Item, Page]\n@NgModule({{ imports: [KitLink], declarations: ALL }})\nexport class All {{}}\n"
+            "{HEAD}import {{ NgModule }} from '@angular/core'\nimport {{ Item }} from './parts'\nimport {{ KitLink }} from 'kit'\n@Component({{ templateUrl: './page.html', standalone: false }})\nexport class Page {{}}\nconst ALL = {all}\n@NgModule({{ imports: [KitLink], declarations: ALL }})\nexport class All {{}}\n"
         );
         let files = [("parts.ts", &*parts), ("page.ts", &*page), ("page.html", html)];
         rename(&angular(&files), "other")
     };
-    // It is not known what the module declares, so the directive can be there.
-    let refused = run("kit/*|*/Link", "<app-item kitLink=\"/\" />\n").unwrap_err();
+    let list = "[Item, Page]";
+    let refused = run(list, "kit/*|*/Link", "<app-item kitLink=\"/\" />\n").unwrap_err();
     assert!(refused.contains("belongs to a package"), "{refused}");
-    // One that only its selector connects with the attribute.
-    let refused = run("kit/*|*/Mark", "<app-item kitMark=\"/\" />\n").unwrap_err();
+    // The module does not import this one.
+    assert_eq!(run(list, "kit/*|*/Mark", "<app-item kitMark=\"/\" />\n").unwrap().len(), 2);
+    // It is not known what the module declares, so the directive can be there.
+    let unknown = "pick(Item, Page)";
+    let refused = run(unknown, "kit/*|*/Mark", "<app-item kitMark=\"/\" />\n").unwrap_err();
     assert!(refused.contains("belongs to a package"), "{refused}");
     // An input of a package's component is not on this element.
-    assert_eq!(run("si/*|*/ze", "<app-item size=\"1\" />\n").unwrap().len(), 2);
+    assert_eq!(run(unknown, "si/*|*/ze", "<app-item size=\"1\" />\n").unwrap().len(), 2);
 }
 
 #[test]

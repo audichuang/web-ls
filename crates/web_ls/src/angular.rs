@@ -4,20 +4,20 @@
 use std::sync::{Arc, Mutex};
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use tsrs_compiler::Program;
 use tsrs_core::json::{self, Value};
 use tsrs_core::tspath;
-use tsrs_ls::autoimport::Export;
 use tsrs_ls::lsconv::file_name_to_document_uri;
-use tsrs_lsproto::{self as lsproto, Json};
+use tsrs_lsproto as lsproto;
 use web_index::is_plain_script;
-use web_mapper::AngularItem;
+use web_mapper::{AngularItem, AngularSelector};
 use web_syntax::Span;
 use web_syntax::markup::{self, Language};
 
 use crate::Workspace;
 use crate::document::Document;
-use crate::imports::{Imports, append, imports, quote_of, relative_path};
-use crate::project::{Project, dependencies};
+use crate::imports::imports;
+use crate::project::{dependencies, package_of};
 
 pub mod rename;
 
@@ -32,17 +32,18 @@ pub struct Selector {
 }
 
 /// Where a class can be imported from.
-#[derive(Debug)]
-enum Origin {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Origin {
     File(Box<str>),
     Package(Box<str>),
 }
 
-/// A component or a directive.
-#[derive(Debug)]
+/// A component, a directive or a pipe.
 pub struct Declaration {
     class: String,
     pub selectors: Vec<Selector>,
+    /// The same with all that Angular looks at.
+    pub matched_by: Vec<AngularSelector>,
     pub inputs: Vec<String>,
     pub outputs: Vec<String>,
     /// Whether it renders the element it is on as a template: `*name`.
@@ -53,10 +54,25 @@ pub struct Declaration {
     /// The name of a pipe. Pipes have no selectors.
     pub pipe: Option<String>,
     /// The `imports` of a component.
-    imports: Vec<String>,
+    imports: Vec<Link>,
     origin: Origin,
     /// Where it is declared.
     file: Box<str>,
+    export: Exported,
+    /// The class that it extends.
+    parent: Vec<Link>,
+    /// The names of the inputs of its host directives.
+    host_inputs: Vec<String>,
+    /// Whether it can have inputs that are not known here.
+    is_open: bool,
+}
+
+/// How the file that declares a class exports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Exported {
+    Named,
+    Default,
+    No,
 }
 
 /// Whether components are standalone if they do not say so, by the types of `@angular/core`: this function is as new as
@@ -67,23 +83,72 @@ pub fn is_standalone_by_default(core: &str) -> bool {
 
 #[derive(Default)]
 struct Facts {
+    /// What the files `export * from`: the paths of both like in `Link`.
+    reexported: Vec<(String, Vec<String>)>,
     declarations: Vec<Arc<Declaration>>,
     /// The files that components name in `templateUrl`.
     templates: Vec<(String, Arc<Declaration>)>,
-    modules: Vec<Module>,
+    modules: Vec<Arc<Module>>,
 }
 
 /// A module, or another name for classes: a list of them, or an alias.
-struct Module {
+pub struct Module {
     name: String,
-    declarations: Vec<String>,
-    imports: Vec<String>,
-    exports: Vec<String>,
+    /// Whether it is an `NgModule`.
+    is_module: bool,
+    /// Whether it is only another name for others.
+    is_alias: bool,
+    declarations: Vec<Link>,
+    imports: Vec<Link>,
+    exports: Vec<Link>,
+    origin: Origin,
+    file: Box<str>,
+    export: Exported,
 }
 
-/// What has no name, such as `...shared`, stays as something that nothing declares: what it stands for is not known.
-fn names(items: &[AngularItem]) -> Vec<String> {
-    items.iter().map(|item| item.name().unwrap_or("...").to_string()).collect()
+/// What an item of a list names.
+struct Link {
+    /// The name that it has in the module.
+    name: String,
+    /// The name of it if the module is not found.
+    local: String,
+    /// The path of the module without its extension, or the name of a package's.
+    module: String,
+    /// Whether it is a name in the file itself, exported or not.
+    is_own: bool,
+}
+
+/// A module that a file names, like in `Link`.
+fn module_of(path: &str, name: &str) -> String {
+    if name.starts_with('.') {
+        stem(&tspath::resolve_path(&tspath::get_directory_path(path), &[name])).to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+fn links(path: &str, items: &[AngularItem]) -> Vec<Link> {
+    let link = |mut item: &AngularItem| {
+        while let AngularItem::Call(module, _) = item {
+            item = module;
+        }
+        // What has no name, such as `...shared`, is something that nothing declares.
+        let local = item.name().unwrap_or("...").to_string();
+        match item {
+            AngularItem::Imported { module, name, .. } => {
+                Link { name: name.clone(), local, module: module_of(path, module), is_own: false }
+            }
+            _ => Link { name: local.clone(), local, module: stem(path).to_string(), is_own: true },
+        }
+    };
+    items.iter().map(link).collect()
+}
+
+/// The path of a module without what an import of it can leave out.
+fn stem(path: &str) -> &str {
+    let extensions = [".d.ts", ".d.mts", ".ts", ".mts", ".js", ".mjs"];
+    let stem = extensions.iter().find_map(|extension| path.strip_suffix(extension)).unwrap_or(path);
+    stem.strip_suffix("/index").unwrap_or(stem)
 }
 
 /// The packages of a project, as long as its manifests are the same.
@@ -155,37 +220,73 @@ impl Facts {
     /// Adds what a file declares.
     fn add(&mut self, path: &str, text: &str, origin: impl Fn() -> Origin) {
         let found = web_mapper::angular_facts(path, text);
-        self.modules.extend(found.groups.iter().map(|group| Module {
-            name: group.name.clone(),
-            declarations: names(&group.declarations),
-            imports: names(&group.imports),
-            exports: names(&group.exports),
+        // Lists cannot use what is only a type.
+        let exports = || found.exports.iter().filter(|(name, _)| !found.types.contains(name));
+        let exported = |name: &str| {
+            let is_own = |item: &AngularItem| matches!(item, AngularItem::Own(own) if own == name);
+            let mut aliases = exports().filter(|(_, item)| is_own(item));
+            match aliases.clone().any(|(alias, _)| alias == name) {
+                true => Exported::Named,
+                false if aliases.any(|(alias, _)| alias == "default") => Exported::Default,
+                false => Exported::No,
+            }
+        };
+        self.modules.extend(found.groups.iter().map(|group| {
+            Arc::new(Module {
+                name: group.name.clone(),
+                is_module: group.is_module,
+                is_alias: false,
+                declarations: links(path, &group.declarations),
+                imports: links(path, &group.imports),
+                exports: links(path, &group.exports),
+                origin: origin(),
+                file: path.into(),
+                export: exported(&group.name),
+            })
         }));
-        for (alias, item) in &found.exports {
-            if alias != "default"
-                && let Some(name) = item.name().filter(|name| name != alias)
-            {
-                self.modules.push(Module {
+        for (alias, item) in exports() {
+            if !matches!(item, AngularItem::Own(name) if name == alias) {
+                self.modules.push(Arc::new(Module {
                     name: alias.clone(),
+                    is_module: false,
+                    is_alias: true,
                     declarations: Vec::new(),
                     imports: Vec::new(),
-                    exports: vec![name.to_string()],
-                });
+                    exports: links(path, std::slice::from_ref(item)),
+                    origin: origin(),
+                    file: path.into(),
+                    export: Exported::Named,
+                }));
             }
+        }
+        if !found.reexported.is_empty() {
+            let modules = found.reexported.iter().filter(|own| !found.type_modules.contains(own));
+            let modules = modules.map(|module| module_of(path, module));
+            self.reexported.push((stem(path).to_string(), modules.collect()));
         }
         // Those with this letter are not for others.
         for class in found.classes.into_iter().filter(|class| !class.name.starts_with('ɵ')) {
             let selectors = class.selectors.iter().filter_map(Selector::of).collect();
             let declaration = Arc::new(Declaration {
+                export: exported(&class.name),
+                parent: links(path, class.parent.as_slice()),
+                host_inputs: class
+                    .hosts
+                    .into_iter()
+                    .flat_map(|host| host.inputs)
+                    .map(|(public, _)| public)
+                    .collect(),
+                is_open: class.is_open,
                 class: class.name,
                 selectors,
+                matched_by: class.selectors,
                 inputs: class.inputs.into_iter().map(|(public, _)| public).collect(),
                 outputs: class.outputs,
                 is_structural: class.is_structural,
                 is_standalone: class.is_standalone,
                 is_component: class.is_component,
                 pipe: class.pipe,
-                imports: names(&class.imports),
+                imports: links(path, &class.imports),
                 origin: origin(),
                 file: path.into(),
             });
@@ -208,25 +309,6 @@ pub fn is_commented(text: &str, at: usize) -> bool {
         || before
             .rsplit_once("/*")
             .is_some_and(|(before, comment)| !comment.contains("*/") && is_start(before))
-}
-
-/// Where the value of a property of an object literal starts.
-fn property(object: &str, name: &str) -> Option<usize> {
-    object.match_indices(name).find_map(|(at, _)| {
-        let is_start = object[..at]
-            .ends_with(|c: char| c.is_whitespace() || matches!(c, '{' | ','))
-            && !is_commented(object, at);
-        let after = &object[at + name.len()..];
-        let value = after.trim_start().strip_prefix(':')?.trim_start();
-        is_start.then_some(object.len() - value.len())
-    })
-}
-
-/// The span of a list of an object literal, without its brackets.
-fn list(object: &str, name: &str) -> Option<(usize, usize)> {
-    let start = property(object, name)?;
-    let items = balanced(object[start..].strip_prefix('[')?)?;
-    Some((start + 1, start + 1 + items.len()))
 }
 
 fn class_after(text: &str) -> &str {
@@ -256,22 +338,296 @@ fn type_files(manifest: &Value, files: &mut Vec<String>) {
 pub struct Scope {
     pub available: Vec<Arc<Declaration>>,
     pub importable: Vec<Arc<Declaration>>,
-    /// The script of the component, and its class.
-    component: String,
-    /// The class of the component.
-    class: String,
+    /// The file and the class of the component.
+    pub own: (Box<str>, String),
+    /// The modules that seem to declare it, or none if it is standalone.
+    pub owners: Vec<(Box<str>, String)>,
+    /// The modules that export a declaration or another module, by the address of that.
+    exporters: FxHashMap<usize, Vec<Arc<Module>>>,
+    /// Whether components are standalone if they do not say so.
+    is_standalone: bool,
+    /// All that there is.
+    facts: Vec<Arc<Facts>>,
     /// Whether all that the component imports is known. Otherwise more can be available.
     pub is_complete: bool,
+}
+
+/// What a list has.
+enum Entry<'a> {
+    Declaration(&'a Arc<Declaration>),
+    Module(&'a Arc<Module>),
+}
+
+/// The declarations and modules of a project and its packages.
+#[derive(Default)]
+pub struct Entries<'a> {
+    by_name: FxHashMap<&'a str, Vec<Entry<'a>>>,
+    /// What files `export * from`.
+    reexported: FxHashMap<&'a str, &'a [String]>,
+    /// The other names under which files export a class, by its name.
+    aliases: FxHashMap<&'a str, Vec<&'a str>>,
+}
+
+impl Entry<'_> {
+    fn origin(&self) -> (&Origin, &str) {
+        match self {
+            Entry::Declaration(own) => (&own.origin, &own.file),
+            Entry::Module(own) => (&own.origin, &own.file),
+        }
+    }
+
+    /// Whether it is another name for others, and how its file exports it.
+    fn export(&self) -> (bool, Exported) {
+        match self {
+            Entry::Declaration(own) => (false, own.export),
+            Entry::Module(own) => (own.is_alias, own.export),
+        }
+    }
+}
+
+impl<'a> Entries<'a> {
+    fn new(all: impl Iterator<Item = &'a Arc<Facts>>) -> Self {
+        let mut entries = Entries::default();
+        for facts in all {
+            let reexported = facts.reexported.iter().map(|(file, modules)| (&**file, &**modules));
+            entries.reexported.extend(reexported);
+            for own in &facts.declarations {
+                entries.by_name.entry(&own.class).or_default().push(Entry::Declaration(own));
+            }
+            for own in &facts.modules {
+                entries.by_name.entry(&own.name).or_default().push(Entry::Module(own));
+                if own.is_alias && own.export == Exported::Named {
+                    for link in own.exports.iter().filter(|link| link.local != own.name) {
+                        entries.aliases.entry(&link.local).or_default().push(&own.name);
+                    }
+                }
+            }
+        }
+        entries
+    }
+
+    /// What a link leads to. Modules in different files can have the same name, and short names of what the files of a
+    /// package share are used again in each: the file decides. If it is not known, such as with `paths`, it is all with the
+    /// name in the same package or in the project.
+    fn find(&self, link: &Link) -> Vec<&Entry<'a>> {
+        let exact = self.find_in_file(link);
+        if !exact.is_empty() {
+            return exact;
+        }
+        let named = self.by_name.get(&*link.local).map_or(&[][..], |own| own).iter();
+        let package = match link.module.rsplit_once("/node_modules/") {
+            Some((_, path)) => Some(package_of(path)),
+            None if link.module.starts_with('/') => None,
+            None => Some(package_of(&link.module)),
+        };
+        let is_of = |own: &&Entry, package: Option<&str>| match own.origin().0 {
+            Origin::Package(name) => package == Some(&**name),
+            Origin::File(_) => package.is_none(),
+        };
+        let of_package: Vec<_> = named.clone().filter(|own| is_of(own, package)).collect();
+        // `@app/card` can be a path of the project.
+        if of_package.is_empty() && !link.module.starts_with('/') {
+            return named.filter(|own| is_of(own, None)).collect();
+        }
+        of_package
+    }
+
+    /// What the file of a link has, or those that it exports all from.
+    fn find_in_file(&self, link: &Link) -> Vec<&Entry<'a>> {
+        let named = self.by_name.get(&*link.name).map_or(&[][..], |own| own).iter();
+        let mut files = vec![&*link.module];
+        let mut at = 0;
+        while let Some(&file) = files.get(at) {
+            let is_named = |own: &&Entry| {
+                let (is_alias, export) = own.export();
+                let is_visible = if link.is_own { !is_alias } else { export == Exported::Named };
+                let (origin, path) = own.origin();
+                // Packages export what their other entry points have by the name of those.
+                let is_there = match origin {
+                    Origin::Package(name) if !file.starts_with('/') => **name == *package_of(file),
+                    _ => stem(path) == file,
+                };
+                is_there && is_visible
+            };
+            let found: Vec<_> = named.clone().filter(is_named).collect();
+            // `export *` leaves this one out.
+            if !found.is_empty() || link.is_own || link.name == "default" {
+                return found;
+            }
+            at += 1;
+            for module in self.reexported.get(file).copied().unwrap_or_default() {
+                if !files.contains(&&**module) {
+                    files.push(module);
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    /// Whether a declaration has an input, its own or of a class that it extends or a host directive.
+    pub fn has_input(&self, declaration: &Declaration, name: &str) -> bool {
+        let mut queue = vec![declaration];
+        let mut seen: FxHashSet<usize> = FxHashSet::default();
+        let token = format!("[{name}]");
+        while let Some(own) = queue.pop() {
+            if !seen.insert(std::ptr::from_ref(own).addr()) {
+                continue;
+            }
+            // Its selector says enough if its inputs cannot be read.
+            let is_named = || own.matched_by.iter().any(|one| one.tokens.contains(&token));
+            if own.inputs.iter().chain(&own.host_inputs).any(|input| input == name)
+                || own.is_open && is_named()
+            {
+                return true;
+            }
+            for entry in own.parent.iter().flat_map(|link| self.find(link)) {
+                if let Entry::Declaration(parent) = entry {
+                    queue.push(parent);
+                }
+            }
+        }
+        false
+    }
+
+    /// The names that files could export a class under, its own first.
+    pub fn names(&self, class: &'a str) -> Vec<&'a str> {
+        let mut names = vec![class];
+        let mut at = 0;
+        while let Some(name) = names.get(at) {
+            for other in self.aliases.get(name).into_iter().flatten() {
+                if !names.contains(other) {
+                    names.push(other);
+                }
+            }
+            at += 1;
+        }
+        names
+    }
+
+    /// Whether what a module exports is known without the program. A name behind `paths` can be that of several classes.
+    pub fn is_clear(&self, way: &Way) -> bool {
+        let named = self.by_name.get(way.class).into_iter().flatten();
+        named.filter(|own| own.origin().1 == way.file).all(|own| match own {
+            Entry::Module(own) => own
+                .exports
+                .iter()
+                .all(|link| !self.find_in_file(link).is_empty() || self.find(link).len() < 2),
+            Entry::Declaration(_) => true,
+        })
+    }
+
+    /// Whether a file seems to export the class of a way under a name, as a value. The program knows better, if it has the
+    /// file.
+    pub fn has(&self, file: &str, name: &str, way: &Way) -> bool {
+        // The files of a package can go through a link.
+        let split = |path| str::rsplit_once(path, "/node_modules/");
+        let path = match (split(way.file), split(file)) {
+            (Some((directory, _)), Some((_, inside))) => {
+                format!("{directory}/node_modules/{inside}")
+            }
+            _ => file.to_string(),
+        };
+        let name = name.to_string();
+        let module = stem(&path).to_string();
+        let link = Link { local: name.clone(), name, module, is_own: false };
+        !self.find_in_file(&link).is_empty()
+            && self.all_of(std::slice::from_ref(&link)).into_iter().any(|own| {
+                let class = match own {
+                    Entry::Declaration(own) => &own.class,
+                    Entry::Module(own) => &own.name,
+                };
+                class == way.class && own.origin().1 == way.file
+            })
+    }
+
+    /// What a list has, with what is in lists that are constants.
+    fn all_of<'l>(&'l self, links: &'l [Link]) -> Vec<&'l Entry<'a>> {
+        let mut queue: Vec<&Link> = links.iter().collect();
+        let mut lists: FxHashSet<usize> = FxHashSet::default();
+        let mut found = Vec::new();
+        while let Some(link) = queue.pop() {
+            for entry in self.find(link) {
+                match entry {
+                    Entry::Module(list) if !list.is_module => {
+                        if lists.insert(Arc::as_ptr(list).addr()) {
+                            queue.extend(&list.exports);
+                        }
+                    }
+                    _ => found.push(entry),
+                }
+            }
+        }
+        found
+    }
+}
+
+/// One way to get a declaration into a scope: the class to import, which is its own or that of a module.
+#[derive(Clone, Copy)]
+pub struct Way<'a> {
+    pub class: &'a str,
+    pub file: &'a str,
+    pub origin: &'a Origin,
+    pub export: Exported,
+    /// The place in the list of the module that this one exports, if it is not for the declaration itself. It is only
+    /// needed if that one cannot be imported.
+    pub instead_of: Option<usize>,
+}
+
+impl Way<'_> {
+    /// Whether the class is one that a package has only for its own, like those that `FormsModule` exports.
+    pub fn is_internal(&self) -> bool {
+        self.class.starts_with('ɵ')
+    }
+}
+
+impl Scope {
+    pub fn entries(&self) -> Entries<'_> {
+        Entries::new(self.facts.iter())
+    }
+
+    /// The ways to import a declaration, the most direct first.
+    pub fn ways<'a>(&'a self, declaration: &'a Declaration) -> Vec<Way<'a>> {
+        let mut ways = Vec::new();
+        if declaration.is_standalone.unwrap_or(self.is_standalone) {
+            let Declaration { class, file, origin, export, .. } = declaration;
+            ways.push(Way { class, file, origin, export: *export, instead_of: None });
+        }
+        let mut seen: FxHashSet<usize> = FxHashSet::default();
+        let mut queue = vec![(std::ptr::from_ref(declaration).addr(), None)];
+        let mut at = 0;
+        while let Some(&(address, instead_of)) = queue.get(at) {
+            at += 1;
+            for module in self.exporters.get(&address).into_iter().flatten() {
+                let address = Arc::as_ptr(module).addr();
+                if !seen.insert(address) {
+                    continue;
+                }
+                let Module { name, file, origin, export, .. } = &**module;
+                if !self.owners.iter().any(|own| own.0 == *file && own.1 == *name) {
+                    queue.push((address, Some(ways.len())));
+                    ways.push(Way { class: name, file, origin, export: *export, instead_of });
+                }
+            }
+        }
+        ways
+    }
 }
 
 impl Workspace {
     fn scripts(&self) -> Vec<Arc<Facts>> {
         let read = |path: &str| {
             let text = self.index.text(path)?;
-            memchr::memmem::find(text.as_bytes(), b"@angular/")?;
+            // Other files can lead to those that have it.
+            let has = |part: &str| memchr::memmem::find(text.as_bytes(), part.as_bytes()).is_some();
+            let has_list = || has("export const") && has("[");
+            if !has("@angular/") && !has("export *") && !has("export {") && !has_list() {
+                return None;
+            }
             let mut facts = Facts::default();
             facts.add(path, &text, || Origin::File(path.into()));
-            let is_empty = facts.declarations.is_empty() && facts.modules.is_empty();
+            let is_empty = facts.declarations.is_empty()
+                && facts.modules.is_empty()
+                && facts.reexported.is_empty();
             (!is_empty).then(|| Arc::new(facts))
         };
         let paths = self.index.plain_scripts();
@@ -395,8 +751,14 @@ impl Workspace {
         installed
     }
 
-    /// What the component of a template has in its scope, and what it could import.
-    pub(crate) fn angular_scope(&self, document: &Document, offset: u32) -> Scope {
+    /// What the component of a template has in its scope, and what it could import. Of several components of a template
+    /// file it is the one that the problems are about if there is a program.
+    pub(crate) fn angular_scope(
+        &self,
+        document: &Document,
+        offset: u32,
+        program: Option<&'static Program>,
+    ) -> Scope {
         let template = &*document.path;
         let component =
             format!("{}.ts", template.trim_end_matches(".html").trim_end_matches(".ts"));
@@ -416,195 +778,89 @@ impl Workspace {
                 && class.is_none_or(|class| class == declaration.class)
         };
         // A template file belongs to the component that names it, wherever that is.
-        let named = if document.inline.is_none() { self.component_of(template) } else { None };
-        let own = named
-            .or_else(|| scripts.iter().flat_map(|facts| &facts.declarations).find(is_own).cloned());
+        let owner = program
+            .filter(|_| document.inline.is_none())
+            .and_then(|program| self.angular_reader(program).owner(template, &mut None));
+        let mut declarations = scripts.iter().flat_map(|facts| &facts.declarations);
+        let own = if let Some((file, class)) = owner {
+            declarations.find(|own| *own.file == *file.file_name() && own.class == class).cloned()
+        } else {
+            let named = if document.inline.is_none() { self.component_of(template) } else { None };
+            named.or_else(|| declarations.find(is_own).cloned())
+        };
         let Some(own) = own else {
             return Scope::default();
         };
         let Origin::File(component) = &own.origin else {
             return Scope::default();
         };
-        let is_standalone = |declaration: &Declaration| {
-            let by_default = installed.is_standalone.unwrap_or(true);
-            declaration.is_standalone.unwrap_or(by_default)
+        let entries = Entries::new(all());
+        let declares = |module: &&Arc<Module>| {
+            let mut declared = entries.all_of(&module.declarations).into_iter();
+            declared
+                .any(|entry| matches!(entry, Entry::Declaration(found) if Arc::ptr_eq(found, &own)))
         };
-
-        // Modules in different files can have the same name. What any of them exports can be available.
-        let mut modules: FxHashMap<&str, Vec<&Module>> = FxHashMap::default();
-        for module in all().flat_map(|facts| &facts.modules) {
-            modules.entry(&module.name).or_default().push(module);
-        }
-        let owner = scripts
-            .iter()
-            .flat_map(|facts| &facts.modules)
-            .find(|module| module.declarations.contains(&own.class));
-        let mut queue: Vec<&str> = match owner {
-            Some(module) => {
-                module.declarations.iter().chain(&module.imports).map(String::as_str).collect()
-            }
-            None => own.imports.iter().map(String::as_str).collect(),
+        let by_default = installed.is_standalone.unwrap_or(true);
+        let is_standalone = own.is_standalone.unwrap_or(by_default);
+        let modules = scripts.iter().flat_map(|facts| &facts.modules);
+        let owners: Vec<&Arc<Module>> = modules
+            .filter(|module| !is_standalone && module.is_module && declares(module))
+            .collect();
+        let mut queue: Vec<&Link> = match owners.first() {
+            Some(module) => module.declarations.iter().chain(&module.imports).collect(),
+            None => own.imports.iter().collect(),
         };
-        let mut names: FxHashSet<&str> = queue.iter().copied().collect();
-        while let Some(name) = queue.pop() {
-            for exported in
-                modules.get(name).into_iter().flatten().flat_map(|module| &module.exports)
-            {
-                if names.insert(exported) {
-                    queue.push(exported);
+        let mut seen: FxHashSet<usize> = FxHashSet::default();
+        let mut is_complete = true;
+        while let Some(link) = queue.pop() {
+            let found = entries.find(link);
+            is_complete &= !found.is_empty();
+            for entry in found {
+                match entry {
+                    Entry::Declaration(found) => {
+                        seen.insert(Arc::as_ptr(found).addr());
+                    }
+                    Entry::Module(found) => {
+                        if seen.insert(Arc::as_ptr(found).addr()) {
+                            queue.extend(&found.exports);
+                        }
+                    }
                 }
             }
         }
 
-        let is_known = |name: &&str| {
-            modules.contains_key(*name)
-                || all().any(|facts| facts.declarations.iter().any(|own| own.class == **name))
-        };
         // Without a module that declares it a component that is not standalone is not known yet.
-        let is_certain = owner.is_some()
+        let is_certain = !owners.is_empty()
             || own.is_standalone == Some(true)
             || installed.is_standalone == Some(true) && own.is_standalone.is_none();
-        let mut scope = Scope {
-            component: component.to_string(),
-            class: own.class.clone(),
-            is_complete: is_certain && names.iter().all(is_known),
-            ..Default::default()
-        };
-        let can_import = owner.is_none() && is_standalone(&own);
+        let mut scope = Scope { is_standalone: by_default, ..Default::default() };
+        scope.is_complete = is_certain && is_complete;
+        scope.facts = all().cloned().collect();
+        scope.own = (component.clone(), own.class.clone());
+        scope.owners = owners.iter().map(|own| (own.file.clone(), own.name.clone())).collect();
+        for module in all().flat_map(|facts| &facts.modules).filter(|module| module.is_module) {
+            for entry in entries.all_of(&module.exports) {
+                let address = match entry {
+                    Entry::Declaration(found) => Arc::as_ptr(found).addr(),
+                    Entry::Module(found) => Arc::as_ptr(found).addr(),
+                };
+                scope.exporters.entry(address).or_default().push(Arc::clone(module));
+            }
+        }
+        let can_import = is_standalone || !owners.is_empty();
         for declaration in all().flat_map(|facts| &facts.declarations) {
-            if names.contains(declaration.class.as_str()) {
+            let address = Arc::as_ptr(declaration).addr();
+            if seen.contains(&address) {
                 scope.available.push(Arc::clone(declaration));
-            } else if can_import && is_standalone(declaration) && !Arc::ptr_eq(declaration, &own) {
+            } else if can_import
+                && !Arc::ptr_eq(declaration, &own)
+                && (declaration.is_standalone.unwrap_or(by_default)
+                    || scope.exporters.contains_key(&address))
+            {
                 scope.importable.push(Arc::clone(declaration));
             }
         }
         scope
-    }
-
-    /// The commands that import declarations into the component of the template, by class. There is none for a class
-    /// that its package does not export.
-    pub(crate) fn angular_imports(
-        &self,
-        project: &Project,
-        scope: &Scope,
-        wanted: &[&Declaration],
-    ) -> Result<FxHashMap<String, lsproto::Command>, lsproto::Error> {
-        let mut commands = FxHashMap::default();
-        let text = project.text(&scope.component).map(std::borrow::Cow::Borrowed);
-        let Some(text) = text else {
-            return Ok(commands);
-        };
-        let Some(document) = self.document_with_text(&scope.component, (*text).into()) else {
-            return Ok(commands);
-        };
-        let mut specifiers: FxHashMap<&str, String> = FxHashMap::default();
-        let mut packages: FxHashMap<&str, &str> = FxHashMap::default();
-        let directory = tspath::get_directory_path(&scope.component);
-        for declaration in wanted {
-            match &declaration.origin {
-                Origin::File(path) => {
-                    let path = path.strip_suffix(".ts").unwrap_or(path);
-                    specifiers.insert(&declaration.class, relative_path(&directory, path));
-                }
-                Origin::Package(package) => {
-                    packages.insert(&declaration.class, package);
-                }
-            }
-        }
-        if !packages.is_empty() {
-            let mut names: Vec<&str> = packages.keys().copied().collect();
-            names.sort_unstable();
-            let is_wanted = |export: &Export| {
-                packages.get(export.name()).is_some_and(|package| **package == *export.package_name)
-            };
-            let (found, _) = project.ls.importable_exports(
-                project.ctx,
-                project.uri,
-                &names,
-                true,
-                usize::MAX,
-                &is_wanted,
-            )?;
-            for export in found {
-                if let Some((class, _)) = packages.get_key_value(&*export.name) {
-                    specifiers.entry(class).or_insert(export.module_specifier);
-                }
-            }
-        }
-
-        // `imports` of the decorator.
-        let decorator = "@Component(";
-        let own = text.match_indices(decorator).find_map(|(at, _)| {
-            if is_commented(&text, at) {
-                return None;
-            }
-            let object = at + decorator.len();
-            let content = balanced(&text[object..])?;
-            (class_after(&text[object + content.len()..]) == scope.class)
-                .then_some((object, content))
-        });
-        let Some((object, content)) = own else {
-            return Ok(commands);
-        };
-        let registered = list(content, "imports");
-        let bound = imports(&text);
-        let importer = Imports::new(&text, quote_of(&text));
-        for declaration in wanted {
-            let class = &*declaration.class;
-            let Some(specifier) = specifiers.get(class) else {
-                continue;
-            };
-            let registration = if let Some((start, end)) = registered {
-                let Some((at, text)) = append(content, start, end, class) else {
-                    continue;
-                };
-                (object + at, text)
-            } else {
-                let Some(brace) = content.find('{') else {
-                    continue;
-                };
-                let after = &content[brace + 1..];
-                let space = &after[..after.len() - after.trim_start().len()];
-                let space = if space.is_empty() { " " } else { space };
-                (object + brace + 1, format!("{space}imports: [{class}],"))
-            };
-            let mut insertions = vec![registration];
-            let is_here =
-                matches!(&declaration.origin, Origin::File(path) if **path == *scope.component);
-            // A decorator cannot use a class that comes after it.
-            if is_here
-                && !text[..object]
-                    .match_indices("class ")
-                    .any(|(at, word)| identifier(&text[at + word.len()..]) == class)
-            {
-                continue;
-            }
-            if !is_here && !bound.iter().any(|(name, _)| *name == class) {
-                insertions.push(importer.add(class, specifier, true));
-            }
-            let edits: Vec<lsproto::TextEdit> = insertions
-                .into_iter()
-                .map(|(at, new_text)| lsproto::TextEdit {
-                    range: document.range(Span::new(at, at)),
-                    new_text,
-                })
-                .collect();
-            let uri = file_name_to_document_uri(&scope.component);
-            let edit = lsproto::WorkspaceEdit {
-                changes: Some(std::iter::once((uri, edits)).collect()),
-                ..Default::default()
-            };
-            commands.insert(
-                class.to_string(),
-                lsproto::Command {
-                    title: format!("Import {class} from {specifier}"),
-                    command: EDIT_COMMAND.to_string(),
-                    arguments: Some(vec![edit.to_json()]),
-                    ..Default::default()
-                },
-            );
-        }
-        Ok(commands)
     }
 }
 
@@ -625,7 +881,7 @@ impl<'a> Scopes<'a> {
         let template = inline.and_then(|(inline, _)| inline.at(offset)).map(|part| part.start);
         self.known
             .entry(template)
-            .or_insert_with(|| self.workspace.angular_scope(self.document, offset))
+            .or_insert_with(|| self.workspace.angular_scope(self.document, offset, None))
     }
 }
 
@@ -690,7 +946,7 @@ impl Workspace {
             return None;
         }
         let name = pipes(document).into_iter().find(|name| name.touches(offset))?;
-        let scope = self.angular_scope(document, offset);
+        let scope = self.angular_scope(document, offset, None);
         let declaration = scope
             .available
             .iter()
@@ -733,7 +989,7 @@ impl Workspace {
         if !is_tag && attribute.is_none() || is_tag && !tag.contains('-') {
             return None;
         }
-        let scope = self.angular_scope(document, offset);
+        let scope = self.angular_scope(document, offset, None);
         let mut packaged =
             scope.available.iter().filter(|own| matches!(own.origin, Origin::Package(_)));
         let found = match attribute.map(bare) {
@@ -793,7 +1049,7 @@ impl Workspace {
         if is_pipe.is_none() && is_tag.is_none_or(|element| !element.tag.text(text).contains('-')) {
             return None;
         }
-        let scope = self.angular_scope(document, offset);
+        let scope = self.angular_scope(document, offset, None);
         let declaration = scope.available.iter().find(is_wanted)?;
         Some((Arc::clone(declaration), self.class_location(declaration)?))
     }
@@ -916,6 +1172,11 @@ impl Workspace {
 }
 
 impl Declaration {
+    /// The file that declares it.
+    pub fn file(&self) -> &str {
+        &self.file
+    }
+
     pub fn class(&self) -> &str {
         &self.class
     }
