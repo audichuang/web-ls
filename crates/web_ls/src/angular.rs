@@ -17,6 +17,7 @@ use web_syntax::markup::{self, Language};
 use crate::Workspace;
 use crate::document::Document;
 use crate::imports::imports;
+use crate::lint::without_comments;
 use crate::project::{dependencies, package_of};
 
 /// The command of an item that also edits another file.
@@ -333,6 +334,25 @@ pub struct Scope {
     facts: Vec<Arc<Facts>>,
 }
 
+/// A project of an Nx workspace.
+#[derive(Clone, PartialEq, Eq)]
+struct NxProject {
+    directory: Arc<str>,
+    is_application: bool,
+}
+
+impl NxProject {
+    fn new(directory: &str, config: &Value) -> Option<Self> {
+        let Value::Object(members) = config else {
+            return None;
+        };
+        let Some(Value::String(kind)) = members.get("projectType") else {
+            return None;
+        };
+        Some(NxProject { directory: directory.into(), is_application: *kind == "application" })
+    }
+}
+
 /// What a list has.
 enum Entry<'a> {
     Declaration(&'a Arc<Declaration>),
@@ -562,6 +582,26 @@ impl Way<'_> {
 }
 
 impl Scope {
+    /// What to show with one of `importable`: its class, and its file with as many directories as tell it from another that
+    /// would look the same.
+    pub fn title(&self, declaration: &Declaration) -> String {
+        let Declaration { class, origin, .. } = declaration;
+        let mut shown = declaration.origin();
+        if let Origin::File(path) = origin {
+            let others = self.available.iter().chain(&self.importable).filter(|own| {
+                own.class == *class
+                    && own.origin != *origin
+                    && own.origin() == shown
+                    && own.has_name_of(declaration)
+            });
+            let others: Vec<&str> = others.map(|own| own.file()).collect();
+            let mut ends = path.rmatch_indices('/').map(|(at, _)| &path[at..]);
+            let end = ends.find(|end| !others.iter().any(|own| own.ends_with(end)));
+            shown = end.map_or(path, |end| &end[1..]);
+        }
+        format!("{class} ({shown})")
+    }
+
     pub fn entries(&self) -> Entries<'_> {
         Entries::new(self.facts.iter())
     }
@@ -811,7 +851,26 @@ impl Workspace {
         scope.facts = all().cloned().collect();
         scope.own = (component.clone(), own.class.clone());
         scope.owners = owners.iter().map(|own| (own.file.clone(), own.name.clone())).collect();
-        for module in all().flat_map(|facts| &facts.modules).filter(|module| module.is_module) {
+        // An application of an Nx workspace has nothing for others. What else the program lacks can be imported, such as from
+        // a library that nothing uses yet.
+        let nx = program.and_then(|program| Some((program, self.nx_root(component)?)));
+        let mut projects = nx.map_or_default(|(_, root)| self.nx_projects(root));
+        let mut project_of =
+            |path: &str| self.nx_project(tspath::get_directory_path(path), &mut projects);
+        let own_project = nx.and_then(|_| project_of(component));
+        let mut is_elsewhere = |origin: &Origin| {
+            let (Some((program, root)), Origin::File(path)) = (nx, origin) else {
+                return false;
+            };
+            program.get_source_file(path).is_none()
+                && path.strip_prefix(root).is_some_and(|path| path.starts_with('/'))
+                && project_of(path)
+                    .is_some_and(|other| other.is_application && Some(other) != own_project)
+        };
+        for module in all().flat_map(|facts| &facts.modules) {
+            if !module.is_module || is_elsewhere(&module.origin) {
+                continue;
+            }
             for entry in entries.all_of(&module.exports) {
                 let address = match entry {
                     Entry::Declaration(found) => Arc::as_ptr(found).addr(),
@@ -821,19 +880,81 @@ impl Workspace {
             }
         }
         let can_import = is_standalone || !owners.is_empty();
+        let is_known = program.is_some_and(|own| own.get_source_file(component).is_some());
         for declaration in all().flat_map(|facts| &facts.declarations) {
             let address = Arc::as_ptr(declaration).addr();
+            // The names of modules in `paths` can lead to several, and the program knows which one it has.
             if seen.contains(&address) {
-                scope.available.push(Arc::clone(declaration));
+                if !is_known || !is_elsewhere(&declaration.origin) {
+                    scope.available.push(Arc::clone(declaration));
+                }
             } else if can_import
                 && !Arc::ptr_eq(declaration, &own)
                 && (declaration.is_standalone.unwrap_or(by_default)
                     || scope.exporters.contains_key(&address))
+                && !is_elsewhere(&declaration.origin)
             {
                 scope.importable.push(Arc::clone(declaration));
             }
         }
         scope
+    }
+
+    /// The directory of the Nx workspace that a file is in.
+    fn nx_root<'a>(&self, path: &'a str) -> Option<&'a str> {
+        let mut directories = path.rmatch_indices('/').map(|(at, _)| &path[..at]);
+        directories.find(|directory| self.index.text(&format!("{directory}/nx.json")).is_some())
+    }
+
+    /// What is known of the directories of an Nx workspace without a look into them: nothing outside is of it, and
+    /// `angular.json` can list projects that have no file of their own.
+    fn nx_projects(&self, root: &str) -> FxHashMap<String, Option<NxProject>> {
+        let mut known = FxHashMap::default();
+        known.insert(tspath::get_directory_path(root), None);
+        let Some(Value::Object(config)) = self.read_json(&format!("{root}/angular.json")) else {
+            return known;
+        };
+        let Some(Value::Object(projects)) = config.get("projects") else {
+            return known;
+        };
+        for (_, project) in projects {
+            if let Value::Object(members) = project
+                && let Some(Value::String(directory)) = members.get("root")
+            {
+                let directory = tspath::resolve_path(root, &[directory]);
+                let directory = directory.trim_end_matches('/');
+                let own = self.nx_project_in(directory);
+                let own = own.or_else(|| NxProject::new(directory, project));
+                known.insert(directory.to_string(), own);
+            }
+        }
+        known
+    }
+
+    /// The project that has a directory: the closest one around it that says what it is.
+    fn nx_project(
+        &self,
+        directory: String,
+        known: &mut FxHashMap<String, Option<NxProject>>,
+    ) -> Option<NxProject> {
+        if let Some(found) = known.get(&directory) {
+            return found.clone();
+        }
+        let found = self.nx_project_in(&directory).or_else(|| {
+            let parent = tspath::get_directory_path(&directory);
+            if parent == directory { None } else { self.nx_project(parent, known) }
+        });
+        known.insert(directory, found.clone());
+        found
+    }
+
+    /// The project that the file in a directory is for. Other tools have files with this name, too.
+    fn nx_project_in(&self, directory: &str) -> Option<NxProject> {
+        NxProject::new(directory, &self.read_json(&format!("{directory}/project.json"))?)
+    }
+
+    fn read_json(&self, path: &str) -> Option<Value> {
+        json::unmarshal(&without_comments(&self.index.text(path)?)).ok()
     }
 }
 
@@ -1148,6 +1269,17 @@ impl Declaration {
 
     pub fn class(&self) -> &str {
         &self.class
+    }
+
+    /// Whether templates can use both under one name.
+    fn has_name_of(&self, other: &Declaration) -> bool {
+        let mut selectors = self.selectors.iter().flat_map(|own| {
+            other.selectors.iter().map(move |other| {
+                own.tag.is_some() && own.tag == other.tag
+                    || own.attributes.iter().any(|name| other.attributes.contains(name))
+            })
+        });
+        self.pipe.is_some() && self.pipe == other.pipe || selectors.any(|is_same| is_same)
     }
 
     /// Where it comes from, to show with it.

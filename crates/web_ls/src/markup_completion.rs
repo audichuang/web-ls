@@ -212,11 +212,10 @@ impl Request<'_> {
         let imports = self.workspace.angular_imports(project, &scope, &wanted)?;
         for ((tag, declaration), imports) in offers.into_iter().zip(imports) {
             if let Some(import) = imports.first() {
-                let item = items.add(tag, CompletionItemKind::CLASS).rank(2).detail(format!(
-                    "{} ({})",
-                    declaration.class(),
-                    declaration.origin()
-                ));
+                let item = items
+                    .add(tag, CompletionItemKind::CLASS)
+                    .rank(2)
+                    .detail(scope.title(declaration));
                 import.add_to(item, self.document);
             }
         }
@@ -561,7 +560,10 @@ impl Request<'_> {
                 .push(label, text.clone(), CompletionItemKind::CLASS)
                 .snippet(&text)
                 .rank(if import.is_some() { 6 } else { 3 })
-                .detail(format!("{} ({})", declaration.class(), declaration.origin()));
+                .detail(match import {
+                    Some(_) => scope.title(declaration),
+                    None => format!("{} ({})", declaration.class(), declaration.origin()),
+                });
             if let Some(import) = import {
                 import.add_to(item, self.document);
             }
@@ -729,7 +731,7 @@ impl Request<'_> {
                     let item = items
                         .add(name, CompletionItemKind::FUNCTION)
                         .rank(1)
-                        .detail(format!("{} ({})", own.class(), own.origin()));
+                        .detail(scope.title(own));
                     import.add_to(item, self.document);
                 }
             }

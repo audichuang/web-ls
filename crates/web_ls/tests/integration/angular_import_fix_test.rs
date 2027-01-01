@@ -1131,3 +1131,180 @@ export class {class}Module {{}}
         assert!(edited[0].1.contains("imports: [Card]"), "{}", edited[0].1);
     }
 }
+
+/// What completion offers to import for a name, as its detail and the import that it adds.
+fn offers(own: &[(&str, &str)], label: &str) -> Vec<(String, String)> {
+    let project = open(&files(own));
+    let response: lsproto::CompletionResponse = project.typed(Method::TEXT_DOCUMENT_COMPLETION, "");
+    let mut items = response.list.unwrap().items;
+    items.retain(|item| item.label == label);
+    let offers = items.into_iter().map(|item| {
+        let text = project.execute(&item.command.expect("it has no import")).pop().unwrap().1;
+        let import = text.lines().rfind(|line| line.starts_with("import ")).unwrap();
+        (item.detail.unwrap(), import.to_string())
+    });
+    let offers = offers.collect();
+    project.close();
+    offers
+}
+
+/// An application in the directory of another and a library, each with its own configuration.
+#[test]
+fn another_application() {
+    const APPLICATION: &str = r#"{"projectType":"application"}"#;
+    let parts = "import { Component, Directive, Input, Pipe } from '@angular/core'
+@Component({ selector: 'app-banner', template: '' })
+export class Banner {}
+@Directive({ selector: '[appTone]' })
+export class Tone { @Input() appTone = '' }
+@Pipe({ name: 'loud' })
+export class LoudPipe { transform(value: string): string { return value } }
+";
+    let only = parts.replace("app-banner", "app-only").replace("appTone", "appOnly");
+    let only = only.replace("loud", "only");
+    let config = CONFIG.replacen(
+        '{',
+        "{\"files\": [\"main.ts\"], \"angularCompilerOptions\": { \"strictTemplates\": true }, ",
+        1,
+    );
+    let paths = r#""compilerOptions":{"paths":{"@kit/ui":["../../../libs/ui/index.ts"]},"#;
+    let config = config.replace("\"compilerOptions\":{", paths);
+    let fresh = "import { Component } from '@angular/core'
+@Component({ selector: 'app-fresh', template: '' })
+export class Fresh {}
+";
+    // Nothing imports the library yet. The other application has a module that brings a part of it, too.
+    let library = "import { Component, NgModule } from '@angular/core'
+@Component({ selector: 'ui-chip, app-banner', template: '' })
+export class Chip {}
+@Component({ selector: 'ui-old', template: '', standalone: false })
+export class Old {}
+@Component({ selector: 'ui-lone', template: '', standalone: false })
+export class Lone {}
+@NgModule({ declarations: [Old], exports: [Old] })
+export class OldModule {}
+";
+    let shared = "import { NgModule } from '@angular/core'
+import { Lone, OldModule } from '../../../libs/ui/parts'
+@NgModule({ declarations: [Lone], exports: [Lone, OldModule] })
+export class SharedModule {}
+";
+    let page = page("", "");
+    for (template, label, expected) in [
+        ("<app-ban/*|*/", "app-banner", &["Banner './parts'", "Chip '../../../libs/ui/parts'"][..]),
+        ("<p appTo/*|*/></p>", "appTone", &["Tone './parts'"]),
+        ("{{ text | lo/*|*/ }}", "loud", &["LoudPipe './parts'"]),
+        ("<app-on/*|*/", "app-only", &[]),
+        ("<p appOn/*|*/></p>", "appOnly", &[]),
+        ("{{ text | on/*|*/ }}", "only", &[]),
+        ("<app-fre/*|*/", "app-fresh", &["Fresh './fresh'"]),
+        ("<ui-ch/*|*/", "ui-chip", &["Chip '../../../libs/ui/parts'"]),
+        ("<ui-ol/*|*/", "ui-old", &["OldModule '../../../libs/ui/parts'"]),
+        ("<ui-lo/*|*/", "ui-lone", &[]),
+    ] {
+        let found = offers(
+            &[
+                ("nx.json", "{}"),
+                ("apps/admin/project.json", APPLICATION),
+                ("apps/admin/tsconfig.json", &config),
+                (
+                    "apps/admin/main.ts",
+                    "import './parts'\nimport './only'\nimport './kit/shared'\n",
+                ),
+                ("apps/admin/parts.ts", parts),
+                ("apps/admin/only.ts", &only),
+                // Another tool has files with this name.
+                ("apps/admin/kit/project.json", r#"{"tool":"copy"}"#),
+                ("apps/admin/kit/shared.ts", shared),
+                ("apps/admin/shop/project.json", APPLICATION),
+                ("apps/admin/shop/tsconfig.json", &config),
+                ("apps/admin/shop/main.ts", "import './page'\nimport './parts'\n"),
+                ("apps/admin/shop/parts.ts", parts),
+                ("apps/admin/shop/fresh.ts", fresh),
+                ("apps/admin/shop/page.ts", &page),
+                ("apps/admin/shop/page.html", template),
+                ("libs/ui/project.json", r#"{"projectType":"library"}"#),
+                ("libs/ui/index.ts", "export * from './parts'\n"),
+                ("libs/ui/parts.ts", library),
+            ],
+            label,
+        );
+        let found: Vec<_> = found.iter().map(|(_, import)| &**import).collect();
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|own| own.split_once(' ').unwrap())
+            .map(|(class, path)| format!("import {{ {class} }} from {path};"))
+            .collect();
+        assert_eq!(found, expected, "{template}");
+    }
+}
+
+/// Both of two with one name in the same program are offered, and what is shown with them tells them apart.
+#[test]
+fn two_of_one_name() {
+    let card = "import { Component } from '@angular/core'
+@Component({ selector: 'app-item', template: '' })
+export class Item {}
+";
+    let other = card.replace("app-item", "app-other");
+    let own = [
+        ("page.ts", &*page("", "")),
+        ("page.html", "<app-it/*|*/"),
+        ("old/item.ts", card),
+        ("new/item.ts", card),
+        // This one has another selector.
+        ("other/item.ts", &*other),
+    ];
+    let mut found = offers(&own, "app-item");
+    found.sort();
+    let expected = ["new", "old"].map(|own| {
+        (format!("Item ({own}/item.ts)"), format!("import {{ Item }} from './{own}/item';"))
+    });
+    assert_eq!(found, expected);
+
+    let own =
+        own.map(|(name, text)| (name, if name == "page.html" { "<app-ot/*|*/" } else { text }));
+    let expected =
+        ("Item (item.ts)".to_string(), "import { Item } from './other/item';".to_string());
+    assert_eq!(offers(&own, "app-other"), [expected]);
+}
+
+/// Which directories are applications for an Nx workspace, and that it ends with the directory of its configuration.
+#[test]
+fn places_of_applications() {
+    const APPLICATION: &str = r#"{"projectType":"application"}"#;
+    let only = "import { Component } from '@angular/core'
+@Component({ selector: 'app-only', template: '' })
+export class Only {}
+";
+    let config = CONFIG.replacen('{', "{\"files\": [\"main.ts\"], ", 1);
+    let listed = r#"{"projects":{"admin":{"projectType":"application","root":"repo/admin"},
+        "admin-again":{"projectType":"application","root":"admin"}}}"#;
+    for (others, is_offered) in [
+        (&[("repo/nx.json", "{}"), ("repo/admin/project.json", APPLICATION)][..], false),
+        (&[("repo/nx.json", "{}"), ("repo/angular.json", listed)], false),
+        // The file of the project says more.
+        (
+            &[
+                ("repo/nx.json", "{}"),
+                ("repo/angular.json", listed),
+                ("repo/admin/project.json", r#"{"projectType":"library"}"#),
+            ],
+            true,
+        ),
+        (&[("repo/nx.json", "{}"), ("project.json", APPLICATION)], true),
+        (&[("repo/admin/project.json", APPLICATION)], true),
+    ] {
+        let page = page("", "");
+        let mut own = vec![
+            ("repo/shop/project.json", APPLICATION),
+            ("repo/shop/tsconfig.json", &*config),
+            ("repo/shop/main.ts", "import './page'\n"),
+            ("repo/shop/page.ts", &*page),
+            ("repo/shop/page.html", "<app-on/*|*/"),
+            ("repo/admin/only.ts", only),
+        ];
+        own.extend(others);
+        assert_eq!(offers(&own, "app-only").len(), usize::from(is_offered), "{others:?}");
+    }
+}
