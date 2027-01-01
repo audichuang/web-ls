@@ -24,7 +24,7 @@ const MAX_HOVER_DEFINITIONS: usize = 3;
 /// The most names of stylesheets in a search of the workspace.
 const MAX_SYMBOLS: usize = 256;
 
-fn failed(message: impl Into<String>) -> Error {
+pub fn failed(message: impl Into<String>) -> Error {
     Error::wrap_code(ErrorCode::REQUEST_FAILED, Error::new(message))
 }
 

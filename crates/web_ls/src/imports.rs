@@ -2,11 +2,27 @@
 
 /// The names that import declarations bind, with what they import from.
 pub fn imports(script: &str) -> Vec<(&str, &str)> {
+    imported(script).into_iter().map(|own| (own.name, own.specifier)).collect()
+}
+
+/// A name that a script imports.
+pub struct Imported<'a> {
+    /// What the script calls it.
+    pub name: &'a str,
+    /// The name that the module exports it with: `default` and `*`, too.
+    pub original: &'a str,
+    pub specifier: &'a str,
+    /// Where the declaration starts.
+    pub start: usize,
+}
+
+pub fn imported(script: &str) -> Vec<Imported<'_>> {
     let mut found = Vec::new();
     let mut rest = script;
     while let Some(at) = rest.find("import") {
         let is_start = rest[..at].trim_end_matches([' ', '\t']).ends_with(['\n', ';', '>'])
             || rest[..at].trim().is_empty();
+        let start = script.len() - rest.len() + at;
         rest = &rest[at + "import".len()..];
         if !is_start || !rest.starts_with([' ', '{', '*']) {
             continue;
@@ -24,10 +40,21 @@ pub fn imports(script: &str) -> Vec<(&str, &str)> {
             continue;
         };
         let specifier = after[1..].split(quote).next().unwrap_or_default();
-        for name in clause.split([',', '{', '}']) {
-            let name = name.rsplit(" as ").next().unwrap_or(name).trim();
-            if !name.is_empty() && !clause.trim_start().starts_with("type ") {
-                found.push((name.trim_start_matches("type "), specifier));
+        let is_type = clause.trim_start().starts_with("type ");
+        let (default, named) = clause.split_once('{').unwrap_or((clause, ""));
+        for (is_default, names) in [(true, default), (false, named)] {
+            for name in names.split([',', '}']).map(str::trim) {
+                if name.is_empty() || is_type {
+                    continue;
+                }
+                let name = name.trim_start_matches("type ");
+                let (original, name) = name.split_once(" as ").unwrap_or((name, name));
+                let original = match original.trim() {
+                    "*" => "*",
+                    _ if is_default => "default",
+                    original => original,
+                };
+                found.push(Imported { name: name.trim(), original, specifier, start });
             }
         }
         rest = after;

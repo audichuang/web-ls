@@ -32,6 +32,8 @@ They add:
    not look at its context
 18. `LanguageService::declare_members`, which declares members in a class and imports their types, and
    `Checker::get_base_constructors`; a setter with a pattern as its parameter can be declared
+19. renaming: the extension can refuse a rename, preparing one tries it, names that only a mapper wrote are refused, and
+    so is what the check of the first project refuses
 
 ## Change a patch
 

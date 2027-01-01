@@ -8,6 +8,7 @@
 //! list that uses the script's variable itself. Features that need a type look at the first, features that look for
 //! the declaration or other uses at the second.
 
+pub mod events;
 mod markup;
 mod script;
 mod template;
@@ -24,6 +25,7 @@ use crate::expression::{camelize, capitalize, is_identifier, quoted};
 use crate::scope::free_names;
 use crate::{Output, with_syntax_tree};
 use markup::Generator;
+pub use markup::is_native;
 use script::{Blocks, Script};
 use template::Element;
 

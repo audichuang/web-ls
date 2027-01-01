@@ -8,7 +8,7 @@ use web_syntax::markup::{self, Element, Language, Place, Tree};
 
 use crate::document::Document;
 use crate::paths::use_of_attribute;
-use crate::{Workspace, vocabulary};
+use crate::{Workspace, data, vocabulary};
 
 fn tree_of(document: &Document) -> Option<Tree> {
     Some(markup::parse(&document.text, document.language?))
@@ -92,7 +92,17 @@ pub fn renamed_tags(document: &Document, position: lsproto::Position) -> Option<
         _ => !name.contains([':', '-', '.']) && !name.starts_with(|c: char| c.is_ascii_uppercase()),
     };
     let is_part = matches!(name, "script" | "style" | "template");
-    (is_element && !is_part).then_some(pair)
+    // `<card>` is the component `Card` in Vue.
+    let is_component = language == Language::Vue
+        && data::html().tag(name).is_none()
+        && name.chars().next().is_some_and(|first| {
+            let component = format!("{}{}", first.to_ascii_uppercase(), &name[1..]);
+            text.split(|c: char| !c.is_alphanumeric()).any(|word| word == component)
+                || vocabulary::elements(language, false)
+                    .iter()
+                    .any(|own| own.name == component || own.name == name)
+        });
+    (is_element && !is_part && !is_component).then_some(pair)
 }
 
 /// The names of the parts of the Svelte block with one at the offset: those of `{#if}`, `{:else}` and `{/if}`. Of

@@ -98,7 +98,7 @@ impl Libraries {
 }
 
 /// `@scope/name/part` is of `@scope/name`; a relative path is all there is.
-fn package_of(specifier: &str) -> &str {
+pub fn package_of(specifier: &str) -> &str {
     let slashes = match specifier.chars().next() {
         Some('.') => return specifier,
         Some('@') => 1,

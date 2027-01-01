@@ -18,6 +18,8 @@ use crate::document::Document;
 use crate::imports::{Imports, append, imports, quote_of, relative_path};
 use crate::project::{Project, dependencies};
 
+pub mod rename;
+
 /// The command of an item that also edits another file.
 pub const EDIT_COMMAND: &str = "web-ls.edit";
 
@@ -308,7 +310,7 @@ fn pipe(
 
 /// Whether the text at an offset is in a comment, which starts after a space, a bracket or a comma: `https://` and
 /// `image/*` are none.
-fn is_commented(text: &str, at: usize) -> bool {
+pub fn is_commented(text: &str, at: usize) -> bool {
     let before = &text[..at];
     let is_start = |before: &str| {
         !before.ends_with(|c: char| !c.is_whitespace() && !matches!(c, '{' | '(' | ',' | ';'))
@@ -882,6 +884,10 @@ fn pipes(document: &Document) -> Vec<Span> {
             expressions.push(value);
         }
     }
+    pipes_in(text, expressions)
+}
+
+fn pipes_in(text: &str, expressions: Vec<Span>) -> Vec<Span> {
     let mut found = Vec::new();
     for expression in expressions {
         let bytes = expression.text(text).as_bytes();
