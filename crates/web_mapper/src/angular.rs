@@ -15,6 +15,9 @@ use tsrs_core::{P, ScriptKind, tspath};
 use tsrs_scanner::get_token_pos_of_node;
 use tsrs_spanmap::{Feature, Kind};
 
+use crate::angular_html::{
+    self, Element, MAX_DEPTH, Node, Template, decoded, interpolations, is_void,
+};
 use crate::angular_selector;
 use crate::angular_types::{self, HTML_ATTRIBUTES, any_element, interface, lookup, union};
 use crate::code::{Code, Edit, Piece, Span};
@@ -56,27 +59,6 @@ const PIPES: &[(&str, &str)] = &[
     ("uppercase", "UpperCasePipe"),
 ];
 
-const VOID_ELEMENTS: [&str; 14] = [
-    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
-    "track", "wbr",
-];
-
-const BLOCKS: [&str; 13] = [
-    "if",
-    "else if",
-    "else",
-    "for",
-    "empty",
-    "switch",
-    "case",
-    "default",
-    "defer",
-    "placeholder",
-    "loading",
-    "error",
-    "let",
-];
-
 /// Attributes of HTML besides `HTML_ATTRIBUTES` that say nothing about a directive if they have no brackets.
 const MORE_ATTRIBUTES: [&str; 23] = [
     "accept",
@@ -103,9 +85,6 @@ const MORE_ATTRIBUTES: [&str; 23] = [
     "width",
     "wrap",
 ];
-
-/// Nesting beyond this is read as if it were flat.
-const MAX_DEPTH: usize = 200;
 
 pub fn generate(file_name: &str, source: &str, options: Options) -> Output {
     let base = &*tspath::get_base_file_name(file_name);
@@ -204,6 +183,7 @@ fn add_in_views(source: &str, nodes: &[Node], is_embedded: bool, result: &mut Ve
                         result.push(Span { start: name.start, end: value.unwrap_or(name).end });
                     }
                 }
+                // The default content of `<ng-content>` is a view of its own, but always checked.
                 let is_view = is_inner || element.tag.text(source) == "ng-template";
                 add_in_views(source, &element.children, is_view, result);
             }
@@ -235,19 +215,26 @@ pub struct TemplateElement {
     pub is_text: bool,
 }
 
-/// The names in each of the templates that a file, which is one or a module, has.
+/// The names in each of the templates that a file, which is one or a module, has. The places are those in the file.
 pub fn template_names(file: P<SourceFile>, source: &str) -> Vec<TemplateNames> {
     let files = std::iter::once(file).chain(file.supplemental_source_files().iter().copied());
     let mut pipes: Vec<Span> = files.flat_map(|file| used_pipes(file, source)).collect();
-    let names = parsed(file, source).into_iter().map(|(source, nodes)| {
-        // The text goes up to the end of this template.
-        let (own, others) = pipes.iter().partition(|pipe| pipe.end as usize <= source.len());
+    let names = parsed(file, source).map(|template| {
+        // The source goes up to the end of this template.
+        let end = template.source.len();
+        let (own, others) = pipes.iter().partition(|pipe| pipe.end as usize <= end);
         pipes = others;
         let mut names = TemplateNames { elements: Vec::new(), pipes: own };
-        add_elements(source, &nodes, false, &mut names);
+        add_elements(&template.text, &template.nodes, false, &mut names.elements);
         if !Options(file.parse_options().mapper_options).has(Options::FULL) {
             let mut views = Vec::new();
-            add_in_views(source, &nodes, false, &mut views);
+            add_in_views(&template.text, &template.nodes, false, &mut views);
+            for view in &mut views {
+                // From the name of an attribute to the end of its value, which can be decoded.
+                let [start, end] = [view.start, view.end]
+                    .map(|at| template.to_source(Span { start: at, end: at }));
+                *view = Span { start: start.start, end: end.end };
+            }
             let is_checked = |name: Span| {
                 let before = views.partition_point(|view| view.start <= name.start);
                 before.checked_sub(1).is_none_or(|last| views[last].end < name.end)
@@ -265,8 +252,11 @@ fn used_pipes(file: P<SourceFile>, source: &str) -> Vec<Span> {
     let mut result = Vec::new();
     for segment in file.span_map().map_or_default(|map| map.segments()) {
         let (before, rest) = file.text().split_at(segment.virtual_start as usize);
-        let is_name =
-            before.ends_with("__VLS_pipe_") || segment.kind == Kind::ATOM && rest.starts_with(')');
+        // One with an entity in it has a segment for each part.
+        let is_whole =
+            || !rest[(segment.virtual_end - segment.virtual_start) as usize..].starts_with(is_word);
+        let is_name = before.ends_with("__VLS_pipe_") && is_whole()
+            || segment.kind == Kind::ATOM && rest.starts_with(')');
         let name = Span { start: segment.original_start, end: segment.original_end };
         if is_name && is_identifier(name.text(source)) && !result.contains(&name) {
             result.push(name);
@@ -275,40 +265,24 @@ fn used_pipes(file: P<SourceFile>, source: &str) -> Vec<Span> {
     result
 }
 
-/// Adds the elements, and takes away the pipes in what is only text.
-fn add_elements(source: &str, nodes: &[Node], is_text: bool, names: &mut TemplateNames) {
+/// Adds the elements, also those in what is only text.
+fn add_elements(source: &str, nodes: &[Node], is_text: bool, result: &mut Vec<TemplateElement>) {
     for node in nodes {
         match node {
-            Node::Interpolation(span) if is_text => {
-                names.pipes.retain(|pipe| pipe.start < span.start || pipe.end > span.end);
-            }
             Node::Interpolation(_) => {}
             Node::Element(element) => {
-                let mut bound = Vec::new();
-                for &(name, value) in &element.attributes {
-                    if is_text {
-                        let end = value.unwrap_or(name).end;
-                        names.pipes.retain(|pipe| pipe.start < name.start || pipe.end > end);
-                    } else {
-                        bound.extend(bound_name(source, name, value));
-                    }
-                }
-                names.elements.push(TemplateElement {
+                let bound = element.attributes.iter().filter(|_| !is_text);
+                // Names are never decoded, so their places are those in the file.
+                let bound = bound.filter_map(|&(name, value)| bound_name(source, name, value));
+                result.push(TemplateElement {
                     tag: element.tag,
                     tokens: tokens(source, element, &selected(source, element)),
-                    bound,
+                    bound: bound.collect(),
                     is_text,
                 });
-                let is_text = is_text
-                    || element.attributes.iter().any(|own| own.0.text(source) == "ngNonBindable");
-                add_elements(source, &element.children, is_text, names);
+                add_elements(source, &element.children, is_text || !element.is_bound, result);
             }
-            Node::Block { parameters, children, .. } => {
-                if let Some(span) = parameters.filter(|_| is_text) {
-                    names.pipes.retain(|pipe| pipe.start < span.start || pipe.end > span.end);
-                }
-                add_elements(source, children, is_text, names);
-            }
+            Node::Block { children, .. } => add_elements(source, children, is_text, result),
         }
     }
 }
@@ -336,10 +310,10 @@ fn bound_name(source: &str, attribute: Span, value: Option<Span>) -> Option<Span
     is_plain.then_some(span)
 }
 
-/// The templates in a file that is one or a module, each with the source up to its end.
-fn parsed(file: P<SourceFile>, source: &str) -> Vec<(&str, Vec<Node>)> {
+/// The templates in a file that is one or a module.
+fn parsed(file: P<SourceFile>, source: &str) -> impl Iterator<Item = Template<'_>> {
     let extension = std::path::Path::new(file.file_name()).extension();
-    let templates = if extension.is_some_and(|extension| extension == "html") {
+    let templates: Vec<Span> = if extension.is_some_and(|extension| extension == "html") {
         vec![Span::new(0, source.len())]
     } else {
         let classes = file.statements().nodes().iter();
@@ -349,11 +323,9 @@ fn parsed(file: P<SourceFile>, source: &str) -> Vec<(&str, Vec<Node>)> {
             .filter_map(|&node| plain_text(file, template_of(node)?))
             .collect()
     };
-    let parsed = templates.into_iter().map(|span| {
-        let source = &source[..span.end as usize];
-        (source, Parser { source, pos: span.start as usize, open: Vec::new() }.parse())
-    });
-    parsed.collect()
+    templates
+        .into_iter()
+        .map(|span| angular_html::parse(&source[..span.end as usize], span.start as usize))
 }
 
 /// The string in `@Component({ template: "..." })`.
@@ -404,8 +376,8 @@ fn translate(
     loose_parameters: usize,
     options: Options,
 ) -> Output {
-    let nodes = Parser { source, pos: start, open: Vec::new() }.parse();
-    let mut writer = Writer::new(source, options);
+    let parsed = angular_html::parse(source, start);
+    let mut writer = Writer::new(&parsed.text, options);
     writer.code.push(HELPERS);
     writer.code.push(angular_types::CLASS_HELPERS);
     writer.code.push(angular_types::HELPERS);
@@ -443,7 +415,7 @@ fn translate(
          declare const __VLS_Class: {class};\n\
          abstract class Template extends __VLS_Class {{\n__VLS_template() {{\n"
     );
-    writer.view(&nodes);
+    writer.view(&parsed.nodes);
     let shared = writer.shared.concat();
     writer.code.push(&format!("}}\n}}\n{shared}export {{}};\n"));
     let Writer { code, expressions, .. } = writer;
@@ -497,7 +469,7 @@ fn translate(
             }
             edits.push(Edit { start, end, pieces });
         });
-        if !options.has(Options::LITERALS) || source[start..].contains("?.") {
+        if !options.has(Options::LITERALS) || parsed.text[start..].contains("?.") {
             let is_written = |at: u32| {
                 let index = expressions.partition_point(|expression| expression.1 < at);
                 expressions.get(index).is_some_and(|expression| expression.0 <= at)
@@ -514,12 +486,9 @@ fn translate(
         }
         edits
     });
-    Output {
-        code: code.edited(edits).without_unused(helpers),
-        extension: ".ts",
-        is_checked: true,
-        scripts: Vec::new(),
-    }
+    let mut code = parsed.in_source(code.edited(edits).without_unused(helpers));
+    code.unfinished = parsed.unfinished.iter().map(|&span| parsed.to_source(span)).collect();
+    Output { code, extension: ".ts", is_checked: true, scripts: Vec::new() }
 }
 
 /// Writes `a?.b`, arrays and objects as Angular does with these options, which is with the type `any` without some.
@@ -649,302 +618,6 @@ fn is_any_in_safe_navigation(value: P<SyntaxNode>) -> bool {
     }
 }
 
-struct Element {
-    tag: Span,
-    /// Names, and values without their quotes.
-    attributes: Vec<(Span, Option<Span>)>,
-    children: Vec<Node>,
-}
-
-enum Node {
-    Element(Element),
-    Interpolation(Span),
-    /// `@name (parameters) { ... }`
-    Block {
-        name: &'static str,
-        parameters: Option<Span>,
-        children: Vec<Node>,
-    },
-}
-
-struct Parser<'a> {
-    source: &'a str,
-    pos: usize,
-    /// The elements around the position, and `{` for blocks.
-    open: Vec<&'a str>,
-}
-
-impl<'a> Parser<'a> {
-    fn parse(mut self) -> Vec<Node> {
-        let mut result = Vec::new();
-        while self.pos < self.source.len() {
-            self.nodes(&mut result);
-            // What stopped it has nothing to close here.
-            if self.pos < self.source.len() {
-                self.pos += 1;
-            }
-        }
-        result
-    }
-
-    fn rest(&self) -> &'a str {
-        &self.source[self.pos..]
-    }
-
-    fn find(&self, needle: &str) -> usize {
-        self.rest().find(needle).map_or(self.source.len(), |found| self.pos + found)
-    }
-
-    fn children(&mut self, name: &'a str) -> Vec<Node> {
-        let mut result = Vec::new();
-        if self.open.len() < MAX_DEPTH {
-            self.open.push(name);
-            self.nodes(&mut result);
-            self.open.pop();
-        }
-        result
-    }
-
-    fn nodes(&mut self, result: &mut Vec<Node>) {
-        while self.pos < self.source.len() {
-            self.pos =
-                self.rest().find(['<', '{', '}', '@']).map_or(self.source.len(), |n| self.pos + n);
-            let rest = self.rest();
-            if rest.starts_with("<!--") {
-                self.pos = (self.find("-->") + 3).min(self.source.len());
-            } else if let Some(after) = rest.strip_prefix("</") {
-                let length = after.find(is_tag_end).unwrap_or(after.len());
-                if self.open.contains(&&after[..length]) {
-                    return;
-                }
-                self.pos = (self.find(">") + 1).min(self.source.len());
-            } else if rest.starts_with("{{") {
-                let start = self.pos + 2;
-                let end = self.find("}}").max(start.min(self.source.len()));
-                result.push(Node::Interpolation(Span::new(start.min(end), end)));
-                self.pos = (end + 2).min(self.source.len());
-            } else if rest.starts_with('{') {
-                self.pos += 1;
-                self.expansion(result);
-            } else if rest.starts_with('}') && self.open.contains(&"{") {
-                return;
-            } else if rest[1.min(rest.len())..].starts_with(|c: char| c.is_ascii_alphabetic())
-                && rest.starts_with('<')
-            {
-                self.pos += 1;
-                let element = self.element();
-                result.push(Node::Element(element));
-            } else if rest.starts_with('@') {
-                self.pos += 1;
-                self.block(result);
-            } else if !rest.is_empty() {
-                self.pos += 1;
-            }
-        }
-    }
-
-    /// `{value, plural, =1 {one} other {{{ value }} of them}}`, after the first brace. Its braces are not those of blocks.
-    /// Angular checks no more of the cases than their interpolations. Other text stays where it is.
-    fn expansion(&mut self, result: &mut Vec<Node>) {
-        let mut parts = self.rest().splitn(3, ',');
-        let (Some(value), Some(kind), Some(_)) = (parts.next(), parts.next(), parts.next()) else {
-            return;
-        };
-        if value.contains(['{', '}', '<'])
-            || !matches!(kind.trim(), "plural" | "select" | "selectordinal")
-        {
-            return;
-        }
-        result.push(Node::Interpolation(Span::new(self.pos, self.pos + value.len())));
-        self.pos += value.len() + kind.len() + 2;
-        let mut depth = 1;
-        while depth > 0 && self.pos < self.source.len() {
-            self.pos = self.rest().find(['{', '}']).map_or(self.source.len(), |n| self.pos + n);
-            // The brace of a case can be right before an interpolation.
-            if depth > 1 && self.rest().starts_with("{{") {
-                let start = self.pos + 2;
-                let end = self.find("}}").max(start);
-                result.push(Node::Interpolation(Span::new(start, end)));
-                self.pos = (end + 2).min(self.source.len());
-            } else if self.rest().starts_with('{') {
-                self.pos += 1;
-                if depth > 1 {
-                    self.expansion(result);
-                } else {
-                    depth += 1;
-                }
-            } else if !self.rest().is_empty() {
-                self.pos += 1;
-                depth -= 1;
-            }
-        }
-    }
-
-    fn skip_whitespace(&mut self) {
-        self.pos += self.rest().len() - self.rest().trim_start().len();
-    }
-
-    fn block(&mut self, result: &mut Vec<Node>) {
-        let rest = self.rest();
-        // Longer names first: `else if` starts with `else`.
-        let name = BLOCKS.iter().copied().find(|name| {
-            rest.strip_prefix(name)
-                .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric()))
-        });
-        let Some(name) = name else {
-            return;
-        };
-        let start = self.pos;
-        self.pos += name.len();
-        if name == "let" {
-            // `@let name = expression;`
-            let end = self.find(";");
-            result.push(Node::Block {
-                name,
-                parameters: Some(Span::new(self.pos, end)),
-                children: Vec::new(),
-            });
-            self.pos = end;
-            return;
-        }
-        self.skip_whitespace();
-        let mut parameters = None;
-        if self.rest().starts_with('(') {
-            let from = self.pos + 1;
-            let end = closing_parenthesis(self.source, from);
-            parameters = Some(Span::new(from, end));
-            self.pos = (end + 1).min(self.source.len());
-            self.skip_whitespace();
-        }
-        if !self.rest().starts_with('{') {
-            // Text that looks like one, or one still being written.
-            if parameters.is_none() {
-                self.pos = start;
-                return;
-            }
-            result.push(Node::Block { name, parameters, children: Vec::new() });
-            return;
-        }
-        self.pos += 1;
-        let children = self.children("{");
-        if self.rest().starts_with('}') {
-            self.pos += 1;
-        }
-        result.push(Node::Block { name, parameters, children });
-    }
-
-    fn element(&mut self) -> Element {
-        let start = self.pos;
-        let length = self.rest().find(is_tag_end).unwrap_or(self.rest().len());
-        let tag = Span::new(start, start + length);
-        let name = tag.text(self.source);
-        self.pos += length;
-        let mut attributes = Vec::new();
-        let is_closed = self.attributes(&mut attributes);
-        let mut element = Element { tag, attributes, children: Vec::new() };
-        if is_closed || VOID_ELEMENTS.contains(&name) {
-            return element;
-        }
-        if matches!(name, "script" | "style" | "textarea") {
-            self.pos = self.find(&format!("</{name}"));
-        } else {
-            element.children = self.children(name);
-        }
-        let is_own = self
-            .rest()
-            .strip_prefix("</")
-            .and_then(|rest| rest.strip_prefix(name))
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with(is_tag_end));
-        // Another closing tag ends this element, too, and is left for the one it names.
-        if is_own {
-            self.pos = (self.find(">") + 1).min(self.source.len());
-        }
-        element
-    }
-
-    fn attributes(&mut self, result: &mut Vec<(Span, Option<Span>)>) -> bool {
-        loop {
-            self.skip_whitespace();
-            let rest = self.rest();
-            if rest.starts_with("/>") {
-                self.pos += 2;
-                return true;
-            }
-            if rest.starts_with('>') {
-                self.pos += 1;
-                return false;
-            }
-            if rest.is_empty() || rest.starts_with('<') {
-                return false;
-            }
-            let length = rest
-                .find(|c: char| c.is_whitespace() || matches!(c, '=' | '>' | '<'))
-                .unwrap_or(rest.len());
-            let is_closing = rest[..length].ends_with('/') && rest[length..].starts_with('>');
-            let length = length - usize::from(is_closing);
-            if length == 0 {
-                self.pos += 1;
-                continue;
-            }
-            let name = Span::new(self.pos, self.pos + length);
-            self.pos += length;
-            let after_name = self.pos;
-            self.skip_whitespace();
-            if !self.rest().starts_with('=') {
-                self.pos = after_name;
-                result.push((name, None));
-                continue;
-            }
-            self.pos += 1;
-            self.skip_whitespace();
-            let rest = self.rest();
-            let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''));
-            let value = if let Some(quote) = quote {
-                let start = self.pos + 1;
-                let end = rest[1..].find(quote).map_or(self.source.len(), |n| start + n);
-                self.pos = (end + 1).min(self.source.len());
-                Span::new(start, end)
-            } else {
-                let length =
-                    rest.find(|c: char| c.is_whitespace() || c == '>').unwrap_or(rest.len());
-                let is_closing = rest[..length].ends_with('/') && rest[length..].starts_with('>');
-                let length = length - usize::from(is_closing);
-                let start = self.pos;
-                self.pos += length;
-                Span::new(start, self.pos)
-            };
-            result.push((name, Some(value)));
-        }
-    }
-}
-
-fn is_tag_end(c: char) -> bool {
-    c.is_whitespace() || matches!(c, '>' | '/' | '<')
-}
-
-/// Where the parenthesis that `from` is in closes.
-fn closing_parenthesis(source: &str, from: usize) -> usize {
-    let mut pos = from;
-    let mut depth = 0_i32;
-    let bytes = source.as_bytes();
-    while pos < bytes.len() {
-        match bytes[pos] {
-            b'(' => depth += 1,
-            b')' if depth == 0 => return pos,
-            b')' => depth -= 1,
-            quote @ (b'"' | b'\'' | b'`') => {
-                match memchr::memchr2(quote, b'\n', &bytes[pos + 1..]) {
-                    Some(length) if bytes[pos + 1 + length] == quote => pos += length + 1,
-                    _ => {}
-                }
-            }
-            _ => {}
-        }
-        pos += 1;
-    }
-    source.len()
-}
-
 /// What an input is given, to infer the type parameters of its class.
 enum Given {
     Code(String),
@@ -1069,8 +742,18 @@ impl<'a> Writer<'a> {
                 } else {
                     self.copy(span);
                 }
-                self.code.push("\n");
-                self.code.push(&closers);
+                match closers.strip_prefix(['"', '\'']) {
+                    // The line break ends the string, which is a problem at the end of the expression. A quote would start
+                    // another string.
+                    Some(closers) if !text.ends_with('\\') => {
+                        self.end(span, "\n");
+                        self.code.push(closers);
+                    }
+                    _ => {
+                        self.code.push("\n");
+                        self.code.push(&closers);
+                    }
+                }
             }
         }
     }
@@ -1179,7 +862,7 @@ impl<'a> Writer<'a> {
                 continue;
             };
             let tag = element.tag.text(self.source);
-            let is_own_view = tag == "ng-template"
+            let is_own_view = matches!(tag, "ng-template" | "ng-content")
                 || element
                     .attributes
                     .iter()
@@ -1206,7 +889,7 @@ impl<'a> Writer<'a> {
             }
             seen.extend(names);
             if !is_own_view {
-                self.references(&element.children, seen);
+                self.references(element.bound_children(), seen);
             }
         }
     }
@@ -1216,10 +899,17 @@ impl<'a> Writer<'a> {
         let mut chain: Vec<String> = Vec::new();
         // Those that it is in, for the values with a name.
         let mut blocks = 0;
+        // The blocks of the `@error` before the node that are still open, for the next one.
+        let mut open = 0;
         for node in nodes {
             if !matches!(node, Node::Block { name: "else" | "else if", .. }) {
                 self.code.push(&"}\n".repeat(std::mem::take(&mut blocks)));
             }
+            if let Node::Block { name: "boundary error", parameters, children } = node {
+                open += self.boundary_error(*parameters, children);
+                continue;
+            }
+            self.code.push(&"}\n".repeat(std::mem::take(&mut open)));
             match node {
                 Node::Interpolation(span) => self.statement(*span),
                 Node::Element(element) => self.element(element),
@@ -1233,6 +923,59 @@ impl<'a> Writer<'a> {
             }
         }
         self.code.push(&"}\n".repeat(blocks));
+        self.code.push(&"}\n".repeat(open));
+    }
+
+    /// Writes `@error (let e = $error; when condition)` after `@boundary`, and returns how many blocks it leaves open: the
+    /// next one is shown if the condition does not hold.
+    ///
+    /// shortcut: that one sees the names of this one, too, which matters if it uses one by mistake.
+    fn boundary_error(&mut self, parameters: Option<Span>, children: &[Node]) -> usize {
+        let declared = self.declared.len();
+        self.code.push("{\n");
+        for (name, value) in BOUNDARY_VARIABLES {
+            self.code.push(&format!("const {name} = {value};\n"));
+            self.declared.push(name);
+        }
+        let mut condition = None;
+        for part in self.statements_of(parameters) {
+            let part = part.trimmed(self.source);
+            let text = part.text(self.source);
+            let after = |word| {
+                let rest: &str = text.strip_prefix(word)?;
+                rest.starts_with(char::is_whitespace)
+                    .then(|| Span::new(part.end as usize - rest.len(), part.end as usize))
+            };
+            if let Some(value) = after("when") {
+                condition = Some(value);
+                continue;
+            }
+            for variable in split_top_level(self.source, after("let").unwrap_or(part), b',') {
+                let text = variable.text(self.source);
+                let (name, value) = text.split_once('=').unwrap_or((text, "$error"));
+                let start = variable.start as usize;
+                let name = Span::new(start, start + name.len()).trimmed(self.source);
+                let is_known = BOUNDARY_VARIABLES.iter().any(|(name, _)| *name == value.trim());
+                self.constant(name, if is_known { value.trim() } else { "{} as any" });
+            }
+        }
+        if let Some(condition) = condition {
+            self.code.push("if ");
+            self.expression(condition);
+            self.code.push(" ");
+        }
+        self.code.push("{\n");
+        let start = self.code.len();
+        self.view(children);
+        self.end_view(start);
+        self.code.push("}\n");
+        self.declared.truncate(declared);
+        if condition.is_none() {
+            self.code.push("}\n");
+            return 0;
+        }
+        self.code.push("else {\n");
+        2
     }
 
     fn block(
@@ -1386,18 +1129,27 @@ impl<'a> Writer<'a> {
                 self.code.push("break;\n}\n");
             }
             _ => {
-                // `@defer (when condition)`
+                // `@defer (when condition; prefetch when condition)`
                 for part in self.statements_of(parameters) {
                     let part = part.trimmed(self.source);
-                    if part.text(self.source).starts_with("when ") {
-                        self.statement(Span::new(part.start as usize + 5, part.end as usize));
+                    let mut words = part.text(self.source).split_whitespace();
+                    let mut first = words.next();
+                    if matches!(first, Some("prefetch" | "hydrate")) {
+                        first = words.next();
+                    }
+                    if first == Some("when")
+                        && let Some(at) = part.text(self.source).find("when")
+                    {
+                        self.code.push("if ");
+                        self.expression(Span::new(part.start as usize + at + 4, part.end as usize));
+                        self.code.push(" {}\n");
                     }
                 }
                 self.code.push("{\n");
                 let start = self.code.len();
                 self.view(children);
                 // The parts of `@defer` are checked with what it is in.
-                if name == "empty" {
+                if matches!(name, "empty" | "boundary" | "content") {
                     self.end_view(start);
                 }
                 self.code.push("}\n");
@@ -1464,11 +1216,16 @@ impl<'a> Writer<'a> {
     fn each(&mut self, head: Option<Span>) {
         self.code.push("{\n");
         let parts = head.and_then(|head| {
-            let found = head.text(self.source).find(" of ")?;
+            let head = without_parentheses(self.source, head);
+            let text = head.text(self.source);
+            let length = text.find(|c| !is_word(c)).unwrap_or(text.len());
+            let after = text[length..].trim_start();
+            let list =
+                after.strip_prefix("of").filter(|list| list.starts_with(char::is_whitespace))?;
             let start = head.start as usize;
-            let item = Span::new(start, start + found).trimmed(self.source);
+            let item = Span::new(start, start + length);
             is_identifier(item.text(self.source))
-                .then(|| (item, Span::new(start + found + 4, head.end as usize)))
+                .then(|| (item, Span::new(head.end as usize - list.len(), head.end as usize)))
         });
         if let Some((item, list)) = parts {
             // The list is not about the item, which can have a name in it.
@@ -1488,6 +1245,7 @@ impl<'a> Writer<'a> {
         let source = self.source;
         let directive = &name.text(source)[1..];
         let Microsyntax { inputs, variables } = microsyntax(source, directive, value);
+        let is_written = |value: Span| !value.text(source).trim().is_empty();
         // `value as` still needs a name.
         for variable in variables.iter().filter(|variable| variable.name.start == variable.name.end)
         {
@@ -1500,8 +1258,12 @@ impl<'a> Writer<'a> {
         };
         match directive {
             "ngIf" => {
-                let Some(condition) = find("").map(|i| inputs[i].1) else {
+                let condition = find("").map(|i| inputs[i].1);
+                let Some(condition) = condition.filter(|&condition| is_written(condition)) else {
                     self.code.push("{\n");
+                    for &(_, value) in &inputs {
+                        self.key(value);
+                    }
                     for variable in &variables {
                         self.constant(variable.name, "{} as any");
                     }
@@ -1509,7 +1271,7 @@ impl<'a> Writer<'a> {
                 };
                 // Like in Angular, they are not about the names or what the condition says.
                 for &(_, value) in &inputs[1..] {
-                    self.statement(value);
+                    self.key(value);
                 }
                 let text = self.repeated(condition);
                 if variables.is_empty() {
@@ -1529,7 +1291,7 @@ impl<'a> Writer<'a> {
             }
             "ngFor" => {
                 self.code.push("{\n");
-                let list = find("Of");
+                let list = find("Of").filter(|&list| is_written(inputs[list].1));
                 if let Some(list) = list {
                     self.code.push("const __VLS_list = ");
                     self.statement(inputs[list].1);
@@ -1565,7 +1327,7 @@ impl<'a> Writer<'a> {
                 }
                 for (i, &(_, value)) in inputs.iter().enumerate() {
                     if Some(i) != list {
-                        self.statement(value);
+                        self.key(value);
                     }
                 }
                 2
@@ -1623,7 +1385,7 @@ impl<'a> Writer<'a> {
         let made = format!("__VLS_Structural{}", self.code.len());
         self.make(&made, &types, &given);
         for (input, value) in inputs {
-            self.accept(&format!("__VLS_Input<never, {made}, {}>", quoted(input)), *value);
+            self.accept(&format!("__VLS_Input<never, {made}, {}>", quoted(input)), *value, "\"\"");
         }
         // Only a name can become narrower.
         let conditions: Vec<_> = inputs
@@ -1720,12 +1482,12 @@ impl<'a> Writer<'a> {
             1
         };
         let start = self.code.len();
-        let is_view = structural.is_some() || tag == "ng-template";
+        let is_view = structural.is_some() || matches!(tag, "ng-template" | "ng-content");
         let mut seen: Vec<&str> = Vec::new();
         if structural.is_some() {
             let names = element.attributes.iter().map(|(name, _)| name.text(source));
             seen.extend(names.filter_map(|name| name.strip_prefix('#')));
-            self.references(&element.children, &mut seen);
+            self.references(element.bound_children(), &mut seen);
         }
         // Names of the element itself, in its own view.
         for &(name, value) in &element.attributes {
@@ -1764,15 +1526,17 @@ impl<'a> Writer<'a> {
         if !is_view {
             // `@let` in an element is for the rest of the view.
             self.code.push("}\n");
-            self.nodes(&element.children);
+            self.nodes(element.bound_children());
             return;
         }
         if structural.is_none() {
             let start = self.code.len();
-            self.view(&element.children);
-            self.end_view(start);
+            self.view(element.bound_children());
+            if tag == "ng-template" {
+                self.end_view(start);
+            }
         } else {
-            self.nodes(&element.children);
+            self.nodes(element.bound_children());
             self.end_view(start);
         }
         self.code.push(&"}\n".repeat(blocks));
@@ -2014,6 +1778,7 @@ impl<'a> Writer<'a> {
         self.accept(
             &format!("{check}<__VLS_Component, __VLS_Directives, {}>", quoted(inner)),
             value,
+            if self.options.has(Options::NULLS) { "undefined" } else { "undefined!" },
         );
     }
 
@@ -2024,14 +1789,13 @@ impl<'a> Writer<'a> {
             || value.text(self.source).trim_start().starts_with(['{', '['])
     }
 
-    /// Writes a value that has to fit the type of an input.
-    fn accept(&mut self, input: &str, value: Span) {
+    /// Writes a value that has to fit the type of an input. `nothing` is what the input gets without a value.
+    fn accept(&mut self, input: &str, value: Span, nothing: &str) {
         let is_checked = self.options.has(Options::INPUTS);
         let accept = if is_checked { "__VLS_accept" } else { "__VLS_suggest" };
         self.code.push(&format!("{accept}<{input}>"));
         if value.text(self.source).trim().is_empty() {
             self.code.push("(");
-            let nothing = if self.options.has(Options::NULLS) { "undefined" } else { "undefined!" };
             self.code.mapped(nothing, value, Kind::ATOM, Feature::None);
             self.code.push(");\n");
             self.empty(value);
@@ -2062,6 +1826,15 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// Writes the value of a key in `*ngIf="...; key value"`, which can be without one.
+    fn key(&mut self, value: Span) {
+        if value.text(self.source).trim().is_empty() {
+            self.empty(value);
+        } else {
+            self.statement(value);
+        }
+    }
+
     /// The place of a value that is not there, which completion needs. It is no mistake.
     fn empty(&mut self, value: Span) {
         self.code.push("this.");
@@ -2087,7 +1860,7 @@ impl<'a> Writer<'a> {
             // Without content it can only be the element itself. Angular knows that since 20.2.
             let tag = element.tag.text(source);
             let has_target = self.options.has(Options::EVENTS)
-                && VOID_ELEMENTS.contains(&tag)
+                && is_void(tag)
                 && !event.contains(':')
                 && mentions(value.text(source), "target");
             let event = event.split('.').next().unwrap_or_default();
@@ -2110,7 +1883,8 @@ impl<'a> Writer<'a> {
                 "(($event: {output_type}<__VLS_Component, __VLS_Directives, {output}, {own}>) => {{\n"
             ));
             if has_target {
-                self.code.push(&format!("__VLS_target<{}>($event.target);\n", quoted(tag)));
+                let tag = quoted(&tag.to_ascii_lowercase());
+                self.code.push(&format!("__VLS_target<{tag}>($event.target);\n"));
             }
             for (guard, at) in self.guards.clone() {
                 if is_hidden(&guard, &self.declared[at..]) {
@@ -2130,17 +1904,24 @@ impl<'a> Writer<'a> {
             }
         } else {
             // `title="{{ name }}"`
-            let mut pos = value.start as usize;
-            while let Some(found) = source[pos..value.end as usize].find("{{") {
-                let start = pos + found + 2;
-                let end = source[start..value.end as usize]
-                    .find("}}")
-                    .map_or(value.end as usize, |n| start + n);
-                self.statement(Span::new(start, end));
-                pos = end;
+            for expression in interpolations(source, value) {
+                self.statement(expression);
             }
         }
     }
+}
+
+/// The head of a loop, which Angular lets one write in parentheses.
+fn without_parentheses(source: &str, head: Span) -> Span {
+    let mut head = head.trimmed(source);
+    while let text = head.text(source)
+        && text.starts_with('(')
+        && text.ends_with(')')
+        && text.len() > 1
+    {
+        head = Span { start: head.start + 1, end: head.end - 1 }.trimmed(source);
+    }
+    head
 }
 
 /// Whether an attribute of this name is no binding, declaration or note for translators.
@@ -2170,9 +1951,9 @@ fn bound(attribute: &str) -> Option<(&str, bool)> {
 
 /// The attributes of an element that selectors see, with their values. One that is bound has none, even if it is written
 /// with one, too.
-fn selected<'a>(source: &'a str, element: &Element) -> Vec<(Cow<'a, str>, &'a str)> {
+fn selected<'a>(source: &'a str, element: &Element) -> Vec<(Cow<'a, str>, Cow<'a, str>)> {
     let tag = element.tag.text(source);
-    let mut written: Vec<(Cow<str>, &str)> = Vec::new();
+    let mut written: Vec<(Cow<str>, Cow<str>)> = Vec::new();
     let mut bound: Vec<Cow<str>> = Vec::new();
     for &(name, value) in &element.attributes {
         let name = name.text(source);
@@ -2204,17 +1985,17 @@ fn selected<'a>(source: &'a str, element: &Element) -> Vec<(Cow<'a, str>, &'a st
             } else {
                 // The last one counts.
                 written.retain(|(other, _)| other != name);
-                written.push((name.into(), value));
+                written.push((name.into(), decoded(value)));
             }
         }
     }
     written.retain(|(name, _)| !bound.contains(name));
-    written.extend(bound.into_iter().map(|name| (name, "")));
+    written.extend(bound.into_iter().map(|name| (name, "".into())));
     written
 }
 
 /// What selectors see of an element with these attributes, see `angular_selector`.
-fn tokens(source: &str, element: &Element, selected: &[(Cow<str>, &str)]) -> Vec<String> {
+fn tokens(source: &str, element: &Element, selected: &[(Cow<str>, Cow<str>)]) -> Vec<String> {
     let mut tokens = vec![local_name(element.tag.text(source)).to_string()];
     for (name, value) in selected {
         tokens.push(angular_selector::attribute(name, ""));
@@ -2231,6 +2012,10 @@ fn tokens(source: &str, element: &Element, selected: &[(Cow<str>, &str)]) -> Vec
 
 /// What the names of elements, inputs and outputs are good for. They complete as HTML.
 const LINK: Feature = Feature::All.difference(Feature::Completion);
+
+/// What `@error` knows after `@boundary`.
+const BOUNDARY_VARIABLES: [(&str, &str); 2] =
+    [("$error", "{} as Error"), ("$reset", "(() => {}) as () => void")];
 
 /// Words that are names in a template but not in TypeScript.
 const KEYWORDS: [&str; 27] = [
