@@ -602,6 +602,44 @@ fn files_that_nothing_imports_follow_the_configs() {
 }
 
 #[test]
+fn files_that_nothing_imports_stay_when_the_application_gets_a_file() {
+    let project = Project::new(&[
+        ("tsconfig.json", &solutions()[0]),
+        (
+            "tsconfig.app.json",
+            r#"{"include":["src/app/**/*.ts"],"compilerOptions":{"noLib":true}}"#,
+        ),
+        ("tsconfig.spec.json", SPEC),
+        ("tsconfig.editor.json", EDITOR),
+        ("src/app/main.ts", "export {};\nFresh/*|*/;\n"),
+        ("src/button.ts", "export class FreshButton {}\n"),
+    ]);
+    assert_eq!(import_sources(&project, "FreshButton"), ["../button"]);
+    project.change_on_disk("src/app/second.ts", Some("export class FreshSecond {}\n"));
+    assert_eq!(import_sources(&project, "FreshSecond"), ["./second"]);
+    assert_eq!(import_sources(&project, "FreshButton"), ["../button"]);
+    project.close();
+}
+
+/// The config of the editor is first read as the base of the one of the application.
+#[test]
+fn files_that_nothing_imports_are_followed_in_a_base_config() {
+    let app = r#"{"extends":"./tsconfig.editor.json","files":["src/main.ts"],"include":[]}"#;
+    let project = Project::new(&[
+        ("tsconfig.json", &solutions()[0]),
+        ("tsconfig.app.json", app),
+        ("tsconfig.spec.json", SPEC),
+        ("tsconfig.editor.json", EDITOR),
+        ("src/main.ts", "export {};\nFresh/*|*/;\n"),
+        ("src/button.ts", "export class FreshButton {}\n"),
+    ]);
+    assert_eq!(import_sources(&project, "FreshButton"), ["./button"]);
+    project.change_on_disk("src/new.ts", Some("export class FreshNew {}\n"));
+    assert_eq!(import_sources(&project, "FreshNew"), ["./new"]);
+    project.close();
+}
+
+#[test]
 fn a_missing_import_of_a_file_that_nothing_imports_is_added() {
     let project = Project::new(&[
         ("tsconfig.json", &solutions()[0]),
