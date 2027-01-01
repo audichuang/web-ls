@@ -2,22 +2,50 @@
 
 use std::sync::Arc;
 
+use tsrs_ast::SourceFile;
+use tsrs_core::P;
 use tsrs_ls::LanguageService;
 use tsrs_lsproto::{self as lsproto, DocumentUri};
-use web_mapper::Options;
+use web_mapper::{Options, Span};
 use web_syntax::markup::{self, Language, Place};
 
 use crate::document::Document;
 use crate::rename::offsets;
 
 /// Of the problems that the type checker does not find.
-pub const SOURCE: &str = "angular";
+const SOURCE: &str = "angular";
 
 /// `noPropertyAccessFromIndexSignature`, which templates have no other way to satisfy.
 const INDEX_SIGNATURE: i32 = 4111;
 
 /// A property that is `private`, which templates can use since Angular 22.2 if it is one of their component.
 const PRIVATE: i32 = 2341;
+
+/// A problem that Angular reports itself, by its `NG` code.
+pub fn diagnostic(
+    document: &Document,
+    span: Span,
+    code: i32,
+    message: String,
+) -> lsproto::Diagnostic {
+    lsproto::Diagnostic {
+        range: document.range(web_syntax::Span { start: span.start, end: span.end }),
+        severity: Some(lsproto::DiagnosticSeverity::ERROR),
+        code: Some(lsproto::IntegerOrString { integer: Some(code), ..Default::default() }),
+        source: Some(SOURCE.to_string()),
+        message: lsproto::StringOrMarkupContent { string: Some(message), ..Default::default() },
+        ..Default::default()
+    }
+}
+
+/// The mistakes in the blocks and variables of the templates in a file, which is one or a module.
+pub fn block_problems(
+    file: P<SourceFile>,
+    document: &Document,
+) -> impl Iterator<Item = lsproto::Diagnostic> {
+    let problems = web_mapper::problems(file, &document.text).into_iter();
+    problems.map(|problem| diagnostic(document, problem.span, problem.code, problem.message))
+}
 
 /// Leaves out problems by their codes, like Angular does with `PRIVATE`. What else it checks is a matter of the code that
 /// is generated (`web_mapper::Options`).
