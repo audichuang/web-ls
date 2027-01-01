@@ -21,7 +21,9 @@ use crate::parsecache::{
 use crate::project::{ID, Project};
 use crate::projectcollectionbuilder::ProjectCollectionBuilder;
 use crate::session::SessionOptions;
-use crate::snapshotfs::{FileHandleSource, SnapshotFS, SourceFS, new_source_fs};
+use crate::snapshotfs::{
+    FileHandleSource, ReplacedFileSystems, SnapshotFS, SourceFS, new_source_fs,
+};
 
 // The parts of the ProjectCollectionBuilder the host uses while the program is built (Go keeps the whole
 // builder pointer and clears it in `freeze`).
@@ -100,6 +102,14 @@ impl CompilerHostImpl {
         *builder = None;
         *self.project.write().unwrap() = None;
         *self.logger.write().unwrap() = LogTree::nil();
+    }
+
+    pub(crate) fn release_removed_files(
+        &self,
+        cleaned: &SnapshotFS,
+        replaced: &mut ReplacedFileSystems,
+    ) {
+        self.source_fs.release_removed_files(cleaned, replaced);
     }
 
     // compilerhost.go:69
