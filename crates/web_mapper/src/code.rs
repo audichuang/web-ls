@@ -1,5 +1,7 @@
 //! Generated TypeScript with the source range each part came from.
 
+use std::ops::Range;
+
 use crate::expression::quoted;
 use rustc_hash::FxHashSet;
 use tsrs_core::{P, ScriptKind};
@@ -62,6 +64,14 @@ pub enum Piece {
     Source { text: String, span: Span, kind: Kind, features: Feature },
 }
 
+impl Piece {
+    fn text(&self) -> &str {
+        match self {
+            Piece::Text(text) | Piece::Source { text, .. } => text,
+        }
+    }
+}
+
 /// Replaces a range of generated text.
 #[derive(Clone, Debug)]
 pub struct Edit {
@@ -76,6 +86,8 @@ pub struct Code {
     pub segments: Vec<Segment>,
     /// The scripts of the component that can be formatted, in the source, and how each is read on its own.
     pub scripts: Vec<(Span, ScriptKind)>,
+    /// Ranges of the text that only have to be right in their syntax.
+    pub unchecked: Vec<Range<u32>>,
 }
 
 impl Code {
@@ -189,6 +201,9 @@ impl Code {
             segment.virtual_start -= removed;
             segment.virtual_end -= removed;
         }
+        for range in &mut self.unchecked {
+            *range = range.start - removed..range.end - removed;
+        }
         self
     }
 
@@ -201,6 +216,7 @@ impl Code {
             text: String::with_capacity(self.text.len() + edits.len() * 16),
             segments: Vec::with_capacity(self.segments.len() + edits.len() * 2),
             scripts: self.scripts,
+            unchecked: Vec::new(),
         };
         let mut segments = self.segments.iter().copied().peekable();
         let mut position = 0;
@@ -257,6 +273,21 @@ impl Code {
         }
         let end = self.text.len() as u32;
         copy_until(&mut result, &mut position, end, false);
+        // No edit is over the start or end of a range.
+        let (mut added, mut removed) = (0, 0);
+        let mut ends = Vec::with_capacity(edits.len());
+        for edit in &edits {
+            added += edit.pieces.iter().map(|piece| piece.text().len() as u32).sum::<u32>();
+            removed += edit.end - edit.start;
+            ends.push((edit.end, edit.end + added - removed));
+        }
+        let moved = |at: u32| {
+            let count = ends.partition_point(|&(end, _)| end <= at);
+            let (old, new) = count.checked_sub(1).map_or((0, 0), |last| ends[last]);
+            at - old + new
+        };
+        let unchecked = self.unchecked.iter();
+        result.unchecked = unchecked.map(|range| moved(range.start)..moved(range.end)).collect();
         result
     }
 

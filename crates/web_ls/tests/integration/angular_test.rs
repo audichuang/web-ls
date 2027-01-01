@@ -38,12 +38,8 @@ export class UserListComponent {
 ";
 
 fn project(files: &[(&str, &str)]) -> Project {
-    // What is in `@if` and the like is checked, too.
-    let config = CONFIG.replacen(
-        '{',
-        "{\"angularCompilerOptions\": { \"fullTemplateTypeCheck\": true }, ",
-        1,
-    );
+    let config =
+        CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
     let mut all = vec![
         ("node_modules/@angular/core/index.d.ts", CORE),
         ("node_modules/@angular/common/index.d.ts", COMMON),
@@ -96,8 +92,7 @@ fn template_types() {
         ("<ng-container *ngIf=\"user$ | async as u\">{{ u.id }}</ng-container>", vec![]),
         (
             "<input #box (input)=\"select($event)\" (keyup.enter)=\"count = box.value\">{{ box.nope }}",
-            // Only `strictTemplates` gives `$event` a type.
-            vec!["2322 count", "2339 nope"],
+            vec!["2322 count", "2339 nope", "2739 $event"],
         ),
         (
             "<app-x [a]=\"count.nope\" title=\"{{ count.no }}\" (done)=\"select($event.any)\" />",
@@ -316,7 +311,7 @@ fn short_file_names() {
     assert!(found.is_empty(), "{found:?}");
 }
 
-const DECLARATIONS: &str = "
+pub const DECLARATIONS: &str = "
 export interface InputSignalWithTransform<T, W> { (): T; __brand: W }
 export interface InputSignal<T> extends InputSignalWithTransform<T, T> {}
 export interface Signal<T> { (): T }
@@ -503,7 +498,7 @@ fn components_of_packages() {
         expected.sort_unstable();
         assert_eq!(found, expected, "{template}");
     }
-    // Without `strictTemplates` neither inputs nor `$event` have types.
+    // Without `strictTemplates` neither inputs, `$event` nor objects have types.
     for (handler, expected) in [
         ("select($event); $event.nope; count = $event.id.nope", vec![]),
         ("missing($event)", vec!["2339 missing"]),
@@ -513,8 +508,8 @@ fn components_of_packages() {
         ("take(1, $event); count = 'a'", vec!["2322 count"]),
         ("count = $event ? 'a' : 'b'; count = $event || 'a'", vec!["2322 count"]),
         ("$event.id.toFixed(hidden); select({ id: $event.id, name: $event.id })", vec![]),
-        ("select({ id: 'a', name: $event.nope })", vec!["2322 id"]),
-        ("select({ id: $event.id })", vec!["2741 { id: $event.id }"]),
+        ("select({ id: 'a', name: $event.nope })", vec![]),
+        ("select({ id: $event.id })", vec![]),
         ("count === $event; map[$event]; take($event.a.b(), 'a')", vec![]),
     ] {
         let source = format!("/*|*/<ui-panel [title]=\"count\" (picked)=\"{handler}\" />\n");
@@ -1521,7 +1516,7 @@ fn variables_of_structural_directives() {
 
 #[test]
 fn structural_directives_without_strict_templates() {
-    // The variables have the type `any` then, and with them what is made of them.
+    // The variables have the type `any` then, and with them what is made of them, but for what a pipe returns.
     let template = "<p *appLet=\"user as u; let i = index; let j = nope\">{{ u.nope }}{{ i.nope }}{{ [u.name | shout].nope }}{{ count.nope }}
         @let a = u; {{ a.nope }}@if (a; as b) { {{ b.nope }} }@for (c of [u]; track c.nope) { {{ c.nope }} }
         <b *ngIf=\"u as d\">{{ d.nope }}</b><b *ngFor=\"let e of [u] as f\" (click)=\"select(e.nope)\">{{ f.nope }}</b></p>
@@ -1529,7 +1524,7 @@ fn structural_directives_without_strict_templates() {
         <p *appLet=\"user as u\">{{ u.nope + count.nope }}{{ select(count.nope, u.nope(1)) }}</p>";
     let card = format!("{CARD}{}", STRUCTURAL.split_once('\n').unwrap().1);
     let nopes = |count| vec!["2339 nope"; count];
-    for (is_strict, expected) in [(false, nopes(4)), (true, nopes(17))] {
+    for (is_strict, expected) in [(false, nopes(5)), (true, nopes(17))] {
         let option = format!(
             "{{\"angularCompilerOptions\": {{ \"fullTemplateTypeCheck\": true, \"strictTemplates\": {is_strict} }}, "
         );
