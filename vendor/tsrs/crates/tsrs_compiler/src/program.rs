@@ -4050,8 +4050,9 @@ fn equal_func<T: Copy>(a: &[T], b: &[T], mut eq: impl FnMut(T, T) -> bool) -> bo
 }
 
 // program.go:503
+// tsrs-only: Go compares no text of `import(`./a`)`, and keeps what it led to.
 fn equal_module_specifiers(n1: P<Node>, n2: P<Node>) -> bool {
-    n1.kind() == n2.kind() && (!ast::is_string_literal(n1) || n1.text() == n2.text())
+    n1.kind() == n2.kind() && (!ast::is_string_literal_like(n1) || n1.text() == n2.text())
 }
 
 // program.go:507
