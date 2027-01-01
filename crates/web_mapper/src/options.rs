@@ -43,6 +43,22 @@ impl Options {
     pub const CHAINS: Options = Options(1 << 12);
     /// So is `a?.b.c`, which does not look for `c` without an `a`.
     pub const WHOLE_CHAINS: Options = Options(1 << 13);
+    /// Not an option of Angular: the code is for the cursor, which finds more with types than Angular checks.
+    pub const EDITOR: Options = Options(1 << 14);
+
+    /// The options for the code that the cursor is in, if Angular gives more the type `any` with these.
+    pub fn for_editor(self) -> Option<Options> {
+        let typed = Self::INPUTS.0
+            | Self::OUTPUTS.0
+            | Self::EVENTS.0
+            | Self::ELEMENTS.0
+            | Self::SAFE_NAVIGATION.0
+            | Self::GENERICS.0
+            | Self::LITERALS.0
+            | Self::FULL.0;
+        let whole = Self::CHAINS.0 | Self::WHOLE_CHAINS.0 | Self::EDITOR.0;
+        (self.0 & typed != typed).then_some(Options(self.0 | typed | whole))
+    }
 
     pub fn has(self, option: Options) -> bool {
         self.0 & option.0 != 0

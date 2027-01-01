@@ -1,5 +1,6 @@
 //! Which problems of Angular templates are shown.
 
+use rustc_hash::FxHashSet;
 use tsrs_ls::LanguageService;
 use tsrs_lsproto::{self as lsproto, DocumentUri};
 use web_mapper::Options;
@@ -30,8 +31,14 @@ pub fn filter(
     if !is_file && extension != Some("ts") {
         return;
     }
-    // `strictInputAccessModifiers` has the name of an input twice, and so a hint about that.
-    diagnostics.dedup_by(|a, b| a.range == b.range && a.code == b.code && a.message == b.message);
+    // `strictInputAccessModifiers` has the name of an input twice, and so a hint about that. The code for the cursor has
+    // the same mistakes in its syntax as the one that is checked.
+    let mut seen = FxHashSet::default();
+    diagnostics.retain(|d| {
+        let (start, end) = (d.range.start, d.range.end);
+        let range = (start.line, start.character, end.line, end.character);
+        seen.insert((range, code(d), d.message.clone()))
+    });
     if !diagnostics.iter().any(|d| matches!(code(d), INDEX_SIGNATURE | PRIVATE)) {
         return;
     }

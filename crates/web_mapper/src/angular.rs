@@ -35,6 +35,8 @@ type __VLS_Pipe<K extends string> = __VLS_Common extends { [P in K]: new (...arg
 declare function __VLS_pipe_after<T>(): <R>(result: R) => __VLS_Any<T> extends true ? any : R;
 ";
 
+const NO_CHECK: &str = "// @ts-nocheck\n";
+
 /// Those that return what is in the value, which for `any` the checker takes for `unknown`.
 const GENERIC_PIPES: [&str; 3] = ["async", "keyvalue", "slice"];
 
@@ -110,16 +112,35 @@ pub fn generate(file_name: &str, source: &str, options: Options) -> Output {
     let base = &*tspath::get_base_file_name(file_name);
     let module = base.strip_suffix(".html").unwrap_or(base);
     let class = capitalize(&camelize(&module.replace('.', "-")));
-    translate(
-        file_name,
-        source,
-        0,
-        module,
-        &[&class, &format!("{class}Component"), "default"],
-        Some(file_name),
-        0,
-        options,
-    )
+    let classes = [&*class, &format!("{class}Component"), "default"];
+    let (mut output, editor) = with_editor(options, |options| {
+        translate(file_name, source, 0, module, &classes, Some(file_name), 0, options)
+    });
+    output.scripts.extend(editor);
+    output
+}
+
+/// Translates a template, and once more for the cursor if Angular gives more the type `any` than is of use there. That
+/// second code is never checked. It is always there with such options, if only empty, as the program is made anew when
+/// the number of files changes.
+fn with_editor(
+    options: Options,
+    translate: impl Fn(Options) -> Output,
+) -> (Output, Option<Output>) {
+    let mut output = translate(options);
+    let editor = options.for_editor().map(|options| {
+        let mut editor = translate(options);
+        if editor.code.text.strip_prefix(NO_CHECK) == Some(&output.code.text) {
+            // The same: one will do.
+            editor.code = Code::default();
+        } else {
+            for segment in &mut output.code.segments {
+                segment.features = Feature::None;
+            }
+        }
+        editor
+    });
+    (output, editor)
 }
 
 /// Translates the templates written in `@Component({ template: `...` })`, for exported classes.
@@ -136,17 +157,20 @@ pub fn inline(file: P<SourceFile>, options: Options) -> Vec<Output> {
     }
     inline_templates(file)
         .into_iter()
-        .map(|(class, parameters, template)| {
-            translate(
-                file.file_name(),
-                &source[..template.end],
-                template.start,
-                module,
-                &[class],
-                None,
-                if options.has(Options::GENERICS) { 0 } else { parameters },
-                options,
-            )
+        .flat_map(|(class, parameters, template)| {
+            let (output, editor) = with_editor(options, |options| {
+                translate(
+                    file.file_name(),
+                    &source[..template.end],
+                    template.start,
+                    module,
+                    &[class],
+                    None,
+                    if options.has(Options::GENERICS) { 0 } else { parameters },
+                    options,
+                )
+            });
+            std::iter::once(output).chain(editor)
         })
         .collect()
 }
@@ -237,6 +261,10 @@ fn translate(
 ) -> Output {
     let nodes = Parser { source, pos: start, open: Vec::new() }.parse();
     let mut writer = Writer::new(source, options);
+    let is_checked = !options.has(Options::EDITOR);
+    if !is_checked {
+        writer.code.push(NO_CHECK);
+    }
     writer.code.push(HELPERS);
     writer.code.push(angular_types::CLASS_HELPERS);
     writer.code.push(angular_types::HELPERS);
@@ -328,7 +356,7 @@ fn translate(
             }
             edits.push(Edit { start, end, pieces });
         });
-        if !options.has(Options::LITERALS) || source[start..].contains("?.") {
+        if is_checked && (!options.has(Options::LITERALS) || source[start..].contains("?.")) {
             let is_written = |at: u32| {
                 let index = expressions.partition_point(|expression| expression.1 < at);
                 expressions.get(index).is_some_and(|expression| expression.0 <= at)
@@ -348,7 +376,7 @@ fn translate(
     Output {
         code: code.edited(edits).without_unused(helpers),
         extension: ".ts",
-        is_checked: true,
+        is_checked,
         scripts: Vec::new(),
     }
 }
