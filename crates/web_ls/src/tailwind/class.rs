@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 
 use super::design::Design;
+use super::family;
 use super::table::{Utility, table};
 use super::theme_path::with_theme;
 use super::value;
@@ -205,6 +206,9 @@ fn fill(
 
 /// What a class without its variants generates. None if it is not one of the utilities.
 pub fn generate(base: &str, design: &Design) -> Option<Generated> {
+    if let Some(own) = design.utilities.get(base) {
+        return Some(Generated { declarations: own.declarations.to_string(), source: None });
+    }
     if base == "container" {
         let mut declarations = "width: 100%".to_string();
         let names = design.theme.names("--breakpoint");
@@ -277,8 +281,44 @@ pub fn generate(base: &str, design: &Design) -> Option<Generated> {
     })
 }
 
-/// What is generated for a value.
+/// What Tailwind and the stylesheets of the project generate for a value.
 fn with_value(
+    root: &str,
+    written: &Value,
+    modifier: Option<&str>,
+    design: &Design,
+) -> Option<Generated> {
+    let known = with_known_value(root, written, modifier, design);
+    let Some(family) = design.families.get(root) else {
+        return known;
+    };
+    let modifier = match modifier {
+        Some(modifier) => Some(value_of(modifier)?),
+        None => None,
+    };
+    match (known, family::generate(family, written, modifier.as_ref(), design)) {
+        (Some(mut known), Some(own)) => {
+            known.declarations = format!("{}; {}", known.declarations, own.declarations);
+            // It is not only Tailwind's.
+            known.source = None;
+            Some(known)
+        }
+        (known, own) => own.or(known),
+    }
+}
+
+/// A value or modifier by how it is written.
+fn value_of(text: &str) -> Option<Value<'_>> {
+    if let Some(written) = text.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+        return Some(Value::Written(None, value::decode(written)?));
+    }
+    if let Some(written) = text.strip_prefix('(').and_then(|rest| rest.strip_suffix(')')) {
+        return written.starts_with("--").then(|| Value::Written(None, format!("var({written})")));
+    }
+    Some(Value::Named(text))
+}
+
+fn with_known_value(
     root: &str,
     written: &Value,
     modifier: Option<&str>,
@@ -295,7 +335,7 @@ fn with_value(
             };
             // All of a color is the color itself.
             if utility.has_flag('o') && modifier.as_deref() == Some("100%") {
-                return with_value(root, written, None, design);
+                return with_known_value(root, written, None, design);
             }
             Some(Generated {
                 declarations: fill(utility, &value, line_height, modifier.as_deref(), root),
