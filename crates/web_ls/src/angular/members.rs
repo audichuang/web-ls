@@ -260,7 +260,7 @@ impl Workspace {
                 return Vec::new();
             };
             let places = angular_member(&own.file, &text, &own.class, member);
-            let file = self.other_document(&own.file, text);
+            let file = self.other_document(&self.index.real_path(&own.file), text);
             places.into_iter().map(|own| file.location(span(own))).collect()
         };
         let found = places(declaration, member.as_deref());

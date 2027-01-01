@@ -342,6 +342,11 @@ impl Index {
         self.fs.get_accessible_entries(directory)
     }
 
+    /// The path that links lead to, which is the one that programs have.
+    pub fn real_path(&self, path: &str) -> String {
+        self.fs.realpath(path)
+    }
+
     pub fn text(&self, path: &str) -> Option<Arc<str>> {
         self.overlay(path).or_else(|| self.fs.read_file(path).map(Arc::from))
     }

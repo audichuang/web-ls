@@ -86,6 +86,42 @@ class Host {}
     project.close();
 }
 
+/// pnpm links to packages, and the programs have the files that the links lead to.
+#[test]
+fn references_to_members_of_linked_packages() {
+    let card = "import { InputSignal, ɵɵComponentDeclaration } from '@angular/core'
+export declare class Card { readonly header: InputSignal<string>; static ɵcmp: ɵɵComponentDeclaration<Card, 'lib-card', never, { 'header': { 'alias': 'header'; 'required': false; 'isSignal': true } }, {}, never, never, true, never>; }
+";
+    let page = "import { Component } from '@angular/core'
+import { Card } from 'card'
+@Component({ templateUrl: './page.html', imports: [Card] })
+export class Page { title = ''; read(card: Card) { return card.header } }
+";
+    let found = |template: &str| {
+        let project = Project::new(&[
+            ("package.json", r#"{"dependencies":{"@angular/core":"22.0.0","card":"1.0.0"}}"#),
+            ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
+            ("node_modules/card", "symlink:/p/node_modules/.pnpm/card@1.0.0/node_modules/card"),
+            (
+                "node_modules/.pnpm/card@1.0.0/node_modules/card/package.json",
+                r#"{"name":"card","types":"index.d.ts","dependencies":{"@angular/core":"22.0.0"}}"#,
+            ),
+            ("node_modules/.pnpm/card@1.0.0/node_modules/card/index.d.ts", card),
+            ("tsconfig.json", CONFIG),
+            ("page.ts", page),
+            ("page.html", template),
+        ]);
+        let found = references(&project);
+        project.close();
+        found
+    };
+    let header = found("<lib-card [hea/*|*/der]=\"title\" />");
+    assert!(header.contains(&"page.ts:4:header".to_string()), "{header:?}");
+    assert!(header.iter().any(|own| own.starts_with("page.html:1:")), "{header:?}");
+    let class = found("<lib-/*|*/card [header]=\"title\" />");
+    assert!(class.iter().filter(|own| own.starts_with("page.ts:")).count() >= 2, "{class:?}");
+}
+
 fn found(project: &Project, method: Method) -> Vec<String> {
     let response: lsproto::DefinitionResponse = project.typed(method, "");
     project.show(response.locations)
