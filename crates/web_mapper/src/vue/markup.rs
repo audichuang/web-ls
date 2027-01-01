@@ -50,6 +50,8 @@ pub struct Generator<'a> {
     pub tags: Vec<Tag>,
     pub slots: Vec<Slot>,
     pub refs: Vec<TemplateRef<'a>>,
+    /// The variables that directives such as `v-focus` would have.
+    pub directives: Vec<String>,
     /// The text of `<script setup>`.
     pub setup: &'a str,
     pub has_filters: bool,
@@ -78,7 +80,7 @@ enum Directive<'a> {
     ElseIf,
     Else,
     /// Any other directive that takes an expression.
-    Other,
+    Other(Option<Argument<'a>>),
 }
 
 #[derive(Clone, Copy)]
@@ -124,7 +126,7 @@ fn directive<'a>(source: &'a str, attribute: &Attribute) -> Directive<'a> {
         "if" => Directive::If,
         "else-if" => Directive::ElseIf,
         "else" => Directive::Else,
-        _ => Directive::Other,
+        _ => Directive::Other(own),
     }
 }
 
@@ -273,6 +275,7 @@ impl<'a> Generator<'a> {
             tags: Vec::new(),
             slots: Vec::new(),
             refs: Vec::new(),
+            directives: Vec::new(),
             setup: "",
             has_filters: false,
             guards: Vec::new(),
@@ -541,15 +544,20 @@ impl<'a> Generator<'a> {
                 self.code.push(&format!("var {variable} = __VLS_same"));
                 self.properties(element, form);
                 self.code.push(";\n");
+                let chosen = element.attributes.iter().find(|attribute| {
+                    matches!(directive(source, attribute),
+                        Directive::Bind(Some(argument)) if argument.text == "name")
+                });
+                if let Some(chosen) = chosen {
+                    match chosen.value {
+                        Some(value) => self.expression(value),
+                        None => self.unmapped("name"),
+                    }
+                    self.code.push(";\n");
+                }
                 let name = match element.value(source, "name") {
                     Some(name) => Some(name.to_string()),
-                    None if element.attributes.iter().any(|attribute| {
-                        matches!(directive(source, attribute),
-                            Directive::Bind(Some(argument)) if argument.text == "name")
-                    }) =>
-                    {
-                        None
-                    }
+                    None if chosen.is_some() => None,
                     None => Some("default".to_string()),
                 };
                 if let Some(name) = name {
@@ -623,7 +631,13 @@ impl<'a> Generator<'a> {
                 let text = value.text(self.source);
                 !text.trim().is_empty() && closers(text).is_some_and(|closers| closers.is_empty())
             }) else {
-                self.slot_link(argument.as_ref(), component);
+                match argument {
+                    Some(argument) if argument.is_dynamic => {
+                        self.expression(argument.span);
+                        self.code.push(";\n");
+                    }
+                    _ => self.slot_link(argument.as_ref(), component),
+                }
                 continue;
             };
             self.slot_link(argument.as_ref(), component);
@@ -750,11 +764,20 @@ impl<'a> Generator<'a> {
     /// The expressions of directives that are not properties.
     fn other_expressions(&mut self, element: &Element, is_fragment: bool) {
         for attribute in &element.attributes {
+            let directive = directive(self.source, attribute);
+            if let Directive::Other(argument) = directive {
+                let name = attribute.name.text(self.source).split([':', '.']).next();
+                self.directives.extend(name.map(camelize));
+                if let Some(argument) = argument.filter(|argument| argument.is_dynamic) {
+                    self.expression(argument.span);
+                    self.code.push(";\n");
+                }
+            }
             let Some(value) = attribute.value else {
                 continue;
             };
-            let is_other = match directive(self.source, attribute) {
-                Directive::Other | Directive::On(None) => true,
+            let is_other = match directive {
+                Directive::Other(_) | Directive::On(None) => true,
                 Directive::Model(_) => is_native(element.tag.text(self.source)),
                 Directive::Bind(_) => is_fragment,
                 _ => false,

@@ -52,6 +52,10 @@ pub struct Script {
     /// Values the template can use.
     bindings: Vec<&'static str>,
     names: FxHashSet<&'static str>,
+    /// The names of statements with a `@ts-expect-error` above one. The error can be that nothing uses them.
+    expecting: Vec<&'static str>,
+    /// Names that the template uses.
+    pub used: FxHashSet<String>,
     /// Names of the `components` option.
     pub components: Vec<String>,
     pub edits: Vec<Edit>,
@@ -157,7 +161,22 @@ impl Script {
     }
 
     fn declare(&mut self, statement: P<Node>) {
-        declared_names(statement, &mut |name| self.bindings.push(name.text()));
+        let mut names = Vec::new();
+        declared_names(statement, &mut |name| names.push(name));
+        // If nothing uses any of the names, the error is where they start.
+        if names.iter().chain([&statement]).any(|&node| self.expects_error(node)) {
+            self.expecting.extend(names.iter().map(|name| name.text()));
+        }
+        self.bindings.extend(names.iter().map(|name| name.text()));
+    }
+
+    fn expects_error(&self, node: P<Node>) -> bool {
+        let before = &self.file.unwrap().text()[..self.start(node) as usize];
+        // TypeScript looks past other comments and empty lines.
+        let lines = before.rsplit('\n').skip(1).map(str::trim_start);
+        lines
+            .take_while(|line| line.is_empty() || line.starts_with("//") || line.starts_with("/*"))
+            .any(|line| line.contains("@ts-expect-error"))
     }
 
     /// Whether the node has a call of `useTemplateRef`, outside of its functions.
@@ -388,6 +407,7 @@ impl Script {
                 }
             }
             "defineEmits" => {
+                self.used.extend(variable);
                 if let Some(&argument) = call.type_arguments().first() {
                     let emits = self.emits_of(argument, code);
                     self.emits.push(emits);
@@ -423,7 +443,10 @@ impl Script {
                 let event = quoted(&format!("update:{model}"));
                 self.emits.push(format!("{{ {event}: (value: {value}) => any }}"));
             }
-            "defineSlots" => self.slots = type_argument,
+            "defineSlots" => {
+                self.slots = type_argument;
+                self.used.extend(variable);
+            }
             "defineExpose" => {
                 if let Some(argument) = argument {
                     let options = self.text(argument, code).to_string();
@@ -494,7 +517,12 @@ impl Script {
             let props = self.own_props.as_deref().unwrap_or("{}");
             let object = props.strip_prefix("typeof ").unwrap_or_default();
             for name in self.names_in_order().iter().filter(|name| **name != object) {
-                let _ = write!(text, " {name}: typeof {name};");
+                // `typeof` would be a use.
+                if self.expecting.contains(name) && !self.used.contains(*name) {
+                    let _ = write!(text, " {name}: any;");
+                } else {
+                    let _ = write!(text, " {name}: typeof {name};");
+                }
             }
             text.push_str(" };\n");
             text.push_str("type __VLS_Self = __VLS_Instance<__VLS_Props, __VLS_Emits>;\n");

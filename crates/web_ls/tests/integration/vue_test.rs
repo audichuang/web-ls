@@ -479,3 +479,92 @@ fn events_named_by_constants() {
     );
     assert_eq!(problems(&[("App.vue", &source)]), [""; 0]);
 }
+
+#[test]
+fn expected_errors_of_unused_variables() {
+    let config = CONFIG.replacen("\"strict\"", "\"noUnusedLocals\": true, \"strict\"", 1);
+    assert_ne!(config, CONFIG);
+    for (script, template, expected) in [
+        ("// @ts-expect-error unused\nconst lost = 1", "<p />", vec![]),
+        // Another comment can be between, and only one of the names has to be unused.
+        (
+            "// @ts-expect-error unused\n\n// more\nconst { a, b } = { a: 1, b: 2 }",
+            "{{ b }}",
+            vec![],
+        ),
+        (
+            "const {\n  // @ts-expect-error unused\n  a,\n  b,\n} = { a: 1, b: 2 }",
+            "{{ b }}",
+            vec![],
+        ),
+        // An error for all of the names is where the pattern starts.
+        (
+            "const {\n  // @ts-expect-error\n  a,\n  b,\n} = { a: 1, b: 2 }",
+            "<p />",
+            vec!["6198 {\n  // @ts-expect-error\n  a,\n  b,\n}", "2578 // @ts-expect-error"],
+        ),
+        ("// @ts-expect-error unused\nconst {\n  a,\n  b,\n} = { a: 1, b: 2 }", "<p />", vec![]),
+        (
+            "const Child = (p: { fooBar: string }) => p.fooBar\n// @ts-expect-error\nconst fooBar = 1",
+            "<Child :foo-bar />",
+            vec!["2322 foo-bar", "2578 // @ts-expect-error"],
+        ),
+        (
+            "// @ts-expect-error\nconst used = 1",
+            "{{ used.toFixed() }}",
+            vec!["2578 // @ts-expect-error"],
+        ),
+        (
+            "// @ts-expect-error\nconst used = 1",
+            "{{ used.nope }}",
+            vec!["2339 nope", "2578 // @ts-expect-error"],
+        ),
+        (
+            "// @ts-expect-error\nconst used = 1\nused.toFixed()",
+            "<p />",
+            vec!["2578 // @ts-expect-error"],
+        ),
+        (
+            "// @ts-expect-error\nconst vFocus = {}",
+            "<p v-focus />",
+            vec!["2578 // @ts-expect-error"],
+        ),
+        (
+            "// @ts-expect-error\nconst side = 'a'",
+            "<p v-focus:[side] />",
+            vec!["2578 // @ts-expect-error"],
+        ),
+        (
+            "// @ts-expect-error\nconst side = 'a'",
+            "<slot :name=\"side\" />",
+            vec!["2578 // @ts-expect-error"],
+        ),
+        (
+            "// @ts-expect-error\nconst name = 'a'",
+            "<slot :name />",
+            vec!["2578 // @ts-expect-error"],
+        ),
+        (
+            "import Child from './Child.vue'\n// @ts-expect-error\nconst side = 'a'",
+            "<Child title=\"a\"><template #[side] /></Child>",
+            vec!["2578 // @ts-expect-error"],
+        ),
+        (
+            "// @ts-expect-error\nconst emit = defineEmits<{ a: [] }>()",
+            "<p />",
+            vec!["2578 // @ts-expect-error"],
+        ),
+        (
+            "// @ts-expect-error\nimport Child from './Child.vue'",
+            "<Child title=\"a\" />",
+            vec!["2578 // @ts-expect-error"],
+        ),
+    ] {
+        let source = in_template(script, template);
+        let files =
+            [VUE, ("tsconfig.json", config.as_str()), ("App.vue", &source), ("Child.vue", CHILD)];
+        assert_eq!(errors(Project::new(&files)), expected, "{script} {template}");
+    }
+    let source = in_template("// @ts-expect-error\nconst lost = 1", "<p />");
+    assert_eq!(problems(&[("App.vue", &source)]), ["2578 // @ts-expect-error"]);
+}

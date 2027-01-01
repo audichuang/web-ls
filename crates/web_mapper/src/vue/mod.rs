@@ -123,7 +123,7 @@ pub fn generate(file_name: &str, source: &str) -> Output {
         });
     let extension = if has_jsx || matches!(lang, "tsx" | "jsx") { ".tsx" } else { ".ts" };
     let script_kind = if extension == ".tsx" { ScriptKind::TSX } else { ScriptKind::TS };
-    let Generator { code, expressions, tags, refs, has_filters, .. } = generator;
+    let Generator { code, expressions, tags, refs, directives, has_filters, .. } = generator;
 
     let edits = with_syntax_tree(file_name, &code.text, extension, script_kind, |file| {
         let mut script =
@@ -144,6 +144,7 @@ pub fn generate(file_name: &str, source: &str) -> Output {
         };
 
         let mut globals = Vec::new();
+        let mut used = Vec::new();
         let template = file.statements().nodes().iter().copied().find(|statement| {
             statement.kind() == SyntaxKind::FunctionDeclaration
                 && statement.name().is_some_and(|name| name.text() == "__VLS_template")
@@ -158,6 +159,9 @@ pub fn generate(file_name: &str, source: &str) -> Output {
                 let is_own = script.has(name);
                 if !is_written || !is_own && GLOBALS.split_ascii_whitespace().any(|g| g == name) {
                     return;
+                }
+                if is_own {
+                    used.push(name.to_string());
                 }
                 let mut pieces = Vec::new();
                 if free.is_shorthand {
@@ -259,6 +263,8 @@ pub fn generate(file_name: &str, source: &str) -> Output {
         links_text.append(&mut globals);
         links_text.push(Piece::Text("]".to_string()));
         edits.push(Edit { start: links, end: links, pieces: links_text });
+        script.used.extend(used);
+        script.used.extend(directives);
         let mut declarations = script.declarations();
         declarations.insert(0, Piece::Text("const __VLS_ctx = {} as __VLS_Names;\n".to_string()));
         if has_filters {
