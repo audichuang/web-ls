@@ -102,7 +102,7 @@
   },
   {
     "question": "tailwind completion .*",
-    "reason": "Without a prefix the classes are given by group; the other server sends all 23,000. A minus is a part of the label here."
+    "reason": "Without a prefix the classes are given by group; the other server sends all 23,000. Variants for a value in brackets are given with the dash. A minus is a part of the label here."
   },
   {
     "question": "svelte completion .*",

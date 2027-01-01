@@ -92,6 +92,19 @@ fn function(name: &str, arguments: &str) -> Option<Rgba> {
     }
 }
 
+fn named(word: &str) -> Option<Rgba> {
+    let mut names = NAMED.split_ascii_whitespace();
+    let mut pairs = std::iter::from_fn(|| Some((names.next()?, names.next()?)));
+    hex(pairs.find(|(name, _)| name.eq_ignore_ascii_case(word))?.1)
+}
+
+/// Whether the word is a color on its own.
+pub fn is_name(word: &str) -> bool {
+    word.eq_ignore_ascii_case("transparent")
+        || word.eq_ignore_ascii_case("currentcolor")
+        || named(word).is_some()
+}
+
 /// The colors in a declaration's value.
 fn colors(value: &str) -> Vec<(Span, Rgba)> {
     let is_word = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_');
@@ -131,10 +144,7 @@ fn colors(value: &str) -> Vec<(Span, Rgba)> {
             }
             color
         } else {
-            let mut names = NAMED.split_ascii_whitespace();
-            std::iter::from_fn(|| Some((names.next()?, names.next()?)))
-                .find(|(name, _)| name.eq_ignore_ascii_case(word))
-                .and_then(|(_, digits)| hex(digits))
+            named(word)
         };
         if let Some(color) = color {
             result.push((Span::new(pos, end), color));
