@@ -238,7 +238,8 @@ fn the_project_of_an_opened_file_stays() {
     let hover = || format!("{:?}", project.request(Method::TEXT_DOCUMENT_HOVER, ""));
     assert!(hover().contains("real"), "{}", hover());
     project.edit_script("src/real.ts", "export const value = 'real' as const;\n");
-    assert!(references(&project).contains(&"src/other.ts:1:value".to_string()));
+    // There, the name is the one of the mock.
+    assert!(references(&project).contains(&"src/mock.ts:1:value".to_string()));
     // A request for another file comes with the change, so that nothing looks for the project of this one.
     project.change_on_disk("unrelated.ts", Some("export {};\n"));
     project.visit("src/real.ts");
@@ -329,6 +330,28 @@ fn settings_that_keep_projects_apart_are_respected() {
         let project = project(&solution, app, SPEC);
         let found = references(&project);
         assert!(!found.iter().any(|place| place.contains("spec")), "{found:?}");
+        project.close();
+    }
+}
+
+/// The first search, which loads the other configs, asks them the same as the next one.
+#[test]
+fn a_module_is_not_mistaken_for_its_first_name() {
+    for solution in solutions() {
+        let project = Project::new(&[
+            ("tsconfig.json", &solution),
+            ("tsconfig.app.json", APP),
+            ("tsconfig.spec.json", SPEC),
+            ("tsconfig.editor.json", EDITOR),
+            ("src/main.ts", "import './/*|*/shared';\nimport './first';\n"),
+            ("src/shared.ts", "import { first } from './first';\nexport const shared = first;\n"),
+            ("src/first.ts", "export const first = 1;\n"),
+            ("src/first.spec.ts", "import { first } from './first';\nimport './shared';\n"),
+        ]);
+        for _ in 0..2 {
+            let found = references(&project);
+            assert!(found.iter().all(|place| !place.ends_with(":first")), "{found:?}");
+        }
         project.close();
     }
 }

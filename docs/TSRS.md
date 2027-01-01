@@ -30,7 +30,8 @@ They add:
     they stay loaded while a file of theirs or of a config next to them is open
 16. a project that is behind by several changed files follows them one by one instead of being built again
 17. implementations that several projects find are the same if their names are at the same place, not the code around them
-18. a rename that the project of the file refuses is not asked for in other projects
+18. a rename that the project of the file refuses is not asked for in other projects; a project that a search loads is asked
+    at the position of the request if it has the file, as one that was loaded before is
 
 ## Change a patch
 
