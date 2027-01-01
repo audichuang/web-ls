@@ -225,12 +225,29 @@ impl Workspace {
         }
         let text = &*document.text;
         let names = names(document);
+        let pipe = names.pipes.iter().map(|own| span(*own)).find(|own| own.touches(offset));
+        let before = &text[..offset as usize];
+        let tag = before.rfind('<').map_or("", |at| &before[at..]);
+        let is_closing = tag.starts_with("</") && !tag.contains('>');
+        let ends = if is_closing { closing_tags(document) } else { FxHashMap::default() };
+        let used = names.hosts.iter().find_map(|host| {
+            let tag = host.tag.map(span);
+            let mut tags = tag.into_iter().chain(tag.and_then(|own| ends.get(&own.start).copied()));
+            if let Some(tag) = tags.find(|own| own.touches(offset)) {
+                return Some((tag, host, None));
+            }
+            let name = host.names.iter().find(|name| span(name.span).touches(offset))?;
+            Some((span(name.span), host, Some(name)))
+        });
+        // Most names are those of an expression, and to read what the project and its packages declare takes long.
+        if pipe.is_none() && used.is_none() {
+            return None;
+        }
         let (scripts, installed) =
             (self.scripts_for(&document.path), self.installed(&document.path));
         let all = All::new(&scripts, &installed);
         let visible = || Some(self.visible(&all, document, offset, None)?.declarations);
-        if let Some(pipe) = names.pipes.iter().map(|own| span(*own)).find(|own| own.touches(offset))
-        {
+        if let Some(pipe) = pipe {
             // Of several with the name, Angular takes the last.
             let is_named = |own: &&Arc<Declaration>| has_pipe_name(own, pipe.text(text));
             let declaration = visible()?.into_iter().rfind(is_named).cloned().or_else(|| {
@@ -239,16 +256,7 @@ impl Workspace {
             })?;
             return Some((pipe, vec![Target { declaration, member: Some("transform".into()) }]));
         }
-        let ends = closing_tags(document);
-        let (name, host, attribute) = names.hosts.iter().find_map(|host| {
-            let tag = host.tag.map(span);
-            let mut tags = tag.into_iter().chain(tag.and_then(|own| ends.get(&own.start).copied()));
-            if let Some(tag) = tags.find(|own| own.touches(offset)) {
-                return Some((tag, host, None));
-            }
-            let name = host.names.iter().find(|name| span(name.span).touches(offset))?;
-            Some((span(name.span), host, Some(name)))
-        })?;
+        let (name, host, attribute) = used?;
         let available = visible()?;
         let targets = match attribute {
             Some(attribute) => all.entries.of_name(&available, host, attribute),
@@ -408,6 +416,13 @@ impl Workspace {
     pub(crate) fn uses_in_test(&self, document: &Document, place: Span) -> Vec<Span> {
         let (path, text) = (&*document.path, &*document.text);
         let word = place.text(text);
+        // Few tests have the name in a template, and to read what the project declares takes long.
+        let Some(template) = self.inline_document(path, Arc::clone(&document.text)).filter(|own| {
+            let inline = own.inline.iter().flat_map(|(inline, _)| &inline.templates);
+            inline.into_iter().any(|part| part.text(text).contains(word))
+        }) else {
+            return Vec::new();
+        };
         let target = self.script_target(path, text, word, place.start).filter(|target| {
             let mut members = target.declaration.members.iter();
             // `@Input('size') size` keeps its name in templates.
@@ -421,13 +436,11 @@ impl Workspace {
                 && !is_written
                 && members.any(|own| own.name == word && own.public == word)
         });
-        let Some((target, document)) =
-            target.zip(self.inline_document(path, Arc::clone(&document.text)))
-        else {
+        let Some(target) = target else {
             return Vec::new();
         };
         let (scripts, installed) = (self.scripts_for(path), self.installed(path));
-        let uses = self.uses(&All::new(&scripts, &installed), &document, &target, &[word]);
+        let uses = self.uses(&All::new(&scripts, &installed), &template, &target, &[word]);
         let names = uses.into_iter().filter_map(|own| {
             let start = own.start + own.text(text).find(word)? as u32;
             let name = Span { start, end: start + place.end - place.start };
