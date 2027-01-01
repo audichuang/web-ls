@@ -15,6 +15,7 @@ mod properties;
 mod quick_fixes;
 mod signature;
 mod types;
+mod usage;
 
 use tsrs_ast::{self as ast, Kind, Node, SourceFile};
 use tsrs_core::collections::OrderedMap;

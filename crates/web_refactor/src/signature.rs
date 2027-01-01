@@ -14,6 +14,11 @@ use crate::{
 
 /// The nodes that refer to the declaration named `name`, itself included. None if one is not a node of the program.
 pub fn references(selection: &Selection, name: P<Node>) -> Option<Vec<P<Node>>> {
+    reference_nodes(selection, name).into_iter().collect()
+}
+
+/// As `references`, with None for each that is not a node of the program.
+pub fn reference_nodes(selection: &Selection, name: P<Node>) -> Vec<Option<P<Node>>> {
     let files = selection.ls.get_program().get_source_files();
     selection
         .ls
