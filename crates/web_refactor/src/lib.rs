@@ -3,6 +3,7 @@
 //! A refactoring is offered only if it keeps the program's meaning as far as the tree and the checker can tell;
 //! otherwise it is left out rather than offered with a warning.
 
+mod arrow_functions;
 mod conversions;
 mod extract_function;
 mod extract_variable;
