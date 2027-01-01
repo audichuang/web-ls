@@ -387,3 +387,30 @@ export class Host {}
     assert_eq!(found(&project, Method::TEXT_DOCUMENT_DEFINITION), ["host.ts:3:transform"]);
     project.close();
 }
+
+/// Only what is found in `node_modules` has the path that a link leads to.
+#[test]
+fn references_to_members_of_linked_files() {
+    let kid = "import { Component, Input } from '@angular/core'
+@Component({ selector: 'app-kid', template: '' })
+export class Kid { @Input() size = 1 }
+";
+    let page = "import { Component } from '@angular/core'
+import { Kid } from './kid'
+@Component({ templateUrl: './page.html', imports: [Kid] })
+export class Page { read(kid: Kid) { return kid.size } }
+";
+    let config = CONFIG.replacen('{', "{\"files\":[\"page.ts\"],", 1);
+    let project = Project::new(&[
+        ("package.json", PACKAGE),
+        ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
+        ("tsconfig.json", &config),
+        ("shared/kid.ts", kid),
+        ("kid.ts", "symlink:/p/shared/kid.ts"),
+        ("page.ts", page),
+        ("page.html", "<app-kid [si/*|*/ze]=\"1\" />"),
+    ]);
+    let found = references(&project);
+    assert!(found.contains(&"page.ts:4:size".to_string()), "{found:?}");
+    project.close();
+}

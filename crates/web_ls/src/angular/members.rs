@@ -265,7 +265,11 @@ impl Workspace {
                 return Vec::new();
             };
             let places = angular_member(&own.file, &text, &own.class, member);
-            let file = self.other_document(&self.index.real_path(&own.file), text);
+            // shortcut: with `preserveSymlinks` the programs have the path of the link; if that is used, ask them.
+            let is_package = own.file.contains("/node_modules/");
+            let path =
+                if is_package { self.index.real_path(&own.file) } else { own.file.to_string() };
+            let file = self.other_document(&path, text);
             places.into_iter().map(|own| file.location(span(own))).collect()
         };
         let found = places(declaration, member.as_deref());
