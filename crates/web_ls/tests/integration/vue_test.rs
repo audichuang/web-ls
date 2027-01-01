@@ -188,6 +188,76 @@ fn component_types() {
 }
 
 #[test]
+fn template_refs_have_the_type_of_their_element() {
+    let generic = "<script setup lang=\"ts\" generic=\"T\">\ndefineProps<{ items: T[] }>()\ndefineExpose({ \
+                   first: 1 })\n</script>\n<template><p /></template>\n";
+    for (script, template, expected) in [
+        (
+            "const el = useTemplateRef('el')\nel.value?.align.nope\nel.value.align",
+            "<div ref=\"el\" />",
+            vec!["2339 nope", "18047 el.value"],
+        ),
+        (
+            "const child = useTemplateRef('child')\nchild.value?.reset().toFixed()\nchild.value?.nope",
+            "<Child ref=\"child\" :title=\"child ? 'a' : 'b'\" />",
+            vec!["2339 nope"],
+        ),
+        (
+            "const list = useTemplateRef('list')\nlist.value?.first.toFixed()\nlist.value?.nope",
+            "<Generic ref=\"list\" :items=\"[1]\" />",
+            vec!["2339 nope"],
+        ),
+        (
+            "const rows = useTemplateRef('rows')\nconst items = useTemplateRef('items')\n\
+             rows.value?.[0].align.nope\nitems.value?.[0].reset()",
+            "<div v-for=\"n in 3\"><p ref=\"rows\" /><Child ref=\"items\" title=\"a\" /></div>",
+            vec!["2339 nope", "2531 items.value?.[0]"],
+        ),
+        (
+            "const either = useTemplateRef('either')\neither.value?.hidden\neither.value?.checked",
+            "<input v-if=\"either\" ref=\"either\" /><p v-else ref=\"either\" />",
+            vec!["2339 checked"],
+        ),
+        (
+            "const el = useTemplateRef<HTMLInputElement>('el')\nel.value?.checked",
+            "<p ref=\"el\" />",
+            vec![],
+        ),
+        // The variable is not the component, though its name is one of the tag.
+        (
+            "import MyChild from './Child.vue'\nconst myChild = useTemplateRef('myChild')\n\
+             myChild.value?.reset()\nmyChild.value?.nope",
+            "<my-child ref=\"myChild\" title=\"a\" />",
+            vec!["2339 nope"],
+        ),
+        (
+            "import MyChild from './Child.vue'\nconst myChild = useTemplateRef('myChild')!\n\
+             if (myChild) {\n  const Child = useTemplateRef('a')\n  Child.value\n}",
+            "<my-child ref=\"myChild\" title=\"a\" /><Child :title=\"1\" />",
+            vec!["2322 title"],
+        ),
+        (
+            "defineProps({ el: { type: Object, default: useTemplateRef('el') } })",
+            "<p ref=\"el\" />",
+            vec![],
+        ),
+        (
+            "const lost = useTemplateRef('lost')\nlost.value?.align",
+            "<p ref=\"other\" />",
+            vec!["2339 align"],
+        ),
+    ] {
+        let script = format!(
+            "import {{ useTemplateRef }} from 'vue'\nimport Child from './Child.vue'\nimport Generic from \
+             './Generic.vue'\n{script}"
+        );
+        let source = in_template(&script, template);
+        let files = [("App.vue", source.as_str()), ("Child.vue", CHILD), ("Generic.vue", generic)];
+        assert_eq!(problems(&files), expected, "{script}");
+    }
+}
+
+#[test]
 fn slots_with_the_same_name() {
     let pane = "<script setup lang=\"ts\">\ndefineProps<{ wide?: boolean }>()\n</script>\n<template>/*|*/<slot \
                 v-if=\"wide\" name=\"title\" :size=\"1\" /><slot v-else name=\"title\" :size=\"2\" /></template>\n";

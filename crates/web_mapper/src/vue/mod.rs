@@ -16,7 +16,7 @@ mod template;
 use std::fmt::Write as _;
 
 use memchr::memmem;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use tsrs_ast::Kind as SyntaxKind;
 use tsrs_core::{ScriptKind, tspath};
 use tsrs_spanmap::{Feature, Kind};
@@ -25,8 +25,8 @@ use crate::code::{Code, Edit, LINK, Piece, Span, script_kind};
 use crate::expression::{camelize, capitalize, is_identifier, quoted};
 use crate::scope::free_names;
 use crate::{Output, with_syntax_tree};
-use markup::Generator;
 pub use markup::is_native;
+use markup::{Generator, RefTarget};
 use script::{Blocks, Script};
 use template::Element;
 
@@ -51,6 +51,8 @@ declare function __VLS_filter<T>(filter: T): __VLS_Any<T> extends true ? (...arg
 type __VLS_InstanceOf<T> = T extends new (...args: any) => infer I ? I : never;
 declare function __VLS_declared<T extends import(\"vue\").ComponentPropsOptions>(options: T): T;
 type __VLS_PublicOptions<T> = { [K in keyof T]: T[K] extends { type: BooleanConstructor } ? T[K] : T[K] extends { required: true; default: any } ? Omit<T[K], \"required\"> : T[K] };
+type __VLS_ElementOf<K extends string> = K extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[K] : K extends keyof SVGElementTagNameMap ? SVGElementTagNameMap[K] : Element;
+type __VLS_RefOf<T> = __VLS_Any<T> extends true ? any : T extends new (...args: any) => infer I ? I : T extends (props: any, context: any, expose: infer E, ...rest: any) => infer R ? __VLS_Any<E> extends true ? R : NonNullable<E> extends (exposed: infer X) => any ? X : any : any;
 type __VLS_PropsOf<I> = __VLS_IsVue2 extends true ? {} : I extends { $props: infer P } ? P : {};
 declare function __VLS_use<T>(component: T): __VLS_Any<T> extends true ? (props: Record<string, any>) => any : [T] extends [new (...args: any) => any] ? (props: __VLS_PropsOf<__VLS_InstanceOf<T>> & __VLS_Rest) => __VLS_InstanceOf<T> : [T] extends [(...args: any) => any] ? T : (props: Record<string, any>) => any;
 declare function __VLS_slot<T, K extends string>(component: T, name: K): T extends { $slots: infer S } ? K extends keyof S ? NonNullable<S[K]> extends (props: infer P, ...args: any) => any ? P : any : any : any;
@@ -121,7 +123,7 @@ pub fn generate(file_name: &str, source: &str) -> Output {
         });
     let extension = if has_jsx || matches!(lang, "tsx" | "jsx") { ".tsx" } else { ".ts" };
     let script_kind = if extension == ".tsx" { ScriptKind::TSX } else { ScriptKind::TS };
-    let Generator { code, expressions, tags, has_filters, .. } = generator;
+    let Generator { code, expressions, tags, refs, has_filters, .. } = generator;
 
     let edits = with_syntax_tree(file_name, &code.text, extension, script_kind, |file| {
         let mut script =
@@ -185,15 +187,18 @@ pub fn generate(file_name: &str, source: &str) -> Output {
                 edits.push(Edit { start, end, pieces });
             });
         }
+        let mut tag_types = Vec::with_capacity(tags.len());
         for tag in &tags {
             let text = tag.span.text(source);
             let camel = camelize(text);
             let candidates = [text.to_string(), camel.clone(), capitalize(&camel)];
             let own = candidates.iter().find(|name| {
-                script.has(name.split('.').next().unwrap_or_default())
+                let first = name.split('.').next().unwrap_or_default();
+                script.has(first) && !script.ref_variables.contains(&first)
                     || script.components.contains(name)
             });
             let pieces = if let Some(own) = own {
+                tag_types.push(format!("typeof {own}"));
                 let is_same = own == text;
                 if let Some(close) = tag.close {
                     link(own, close, false, LINK | Feature::Hover);
@@ -206,6 +211,7 @@ pub fn generate(file_name: &str, source: &str) -> Output {
                     features: Feature::All,
                 }]
             } else if capitalize(&camel) == own_name(file_name) {
+                tag_types.push("__VLS_Component".to_string());
                 vec![Piece::Text("{} as __VLS_Component".to_string())]
             } else {
                 // Those that are registered for all, such as the router's, lead to where their package declares them.
@@ -220,13 +226,35 @@ pub fn generate(file_name: &str, source: &str) -> Output {
                     features: Feature::Definition | Feature::TypeDefinition,
                 });
                 globals.push(Piece::Text(", ".to_string()));
-                vec![
-                    Piece::Text("{} as __VLS_Global<".to_string()),
-                    Piece::Text(quoted(&capitalize(&camel))),
-                    Piece::Text(format!(", {}>", quoted(text))),
-                ]
+                let global =
+                    format!("__VLS_Global<{}, {}>", quoted(&capitalize(&camel)), quoted(text));
+                let value = Piece::Text(format!("{{}} as {global}"));
+                tag_types.push(global);
+                vec![value]
             };
             edits.push(Edit { start: tag.start, end: tag.end, pieces });
+        }
+        let mut ref_types: FxHashMap<&str, String> = FxHashMap::default();
+        for element in &refs {
+            let mut target = match element.target {
+                RefTarget::Native(tag) => format!("__VLS_ElementOf<{}>", quoted(tag)),
+                RefTarget::Component(tag) => format!("__VLS_RefOf<{}> | null", tag_types[tag]),
+                RefTarget::Unknown => "any".to_string(),
+            };
+            if element.is_repeated {
+                target = format!("({target})[]");
+            }
+            let all = ref_types.entry(element.name).or_default();
+            if !all.is_empty() {
+                all.push_str(" | ");
+            }
+            all.push_str(&target);
+        }
+        for (name, at) in &script.template_refs {
+            if let Some(target) = ref_types.get(name) {
+                let pieces = vec![Piece::Text(format!("<{target}>"))];
+                edits.push(Edit { start: *at, end: *at, pieces });
+            }
         }
         links_text.append(&mut globals);
         links_text.push(Piece::Text("]".to_string()));

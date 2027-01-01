@@ -38,6 +38,8 @@ export interface NativeElements {
   button: { onClick?: (event: { clientX: number }) => void };
 }
 export interface GlobalComponents { KeepAlive: new () => { $props: { max?: number }; $slots: { default: () => any } } }
+export type ShallowRef<T = any> = Ref<T>;
+export declare function useTemplateRef<T = unknown, Keys extends string = string>(key: Keys): Readonly<ShallowRef<T | null>>;
 export interface PropOptions<T = any> { type?: PropType<T> | null; required?: boolean; default?: unknown; validator?(value: unknown): boolean }
 export type PropType<T> = { new (...args: any[]): T & {} } | { (): T };
 type ComponentObjectPropsOptions<P = Record<string, unknown>> = { [K in keyof P]: PropOptions<P[K]> | PropType<P[K]> | null };
