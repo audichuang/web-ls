@@ -768,7 +768,10 @@ fn rename_skips_classes_that_do_not_match() {
         (
             "<a [t/*|*/ip]=\"''\"></a>",
             CARD.to_string(),
-            decor.replace("Link { @Input() tip", "Link { @Input() label"),
+            // The selector, too, as the directive is found by this attribute.
+            decor
+                .replace("a[tip]", "a[label]")
+                .replace("Link { @Input() tip", "Link { @Input() label"),
         ),
     ] {
         let project = Project::new(&[
