@@ -1403,6 +1403,47 @@ fn inline_templates_are_markup() {
     project.close();
 }
 
+/// A decorator in a string or a comment is none, and one that is still being written ends before the next one.
+#[test]
+fn decorators_that_are_not_code() {
+    let real = "@Component({ selector: 'app-real', template: `<h1 id=\"real\"></h1>` })\nexport class Real {}\n";
+    for before in [
+        "/* @Component({ template: `<h1 id=\"fake\"></h1> */\n",
+        "// @Component({ template: `<h1 id=\"fake\"></h1>\n",
+        "const a = `@Component({ template: '<h1 id=\"fake\"></h1>' ${`}`}`\n",
+        "const a = \"@Component({ template: '<h1 id='fake'></h1>'\"\n",
+        "const a = /[`/]@Component({ template: '<h1 id=\"fake\"><\\/h1>' })`/\n",
+        "const a = `\n@Component({ styles: ['`; const b = `@Component({ template: '<h1 id=\"fake\"></h1>' })`\n",
+        "@Component({ template: \nexport class Other {}\n",
+        "@Component({ styles: \nexport class Other {}\n",
+        // A `/` or a quote that is read wrong would hide the component after it.
+        "if (Math) /* a */ /[`]/.test('a')\nlet i = 1\ni = i++ / 2 + '`'.length / 2\ni = (i /* px */ / 2) + '`'.length / 2\n",
+        "const a = 'a\\\r\n`'\nconst b = /[`\n",
+        "const a = /a\\\n",
+        "const a = [ // a\n  /[`]/, /* b */ /[`]/,\n]\nconst b = 4 // c.\n  / 2 + '`'.length / 2\n",
+        "@Component({ template: 'a })\nexport class Other {}\nconst b = '<h1 id=\"fake\"></h1>'\n",
+    ] {
+        let source = format!(
+            "import {{ Component }} from '@angular/core'\n{before}{real}const end = 'a'; const last = ['b']/*|*/\n"
+        );
+        let project = page_project(&[("page.ts", &source)]);
+        let symbols = project.request(Method::TEXT_DOCUMENT_DOCUMENT_SYMBOL, "");
+        let symbols = format!("{:?}", symbols.expect(before));
+        project.request(Method::TEXT_DOCUMENT_DIAGNOSTIC, "").expect(before);
+        project.close();
+        assert!(symbols.contains("real"), "{before}: {symbols}");
+        assert!(!symbols.contains("fake"), "{before}: {symbols}");
+    }
+    let fixture = "export const code = `\n@Component({ selector: 'app-fake', template: '' })\nexport class Fake {}\n`\n";
+    let project =
+        page_project(&[("page.ts", &pages("template: `</*|*/`")), ("fixture.ts", fixture)]);
+    let response: lsproto::CompletionResponse = project.typed(Method::TEXT_DOCUMENT_COMPLETION, "");
+    project.close();
+    let items = response.list.map(|list| list.items).or(response.items).unwrap_or_default();
+    assert!(items.iter().any(|item| item.label == "app-row"));
+    assert!(!items.iter().any(|item| item.label == "app-fake"));
+}
+
 #[test]
 fn default_exported_components_have_types() {
     for (files, expected) in [

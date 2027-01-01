@@ -10,8 +10,8 @@ use tsrs_ls::autoimport::Export;
 use tsrs_ls::lsconv::file_name_to_document_uri;
 use tsrs_lsproto::{self as lsproto, Json};
 use web_index::is_plain_script;
-use web_syntax::Span;
 use web_syntax::markup::{self, Language};
+use web_syntax::{Span, script};
 
 use crate::Workspace;
 use crate::document::Document;
@@ -381,8 +381,7 @@ fn members(text: &str, decorator: &str, functions: &[&str]) -> Vec<String> {
 
 /// The decorators of a script that Angular's classes have, with their object and the text after it.
 fn decorated<'a>(text: &'a str, decorator: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> {
-    let found = text.match_indices(decorator).filter(|(at, _)| !is_commented(text, *at));
-    found.filter_map(move |(at, _)| {
+    script::find_in_code(text, decorator).into_iter().filter_map(move |at| {
         let rest = &text[at + decorator.len()..];
         let object = balanced(rest)?;
         Some((object, &rest[object.len()..]))
@@ -626,9 +625,10 @@ impl Workspace {
             format!("{}.ts", template.trim_end_matches(".html").trim_end_matches(".ts"));
         // A script can have several components; the template is in the decorator before the class.
         let source = self.index.text(&component);
-        let class = if let Some((_, script)) = &document.inline {
-            let start = script[..offset as usize].rfind("@Component(").unwrap_or_default();
-            decorated(&script[start..], "@Component(").next().map(|(_, after)| class_after(after))
+        let class = if let Some((_, text)) = &document.inline {
+            let starts = script::find_in_code(text, "@Component(");
+            let start = starts.into_iter().rfind(|at| *at <= offset as usize).unwrap_or_default();
+            decorated(&text[start..], "@Component(").next().map(|(_, after)| class_after(after))
         } else {
             let name = template.rsplit('/').next().unwrap_or_default();
             source.as_deref().and_then(|script| {
@@ -769,10 +769,7 @@ impl Workspace {
 
         // `imports` of the decorator.
         let decorator = "@Component(";
-        let own = text.match_indices(decorator).find_map(|(at, _)| {
-            if is_commented(&text, at) {
-                return None;
-            }
+        let own = script::find_in_code(&text, decorator).into_iter().find_map(|at| {
             let object = at + decorator.len();
             let content = balanced(&text[object..])?;
             (class_after(&text[object + content.len()..]) == scope.class)
