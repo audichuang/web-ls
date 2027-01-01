@@ -69,6 +69,16 @@ pub(crate) fn new_extended_config_cache() -> ExtendedConfigCache {
     )
 }
 
+// tsrs-only: has configurations that extend others read again. If a package is replaced, the files that they led to can still
+// be there with the same text.
+pub(crate) fn expire_extending(cache: &ExtendedConfigCache) {
+    cache.replace_values(|entry| {
+        let config = entry.extended_config_cache_entry;
+        (!config.extended_file_names().is_empty())
+            .then(|| Arc::new(ExtendedConfigCacheEntry { extended_config_cache_entry: config, hash: 0 }))
+    });
+}
+
 // extendedconfigcache.go:40
 fn hash(
     entry: &tsoptions::ExtendedConfigCacheEntry,
