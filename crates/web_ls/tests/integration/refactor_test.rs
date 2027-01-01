@@ -686,6 +686,120 @@ fn types_and_members() {
     }
 }
 
+/// Code that is being written lacks parts, or has others in their place.
+#[test]
+fn unfinished_code() {
+    for (kind, title, source, expected) in [
+        // Something else than a string is where the path of an import goes.
+        (
+            "refactor.rewrite",
+            "Convert named",
+            "import { /*|*/g }=> from './b';\ng();\n",
+            Some("import * as module=> from './b';\nmodule.g();\n"),
+        ),
+        (
+            "refactor.rewrite",
+            "Convert named",
+            "import { /*|*/g } from ;\ng();\n",
+            Some("import * as module from ;\nmodule.g();\n"),
+        ),
+        (
+            "refactor.move",
+            "Move to new file",
+            "import { g } from ('./b');\nexport const /*|*/a = 1;\nexport const b = g;\n",
+            Some("import { g } from ('./b');\nexport const b = g;\n"),
+        ),
+        (
+            "refactor.move",
+            "Move to new file",
+            "export const /*|*/a <= 1;\nexport const b = 2;\n",
+            Some(" <= 1;\nexport const b = 2;\n"),
+        ),
+        // The new file would need the import.
+        (
+            "refactor.move",
+            "Move to new file",
+            "import { g } from ('./b');\nexport const /*|*/a = g;\nexport const b = 1;\n",
+            None,
+        ),
+        // The brace that is missing is no comment.
+        (
+            "refactor.rewrite",
+            "Remove braces from",
+            "const f = () =/*|*/> { return 1;",
+            Some("const f = () => 1"),
+        ),
+        (
+            "refactor.rewrite",
+            "Remove braces from",
+            "const f = () =/*|*/> return 1; };\n",
+            Some("const f = () => 1;\n"),
+        ),
+        (
+            "refactor.rewrite",
+            "Remove braces from",
+            "const f = () =/*|*/> { /* x */ return 1;",
+            None,
+        ),
+        ("refactor.rewrite", "Convert to template", "f('a' /*|*/+ b + '", Some("f(`a${b}`")),
+        ("refactor.rewrite", "Convert to template", "f('a' /*|*/+ b + '中", Some("f(`a${b}中`")),
+        (
+            "refactor.rewrite",
+            "Convert named",
+            "import { /*|*/g } from import.meta;\ng();\n",
+            Some("import * as meta1 from import.meta;\nmeta1.g();\n"),
+        ),
+    ] {
+        let result = refactor_files(&[("a.ts", source)], kind, title);
+        let text =
+            result.map(|files| files.into_iter().find(|(name, _)| name == "a.ts").unwrap().1);
+        assert_eq!(text.as_deref(), expected, "{source}");
+    }
+}
+
+/// `ns.C` as a type is a use of the name that the conversion cannot rewrite.
+#[test]
+fn convert_export_used_as_a_qualified_type() {
+    for user in ["let x: ns.C;\n", "let x: ns.C =", "import D = ns.C;\n"] {
+        let user = format!("import * as ns from './a';\n{user}");
+        let files = [("a.ts", "export class /*|*/C {}\n"), ("b.ts", user.as_str())];
+        assert_eq!(refactor_files(&files, "refactor.rewrite", "Convert"), None, "{user}");
+    }
+}
+
+/// The tokens of a file are kept: the second request finds the one that the first made.
+#[test]
+fn unfinished_jsx() {
+    for source in [
+        "const x = <div>\n  {a}\n  /*|*/<</div>;\n",
+        "const x = <div>\n  {a}\n  </*|*/</div>;\n",
+        "const x = <div>\n  {a}\n  <</*|*//div>;\n",
+        "const x = <div>\n  {a}\n/*|*/  <</div>;\n",
+    ] {
+        let project = Project::new(&[("a.tsx", source)]);
+        for _ in 0..2 {
+            project.code_actions("refactor", "[]");
+        }
+        project.close();
+    }
+}
+
+/// Statements that are not declarations stay where they are.
+#[test]
+fn move_next_to_statements() {
+    for statement in ["b = 2;", "!b && b;", "b < 1;"] {
+        let source = format!("let b = 1;\n{statement}\nexport function mo/*|*/ved() {{}}\n");
+        assert_eq!(
+            refactor_files(&[("a.ts", &source)], "refactor.move", "Move to new file"),
+            Some(owned(&[
+                ("a.ts", &format!("let b = 1;\n{statement}\n")),
+                ("moved.ts", "export function moved() {}\n"),
+            ])),
+            "{statement}"
+        );
+    }
+}
+
 #[test]
 fn imports_and_exports() {
     let library = "export const a = 1; export type B = 1; export default function c() {}";
@@ -752,5 +866,21 @@ fn missing_imports() {
         )
         .unwrap(),
         [("a.ts".to_string(), "import { B, a } from \"./lib\";\n\na; new B();\n".to_string())]
+    );
+    // Both names can be the default import, which has one name.
+    assert_eq!(
+        refactor_files(
+            &[
+                ("b.ts", "export default function () {}\n"),
+                ("a.tsx", "/*|*/export const x = <B />;\nexport const y = b;\n")
+            ],
+            "source.addMissingImports",
+            "Add all",
+        )
+        .unwrap(),
+        [(
+            "a.tsx".to_string(),
+            "import B from \"./b\";\n\nexport const x = <B />;\nexport const y = b;\n".to_string()
+        )]
     );
 }

@@ -929,7 +929,9 @@ impl Tracker {
             options.prefix.clone_from(&self.new_line);
         }
         let text = source_file.text();
-        if text.is_empty() || !stringutil::is_line_break(u32::from(text.as_bytes()[pos as usize])) {
+        // The position is the end of a file that is only a comment.
+        let next = text.as_bytes().get(pos as usize);
+        if next.is_none_or(|&byte| !stringutil::is_line_break(u32::from(byte))) {
             options.suffix.clone_from(&self.new_line);
         }
         if blank_line_between {

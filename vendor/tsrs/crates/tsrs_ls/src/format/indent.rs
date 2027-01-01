@@ -157,9 +157,9 @@ fn get_comment_indent(
     options: &FormatCodeSettings,
     enclosing_comment_range: &CommentRange,
 ) -> i32 {
-    let previous_line = scanner::get_ecma_line_of_position(source_file.get(), position)
-        .checked_sub(1)
-        .expect("an enclosing comment has a preceding line");
+    // A comment that is not closed encloses a position in the first line too.
+    let previous_line =
+        scanner::get_ecma_line_of_position(source_file.get(), position).saturating_sub(1);
     let comment_start_line =
         scanner::get_ecma_line_of_position(source_file.get(), enclosing_comment_range.pos());
 

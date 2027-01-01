@@ -63,13 +63,14 @@ fn arrow_body(selection: &Selection, token: P<Node>) -> Conversion {
     Some(("Remove braces from arrow function", vec![Edit::replace(start, end, text)]))
 }
 
-/// Whether the block has text besides its only statement.
+/// Whether the block has text besides its only statement. In unfinished code it can lack either brace.
 fn has_comments(selection: &Selection, block: P<Node>, statement: P<Node>) -> bool {
     let file = selection.file;
     let text = file.text();
-    let before = &text[start_of(block, file) as usize + 1..start_of(statement, file) as usize];
-    let after = &text[end_of(statement) as usize..end_of(block) as usize - 1];
-    !before.trim().is_empty() || !after.trim().is_empty()
+    let before = &text[start_of(block, file) as usize..start_of(statement, file) as usize];
+    let after = &text[end_of(statement) as usize..end_of(block) as usize];
+    !before.strip_prefix('{').unwrap_or(before).trim().is_empty()
+        || !after.strip_suffix('}').unwrap_or(after).trim().is_empty()
 }
 
 /// `"a" + b` -> `` `a${b}` ``
@@ -103,7 +104,8 @@ fn to_template(selection: &Selection, token: P<Node>) -> Conversion {
     for part in parts {
         let text = text_of(part, file);
         if is_string(part) {
-            let content = &text[1..text.len() - 1];
+            // Without its closing quote, the string can be one quote or end in a longer character.
+            let content = text.get(1..text.len() - 1).unwrap_or(&text[1..]);
             if part.kind() == Kind::StringLiteral {
                 let quote = &text[..1];
                 let content = content.replace(&format!("\\{quote}"), quote);

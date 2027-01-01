@@ -17,6 +17,23 @@ fn fix(files: &[(&str, &str)], title: &str) -> Option<String> {
     result
 }
 
+/// An editor sends the problems of the text before the last change until it has the new ones.
+#[test]
+fn problems_of_an_older_text() {
+    let project = Project::new(&[("a.ts", "export type A = { [/*|*/K in string]: 1 };\n")]);
+    let problem = r#"[{"range":{"start":{"line":0,"character":19},"end":{"line":0,"character":20}},
+        "code":6196,"severity":1,"source":"ts","message":"'K' is declared but never used."}]"#;
+    assert_eq!(project.code_actions("quickfix", problem).len(), 1);
+    project.close();
+    // Nothing follows the comment at the top of the file.
+    let project =
+        Project::new(&[("a.ts", "/** {@link /*|*/a}. @param "), ("b.ts", "export const a = 1;\n")]);
+    let problem = r#"[{"range":{"start":{"line":0,"character":11},"end":{"line":0,"character":12}},
+        "code":2304,"severity":1,"source":"ts","message":"Cannot find name 'a'."}]"#;
+    assert_eq!(project.code_actions("quickfix", problem).len(), 2);
+    project.close();
+}
+
 #[test]
 fn fixes() {
     for (title, source, expected) in [
@@ -41,6 +58,11 @@ fn fixes() {
         ),
         ("Prefix 'x'", "export function f(x: number) {}\n", "export function f(_x: number) {}\n"),
         ("Remove unused 'T'", "export function f<T>() {}\n", "export function f() {}\n"),
+        (
+            "Replace 'infer U' with 'unknown'",
+            "export type A<T> = T extends (infer U)[] ? 1 : 2;\n",
+            "export type A<T> = T extends (unknown)[] ? 1 : 2;\n",
+        ),
         (
             "Make the containing",
             "export function f(): number {\n  await 1;\n  return 1;\n}\n",
