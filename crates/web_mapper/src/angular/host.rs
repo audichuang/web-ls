@@ -96,6 +96,7 @@ pub fn generate(file: P<SourceFile>, options: Options) -> Option<Output> {
     let mut writer = Writer::new(&strings.text, options);
     writer.code.push(HOST_HELPERS);
     let helpers = writer.helpers();
+    writer.hide(0);
     let start = writer.code.len();
     let is_checked = options.has(Options::HOST);
     let mut unfinished = Vec::new();

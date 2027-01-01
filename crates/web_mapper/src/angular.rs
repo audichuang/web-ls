@@ -494,25 +494,26 @@ fn translate(
     class.push_str("any");
     let _ = write!(
         writer.code.text,
-        "type __VLS_Module = typeof import({path});\n\
-         declare const __VLS_Class: {class};\n\
-         abstract class Template extends __VLS_Class {{\n__VLS_template() {{\n"
+        "type __VLS_Module = typeof import({path});\ndeclare const __VLS_Class: {class};\n"
     );
+    writer.hide(0);
+    writer.code.push("abstract class Template extends __VLS_Class {\n__VLS_template() {\n");
     writer.view(&parsed.nodes);
+    writer.code.push("}\n}\n");
     let shared = writer.shared.concat();
-    writer.code.push(&format!("}}\n}}\n{shared}export {{}};\n"));
+    writer.hidden(&format!("{shared}export {{}};\n"));
     finish(file_name, &parsed, writer, helpers)
 }
 
 /// Makes the names in the expressions of the generated classes those of members. The code up to `helpers` has what they
 /// can use.
 fn finish(file_name: &str, parsed: &Template, writer: Writer, helpers: usize) -> Output {
-    let Writer { code, expressions, options, .. } = writer;
-    let edits = with_syntax_tree(file_name, &code.text, ".ts", ScriptKind::TS, |file| {
+    let Writer { code, expressions, options, hidden, .. } = writer;
+    let visible = Visible::new(&code.text, &hidden);
+    let edits = with_syntax_tree(file_name, &visible.text, ".ts", ScriptKind::TS, |file| {
         let mut edits = Vec::new();
         let edit_of = |free: FreeName| {
-            let end = free.node.end().source_offset().unwrap_or_default();
-            let start = (get_token_pos_of_node(free.node, file, false) as u32).min(end);
+            let (start, end) = visible.range(file, free.node);
             // As it is written, which can be with escapes.
             let name = &code.text[start as usize..end as usize];
             let index = expressions.partition_point(|expression| expression.1 < end);
@@ -550,15 +551,16 @@ fn finish(file_name: &str, parsed: &Template, writer: Writer, helpers: usize) ->
             Some(Edit { start, end, pieces })
         };
         // Most have none of what `adapt` changes.
-        let is_adapted = !options.has(Options::LITERALS) || code.text[helpers..].contains("?.");
+        let is_adapted = !options.has(Options::LITERALS) || visible.text.contains("?.");
         let is_written = |at: u32| {
             let index = expressions.partition_point(|expression| expression.1 < at);
             expressions.get(index).is_some_and(|expression| expression.0 <= at)
         };
         let edits_of = |node: P<SyntaxNode>| {
-            let end = node.end().source_offset().unwrap_or_default();
-            if is_written(get_token_pos_of_node(node, file, false)) && is_written(end) {
-                adapted(file, node, options, &code)
+            let range = |node| visible.range(file, node);
+            let (start, end) = range(node);
+            if is_written(start) && is_written(end) {
+                adapted(&range, node, options, &code)
             } else {
                 [Vec::new(), Vec::new()]
             }
@@ -579,6 +581,40 @@ fn finish(file_name: &str, parsed: &Template, writer: Writer, helpers: usize) ->
     Output { code, extension: ".ts", is_checked: true, scripts: Vec::new() }
 }
 
+/// Generated code without the parts that cannot have a name of the component. With those, the types of the elements and
+/// the declarations that they use, each template took several times as long to read.
+struct Visible {
+    text: String,
+    /// The place in `text` of each part that is left out, and how much is left out up to the end of it.
+    gaps: Vec<(u32, u32)>,
+}
+
+impl Visible {
+    fn new(code: &str, hidden: &[Range<u32>]) -> Self {
+        let mut result = Visible { text: String::new(), gaps: Vec::with_capacity(hidden.len()) };
+        let (mut from, mut removed) = (0, 0);
+        for part in hidden {
+            result.text.push_str(&code[from as usize..part.start as usize]);
+            removed += part.end - part.start;
+            result.gaps.push((part.start - (removed - (part.end - part.start)), removed));
+            from = part.end;
+        }
+        result.text.push_str(&code[from as usize..]);
+        result
+    }
+
+    /// Where a node of the syntax tree of `text` is in the code. It has no gap at its start or end.
+    fn range(&self, file: P<SourceFile>, node: P<SyntaxNode>) -> (u32, u32) {
+        let removed = |count: usize| count.checked_sub(1).map_or(0, |last| self.gaps[last].1);
+        let (start, end) = (
+            get_token_pos_of_node(node, file, false),
+            node.end().source_offset().unwrap_or_default(),
+        );
+        let end = end + removed(self.gaps.partition_point(|gap| gap.0 < end));
+        ((start + removed(self.gaps.partition_point(|gap| gap.0 <= start))).min(end), end)
+    }
+}
+
 /// Writes `a?.b`, arrays and objects as Angular does with these options, which is with the type `any` without some.
 fn adapt(
     node: P<SyntaxNode>,
@@ -596,15 +632,13 @@ fn adapt(
 }
 
 /// What `adapt` adds before what it adds in the expression, and after that. Not a part of it, as expressions can be deep.
+/// `range` says where a node is in the code.
 fn adapted(
-    file: P<SourceFile>,
+    range: &impl Fn(P<SyntaxNode>) -> (u32, u32),
     node: P<SyntaxNode>,
     options: Options,
     code: &Code,
 ) -> [Vec<Edit>; 2] {
-    let range = |node: P<SyntaxNode>| {
-        (get_token_pos_of_node(node, file, false), node.end().source_offset().unwrap_or_default())
-    };
     let whole = range(node);
     let (is_safe, is_chain) = (options.has(Options::SAFE_NAVIGATION), options.has(Options::CHAINS));
     let is_property = node.kind() == SyntaxKind::PropertyAccessExpression;
@@ -736,6 +770,8 @@ struct Writer<'a> {
     own: Option<String>,
     /// Generated ranges to look for names of the component in.
     expressions: Vec<(u32, u32)>,
+    /// Those that have none, and without which the syntax is still right, see `Visible`.
+    hidden: Vec<Range<u32>>,
     /// The conditions around the position, as statements that leave a function if they do not hold, and how many names
     /// were declared before them.
     guards: Vec<(String, usize)>,
@@ -769,6 +805,7 @@ impl<'a> Writer<'a> {
             code: Code::default(),
             own: None,
             expressions: Vec::new(),
+            hidden: Vec::new(),
             guards: Vec::new(),
             declared: Vec::new(),
             declared_classes: FxHashMap::default(),
@@ -789,6 +826,22 @@ impl<'a> Writer<'a> {
         self.code.push(angular_types::CLASS_HELPERS);
         self.code.push(angular_types::HELPERS);
         self.code.text.len()
+    }
+
+    /// Writes code that is not searched for names of the component, see `hidden`.
+    fn hidden(&mut self, text: &str) {
+        let start = self.code.len();
+        self.code.push(text);
+        self.hide(start);
+    }
+
+    /// Notes that what was written since `start` is not searched for names of the component.
+    fn hide(&mut self, start: u32) {
+        let end = self.code.len();
+        match self.hidden.last_mut() {
+            Some(last) if last.end == start => last.end = end,
+            _ => self.hidden.push(start..end),
+        }
     }
 
     /// Writes `const name`.
@@ -952,7 +1005,8 @@ impl<'a> Writer<'a> {
                 if is_typed {
                     let name = if is_identifier(name) { name } else { "" };
                     let pipe = self.pipe_type(name);
-                    self.code.push(&format!("{{}} as __VLS_Transform<{pipe}>"));
+                    self.code.push("{}");
+                    self.hidden(&format!(" as __VLS_Transform<{pipe}>"));
                 } else {
                     self.code.push("{} as any");
                 }
@@ -982,11 +1036,13 @@ impl<'a> Writer<'a> {
             return None;
         }
         let code = std::mem::take(&mut self.code);
+        let hidden = std::mem::take(&mut self.hidden);
         let count = self.expressions.len();
         let expression = pipes_of(self.source, span);
         self.check_names(&expression);
         self.piped(&expression);
         self.expressions.truncate(count);
+        self.hidden = hidden;
         Some(std::mem::replace(&mut self.code, code).text)
     }
 
@@ -1059,7 +1115,9 @@ impl<'a> Writer<'a> {
             format!("__VLS_Components<{classes}>, {own}")
         };
         self.write_name(name);
-        self.code.push(&format!(" = null! as __VLS_Reference<{target}>;\n"));
+        self.code.push(" = null!");
+        self.hidden(&format!(" as __VLS_Reference<{target}>"));
+        self.code.push(";\n");
     }
 
     /// Writes what is in a view, an element, or the block `parent`.
@@ -1661,9 +1719,11 @@ impl<'a> Writer<'a> {
             self.declarations(Some(element), element.bound_children());
         }
         if is_own_name(tag) {
+            let start = self.code.len();
             self.code.push(&format!("({{}} as {}).", lookup("Component", tag)));
             self.code.mapped("tag", element.tag, Kind::ATOM, LINK);
             self.code.push(";\n");
+            self.hide(start);
         }
         let directives = self.hosts(element);
         for &(name, value) in &element.attributes {
@@ -1742,9 +1802,11 @@ impl<'a> Writer<'a> {
     fn member(&mut self, classes: &str, attribute: Span, brackets: u32) {
         let name = Span { start: attribute.start + brackets, end: attribute.end - brackets };
         if name.start < name.end && is_identifier(name.text(self.source)) {
+            let start = self.code.len();
             self.code.push(&format!("({{}} as __VLS_Members<{classes}>)."));
             self.code.copy(self.source, name, LINK);
             self.code.push(";\n");
+            self.hide(start);
         }
     }
 
@@ -1809,15 +1871,19 @@ impl<'a> Writer<'a> {
     /// values are arguments of the call, which can keep the literal types in them.
     fn make(&mut self, name: &str, classes: &str, given: Option<&[(String, Given)]>) {
         let Some(given) = given else {
-            self.code.push(&format!("type {name} = {classes};\n"));
+            self.hidden(&format!("type {name} = {classes};\n"));
             return;
         };
-        self.code.push(&format!(
-            "type {name}_of = {classes};\nconst {name}_made = __VLS_make<{name}_of>()({{ ...__VLS_unset<{name}_of>(), "
-        ));
+        // Only types are hidden: after a mistake, the code around it decides where the parser goes on.
+        self.hidden(&format!("type {name}_of = {classes};\n"));
+        self.code.push(&format!("const {name}_made = __VLS_make"));
+        self.hidden(&format!("<{name}_of>"));
+        self.code.push("()({ ");
+        self.hidden(&format!("...__VLS_unset<{name}_of>(), "));
         let is_bound = |value: &Given| !matches!(value, Given::Code(code) if code.starts_with('"'));
         let bound = given.iter().filter(|(_, value)| is_bound(value)).count();
         for (key, value) in given {
+            let entry = self.code.len();
             self.code.push(&format!("{}: ", quoted(key)));
             let start = self.code.len();
             match value {
@@ -1846,9 +1912,12 @@ impl<'a> Writer<'a> {
                 }
             }
             self.code.push(", ");
+            if !matches!(value, Given::Code(_)) || !is_bound(value) {
+                self.hide(entry);
+            }
         }
-        self.code
-            .push(&format!("}});\ntype {name} = __VLS_Typed<{name}_of, typeof {name}_made>;\n"));
+        self.code.push("});\n");
+        self.hidden(&format!("type {name} = __VLS_Typed<{name}_of, typeof {name}_made>;\n"));
     }
 
     fn classes(&self, element: &Element) -> Classes {
@@ -1904,7 +1973,7 @@ impl<'a> Writer<'a> {
         classes: &Classes,
         given: Option<&[(String, Given)]>,
     ) {
-        self.code.push(&format!("type {prefix}Host = {};\n", union(&classes.tokens)));
+        self.hidden(&format!("type {prefix}Host = {};\n", union(&classes.tokens)));
         let found =
             |names: &[String]| format!("__VLS_With<__VLS_Found<{}, {prefix}Host>>", union(names));
         let own = given.filter(|_| !classes.component.is_empty());
@@ -1932,7 +2001,7 @@ impl<'a> Writer<'a> {
         let declared = self.declared_classes.get(&element.tag.start).cloned();
         let (prefix, is_made) = if let Some((prefix, is_made)) = declared {
             for name in ["Host", "Component", "Directives"] {
-                self.code.push(&format!("type __VLS_{name} = {prefix}{name};\n"));
+                self.hidden(&format!("type __VLS_{name} = {prefix}{name};\n"));
             }
             (prefix, is_made)
         } else {
@@ -1954,7 +2023,7 @@ impl<'a> Writer<'a> {
         } else {
             rest
         };
-        self.code.push(&format!("type __VLS_OfText = {rest};\n"));
+        self.hidden(&format!("type __VLS_OfText = {rest};\n"));
         Some("__VLS_OfText")
     }
 
@@ -1995,6 +2064,7 @@ impl<'a> Writer<'a> {
         self.code.mapped("satisfies", span, Kind::ATOM, Feature::None);
         self.code
             .push(&format!(" __VLS_Input<__VLS_Component, {directives}, {}>);\n", quoted(key)));
+        self.hide(start);
         // The type is still good for completion.
         if !is_checked || !self.options.has(Options::INPUTS) {
             self.code.unchecked.push(start..self.code.len());
@@ -2051,7 +2121,9 @@ impl<'a> Writer<'a> {
     fn accept(&mut self, input: &str, value: Span, nothing: &str) {
         let is_checked = self.options.has(Options::INPUTS);
         let accept = if is_checked { "__VLS_accept" } else { "__VLS_suggest" };
-        self.code.push(&format!("{accept}<{input}>"));
+        // Without its name, `(a?)` would be the parameters of an arrow function.
+        self.code.push(accept);
+        self.hidden(&format!("<{input}>"));
         if value.text(self.source).trim().is_empty() {
             self.code.push("(");
             self.code.mapped(nothing, value, Kind::ATOM, Feature::None);
@@ -2103,9 +2175,11 @@ impl<'a> Writer<'a> {
 
     /// Writes the function for an event whose `$event` is a `kind`. The target is a `target`, if that is known.
     fn handler(&mut self, kind: &str, target: Option<&str>, value: Span) {
-        self.code.push(&format!("(($event: {kind}) => {{\n"));
+        self.code.push("(($event");
+        self.hidden(&format!(": {kind}"));
+        self.code.push(") => {\n");
         if let Some(target) = target {
-            self.code.push(&format!("__VLS_target<{target}>($event.target);\n"));
+            self.hidden(&format!("__VLS_target<{target}>($event.target);\n"));
         }
         for (guard, at) in self.guards.clone() {
             if is_hidden(&guard, &self.declared[at..]) {
