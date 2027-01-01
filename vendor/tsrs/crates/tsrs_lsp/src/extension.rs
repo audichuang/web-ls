@@ -27,6 +27,8 @@ pub enum Dispatch {
     Handled,
     /// The extension answers the request with the result of this work.
     Respond(ExtensionWork),
+    /// What to do is found out on a worker thread. Only for requests: the ones after it do not wait.
+    Later(Box<dyn FnOnce() -> Result<Dispatch, Error> + Send>),
     /// The server handles this message instead. The extension does not see it again.
     Redirect(Box<RequestMessage>, Option<Restore>),
     /// The request is a command that makes this edit, which the client applies.
@@ -57,6 +59,9 @@ pub trait Extension: Send + Sync {
 
     fn watched_files_changed(&self, changes: &[lsproto::FileEvent]);
 
+    /// Whether it has the text of this open document from the client. Otherwise it reads the file.
+    fn has_text(&self, uri: &lsproto::DocumentUri) -> bool;
+
     /// Sees every message after initialization, in order, on the dispatch thread.
     fn dispatch(&self, ctx: &Context, req: &RequestMessage) -> Result<Dispatch, Error>;
 
@@ -73,6 +78,7 @@ pub trait Extension: Send + Sync {
     /// know about. An error if the rename would leave something broken: it is not done then.
     fn renamed(
         &self,
+        ctx: &Context,
         params: &lsproto::RenameParams,
         edit: &mut lsproto::WorkspaceEdit,
     ) -> Result<(), Error>;
