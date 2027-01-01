@@ -210,6 +210,7 @@ pub fn module_resolution_inputs_key(opts: &ResolverOptions<'_>) -> String {
         (
             (
                 o.get_module_resolution_kind(),
+                o.module_resolution, // tsrs-only: `node` with `baseUrl` is not the same as `bundler`.
                 o.module,
                 o.target,
                 o.module_detection,
