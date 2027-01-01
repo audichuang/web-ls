@@ -84,3 +84,8 @@ The same for selectors of more than one part and inherited inputs and outputs, i
   `$attrs` and the like are no longer completed from a part of the name.
 - Looking at the next base class of an Angular class only if the first has no such input, in the types: no faster. Nor
   is an interface of its own for the list of classes.
+- The scope of Angular's components in the types: each selector with the classes that the component imports, taken from
+  the generated code and `ɵmod`. The type checker starts anew after every edit, so this was worked out again each time:
+  ng-matero 14.8 → 19.6 ms, openMF web-app 45.2 → 61.7 ms, openproject 24.7 → 37.4 ms, and most of it was the scope and
+  not the checks (1.19, 1.26 and 1.42 times with the scope alone). `angular_names.rs` works it out from the syntax trees
+  and keeps it until a script changes: 1.00, 1.01 and 1.05 times, where two runs of one version differ by up to 1.05.

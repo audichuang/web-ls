@@ -4,6 +4,7 @@
 //! send. A project that configures a mapper for a file extension gets that one instead.
 
 mod angular;
+mod angular_facts;
 pub mod angular_names;
 mod angular_selector;
 mod angular_types;
@@ -30,7 +31,12 @@ use tsrs_core::arena::Region;
 use tsrs_core::{Locale, P, ScriptKind, TextRange, tspath};
 use tsrs_spanmap::{Feature, Kind};
 
-pub use angular::inline_templates;
+pub use angular::{TemplateElement, TemplateNames, inline_templates, template_names};
+pub use angular_facts::{
+    AngularClass, AngularFacts, AngularGroup, AngularHost, AngularItem, AngularSchemas,
+    facts as angular_facts_of,
+};
+pub use angular_selector::Selector as AngularSelector;
 use code::Piece;
 pub use code::{Code, Span};
 pub use expression::{camelize, capitalize};
@@ -184,10 +190,12 @@ pub fn referenced(file: P<SourceFile>) -> Vec<String> {
     templates
 }
 
-/// The templates that the components in the text of a script have in the program, whatever they are called.
-pub fn templates(path: &str, text: &str) -> Vec<String> {
-    path.strip_suffix(".ts").map_or_else(Vec::new, |stem| {
-        with_syntax_tree(stem, text, ".ts", ScriptKind::TS, referenced)
+/// What the text of a script or of the types of a package declares for Angular.
+pub fn angular_facts(path: &str, text: &str) -> AngularFacts {
+    let mut extensions = [".ts", ".mts", ".cts"].into_iter();
+    let stem = extensions.find_map(|extension| Some((path.strip_suffix(extension)?, extension)));
+    stem.map_or_else(AngularFacts::default, |(stem, extension)| {
+        with_syntax_tree(stem, text, extension, ScriptKind::TS, angular_facts::facts)
     })
 }
 

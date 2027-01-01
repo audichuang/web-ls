@@ -10,6 +10,7 @@ use tsrs_ls::autoimport::Export;
 use tsrs_ls::lsconv::file_name_to_document_uri;
 use tsrs_lsproto::{self as lsproto, Json};
 use web_index::is_plain_script;
+use web_mapper::AngularItem;
 use web_syntax::Span;
 use web_syntax::markup::{self, Language};
 
@@ -58,16 +59,13 @@ pub struct Declaration {
     file: Box<str>,
 }
 
-/// An `NgModule`.
-#[derive(Debug)]
-struct Module {
-    class: String,
-    declarations: Vec<String>,
-    imports: Vec<String>,
-    exports: Vec<String>,
+/// Whether components are standalone if they do not say so, by the types of `@angular/core`: this function is as new as
+/// that default.
+pub fn is_standalone_by_default(core: &str) -> bool {
+    core.contains("linkedSignal")
 }
 
-#[derive(Default, Debug)]
+#[derive(Default)]
 struct Facts {
     declarations: Vec<Arc<Declaration>>,
     /// The files that components name in `templateUrl`.
@@ -75,16 +73,30 @@ struct Facts {
     modules: Vec<Module>,
 }
 
+/// A module, or another name for classes: a list of them, or an alias.
+struct Module {
+    name: String,
+    declarations: Vec<String>,
+    imports: Vec<String>,
+    exports: Vec<String>,
+}
+
+/// What has no name, such as `...shared`, stays as something that nothing declares: what it stands for is not known.
+fn names(items: &[AngularItem]) -> Vec<String> {
+    items.iter().map(|item| item.name().unwrap_or("...").to_string()).collect()
+}
+
 /// The packages of a project, as long as its manifests are the same.
 struct Installed {
     manifests: String,
     facts: Arc<Facts>,
-    /// None if the version of Angular is not known.
-    is_standalone_by_default: Option<bool>,
+    /// Whether components are by default. None without the types of Angular.
+    is_standalone: Option<bool>,
 }
 
 #[derive(Default)]
 pub struct Cache {
+    pub names: crate::angular_names::Cache,
     /// The TypeScript files of the project; those without declarations have none.
     scripts: Mutex<FxHashMap<Box<str>, Option<Arc<Facts>>>>,
     /// The components of template files. None until they are asked for, and after a script changed.
@@ -127,30 +139,6 @@ fn balanced(text: &str) -> Option<&str> {
     None
 }
 
-/// The parts between separators that are not in brackets or strings.
-fn split(text: &str, separator: char) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut start = 0;
-    let mut depth = 0;
-    let mut quote = None;
-    for (i, c) in text.char_indices() {
-        match (quote, c) {
-            (Some(open), _) if c == open => quote = None,
-            (None, '"' | '\'' | '`') => quote = Some(c),
-            (None, '(' | '[' | '{' | '<') => depth += 1,
-            (None, ')' | ']' | '}' | '>') => depth -= 1,
-            (None, _) if c == separator && depth == 0 => {
-                parts.push(text[start..i].trim());
-                start = i + c.len_utf8();
-            }
-            _ => {}
-        }
-    }
-    parts.push(text[start..].trim());
-    parts.retain(|part| !part.is_empty());
-    parts
-}
-
 /// The content of the string that the text starts with.
 fn string(text: &str) -> Option<&str> {
     let quote = text.chars().next().filter(|c| matches!(c, '"' | '\'' | '`'))?;
@@ -163,148 +151,48 @@ fn identifier(text: &str) -> &str {
     &text[..text.find(|c| !is_name(c)).unwrap_or(text.len())]
 }
 
-fn selectors(text: &str) -> Vec<Selector> {
-    split(text, ',')
-        .into_iter()
-        .filter_map(|part| {
-            // What it does not match does not matter for what the user can write.
-            let mut wanted = String::new();
-            let mut rest = part;
-            while let Some((before, after)) = rest.split_once(":not(") {
-                wanted.push_str(before);
-                rest = after.split_once(')')?.1;
+impl Facts {
+    /// Adds what a file declares.
+    fn add(&mut self, path: &str, text: &str, origin: impl Fn() -> Origin) {
+        let found = web_mapper::angular_facts(path, text);
+        self.modules.extend(found.groups.iter().map(|group| Module {
+            name: group.name.clone(),
+            declarations: names(&group.declarations),
+            imports: names(&group.imports),
+            exports: names(&group.exports),
+        }));
+        for (alias, item) in &found.exports {
+            if alias != "default"
+                && let Some(name) = item.name().filter(|name| name != alias)
+            {
+                self.modules.push(Module {
+                    name: alias.clone(),
+                    declarations: Vec::new(),
+                    imports: Vec::new(),
+                    exports: vec![name.to_string()],
+                });
             }
-            wanted.push_str(rest);
-            let start = wanted.find(['[', '.', ':']).unwrap_or(wanted.len());
-            let (tag, conditions) = wanted.split_at(start);
-            // `.name`: the class is an attribute's value, which nobody looks for.
-            if conditions.starts_with(['.', ':']) {
-                return None;
-            }
-            let attributes = conditions
-                .split('[')
-                .skip(1)
-                .filter_map(|attribute| attribute.split([']', '=']).next())
-                .map(|name| name.replace('\\', ""))
-                .collect();
-            Some(Selector { tag: (!tag.is_empty()).then(|| tag.to_string()), attributes })
-        })
-        .collect()
-}
-
-/// `{ "a": { "alias": "b"; "required": false; }; "c": "d"; }` has `b` and `d`.
-fn public_names(map: &str) -> Vec<String> {
-    let Some(members) = map.trim().strip_prefix('{').and_then(balanced) else {
-        return Vec::new();
-    };
-    split(members, ';')
-        .into_iter()
-        .filter_map(|member| {
-            let value = member[string(member)?.len() + 2..].trim_start_matches([':', ' ']);
-            let value = value.split_once("\"alias\": ").map_or(value, |(_, alias)| alias);
-            string(value).map(str::to_string)
-        })
-        .collect()
-}
-
-/// `[typeof i1.A, typeof B]` has `A` and `B`.
-fn type_names(list: &str) -> Vec<String> {
-    let Some(items) = list.trim().strip_prefix('[').and_then(balanced) else {
-        return Vec::new();
-    };
-    let items = split(items, ',').into_iter();
-    items.filter_map(|item| Some(item.rsplit(['.', ' ']).next()?.to_string())).collect()
-}
-
-/// What the types of a package declare.
-fn declared_in_types(text: &str, package: &str, file: &str, facts: &mut Facts) {
-    for marker in ["ɵɵComponentDeclaration<", "ɵɵDirectiveDeclaration<"] {
-        for (at, _) in text.match_indices(marker) {
-            let Some(arguments) = balanced(&text[at + marker.len()..]) else {
-                continue;
-            };
-            let arguments = split(arguments, ',');
-            let [class, selector, _, inputs, outputs, rest @ ..] = &*arguments else {
-                continue;
-            };
-            let class = identifier(class);
-            let Some(selector) = string(selector).filter(|_| !class.starts_with('ɵ')) else {
-                continue;
-            };
-            let start = text[..at].rfind(&format!("class {class}")).unwrap_or(at);
-            facts.declarations.push(Arc::new(Declaration {
-                class: class.to_string(),
-                selectors: selectors(selector),
-                inputs: public_names(inputs),
-                outputs: public_names(outputs),
-                // Its constructor takes the template, or it says how the template is typed.
-                is_structural: marker.contains("Directive")
-                    && (text[start..at].contains("static ngTemplate")
-                        || text[start..at].split("constructor(").skip(1).any(|rest| {
-                            balanced(rest).is_some_and(|own| own.contains("TemplateRef<"))
-                        })),
-                is_standalone: Some(rest.get(2) == Some(&"true")),
-                is_component: false,
-                pipe: None,
-                imports: Vec::new(),
-                origin: Origin::Package(package.into()),
-                file: file.into(),
-            }));
         }
-    }
-    let marker = "ɵɵPipeDeclaration<";
-    for (at, _) in text.match_indices(marker) {
-        let Some(arguments) = balanced(&text[at + marker.len()..]) else {
-            continue;
-        };
-        let arguments = split(arguments, ',');
-        if let [class, name, rest @ ..] = &*arguments
-            && let Some(name) = string(name)
-        {
-            facts.declarations.push(Arc::new(pipe(
-                identifier(class),
-                name,
-                Some(rest.first() == Some(&"true")),
-                Origin::Package(package.into()),
-                file,
-            )));
-        }
-    }
-    let marker = "ɵɵNgModuleDeclaration<";
-    for (at, _) in text.match_indices(marker) {
-        let Some(arguments) = balanced(&text[at + marker.len()..]) else {
-            continue;
-        };
-        if let [class, _, _, exports] = &*split(arguments, ',') {
-            facts.modules.push(Module {
-                class: identifier(class).to_string(),
-                declarations: Vec::new(),
-                imports: Vec::new(),
-                exports: type_names(exports),
+        // Those with this letter are not for others.
+        for class in found.classes.into_iter().filter(|class| !class.name.starts_with('ɵ')) {
+            let selectors = class.selectors.iter().filter_map(Selector::of).collect();
+            let declaration = Arc::new(Declaration {
+                class: class.name,
+                selectors,
+                inputs: class.inputs.into_iter().map(|(public, _)| public).collect(),
+                outputs: class.outputs,
+                is_structural: class.is_structural,
+                is_standalone: class.is_standalone,
+                is_component: class.is_component,
+                pipe: class.pipe,
+                imports: names(&class.imports),
+                origin: origin(),
+                file: path.into(),
             });
+            let template = class.template.map(|template| (template, Arc::clone(&declaration)));
+            self.templates.extend(template);
+            self.declarations.push(declaration);
         }
-    }
-}
-
-fn pipe(
-    class: &str,
-    name: &str,
-    is_standalone: Option<bool>,
-    origin: Origin,
-    file: &str,
-) -> Declaration {
-    Declaration {
-        class: class.to_string(),
-        selectors: Vec::new(),
-        inputs: Vec::new(),
-        outputs: Vec::new(),
-        is_structural: false,
-        is_standalone,
-        is_component: false,
-        pipe: Some(name.to_string()),
-        imports: Vec::new(),
-        origin,
-        file: file.into(),
     }
 }
 
@@ -341,117 +229,8 @@ fn list(object: &str, name: &str) -> Option<(usize, usize)> {
     Some((start + 1, start + 1 + items.len()))
 }
 
-/// The names in a list of an object literal. What is not a name, such as `...shared`, stays as it is: nothing has that
-/// name, so what it stands for is not known.
-fn list_names(object: &str, name: &str) -> Vec<String> {
-    let Some((start, end)) = list(object, name) else {
-        return property(object, name).map(|at| object[at..].to_string()).into_iter().collect();
-    };
-    let name_of = |item| Some(identifier(item)).filter(|name| !name.is_empty()).unwrap_or(item);
-    split(&object[start..end], ',').into_iter().map(|item| name_of(item).to_string()).collect()
-}
-
-/// The names of the members that a class declares: `@Input() name`, `name = input(`.
-fn members(text: &str, decorator: &str, functions: &[&str]) -> Vec<String> {
-    let is_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
-    let mut names = Vec::new();
-    for (at, _) in text.match_indices(decorator) {
-        let rest = &text[at + decorator.len()..];
-        let Some((_, rest)) = rest.split_once(')') else {
-            continue;
-        };
-        let mut words = rest.split(|c: char| !is_name(c)).filter(|word| !word.is_empty());
-        let name =
-            words.find(|word| !matches!(*word, "set" | "get" | "public" | "readonly" | "override"));
-        names.extend(name.map(str::to_string));
-    }
-    for function in functions {
-        for (at, _) in text.match_indices(function) {
-            let rest = &text[at + function.len()..];
-            let before = text[..at].trim_end();
-            if rest.starts_with(['(', '<', '.'])
-                && let Some(before) = before.strip_suffix('=')
-            {
-                let before = before.trim_end();
-                let start = before.trim_end_matches(is_name).len();
-                names.push(before[start..].to_string());
-            }
-        }
-    }
-    names
-}
-
-/// The decorators of a script that Angular's classes have, with their object and the text after it.
-fn decorated<'a>(text: &'a str, decorator: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> {
-    let found = text.match_indices(decorator).filter(|(at, _)| !is_commented(text, *at));
-    found.filter_map(move |(at, _)| {
-        let rest = &text[at + decorator.len()..];
-        let object = balanced(rest)?;
-        Some((object, &rest[object.len()..]))
-    })
-}
-
 fn class_after(text: &str) -> &str {
     text.split_once("class ").map_or("", |(_, rest)| identifier(rest.trim_start()))
-}
-
-/// What a script of the project declares.
-fn declared_in_script(text: &str, path: &str) -> Facts {
-    let mut facts = Facts::default();
-    for decorator in ["@Component(", "@Directive("] {
-        for (object, after) in decorated(text, decorator) {
-            let body = &after[..after.find("\n@").unwrap_or(after.len())];
-            let selector = property(object, "selector").and_then(|at| string(&object[at..]));
-            let standalone = property(object, "standalone").map(|at| &object[at..]);
-            let declaration = Arc::new(Declaration {
-                class: class_after(after).to_string(),
-                selectors: selector.map_or_else(Vec::new, selectors),
-                inputs: members(body, "@Input(", &["input", "model"]),
-                outputs: members(body, "@Output(", &["output", "model"]),
-                is_structural: decorator.contains("Directive") && body.contains("TemplateRef"),
-                is_standalone: standalone.map(|value| value.starts_with("true")),
-                is_component: decorator == "@Component(",
-                pipe: None,
-                imports: list_names(object, "imports"),
-                origin: Origin::File(path.into()),
-                file: path.into(),
-            });
-            let template = property(object, "templateUrl").and_then(|at| string(&object[at..]));
-            if let Some(url) = template
-                && decorator == "@Component("
-            {
-                let template = tspath::resolve_path(&tspath::get_directory_path(path), &[url]);
-                facts.templates.push((template, Arc::clone(&declaration)));
-            }
-            facts.declarations.push(declaration);
-        }
-    }
-    if !facts.templates.is_empty() {
-        // Who answers for a file depends on this, so it has to be what the program has: a class in a function names none.
-        let named = web_mapper::templates(path, text);
-        facts.templates.retain(|(template, _)| named.contains(template));
-    }
-    for (object, after) in decorated(text, "@Pipe(") {
-        let standalone = property(object, "standalone").map(|at| &object[at..]);
-        if let Some(name) = property(object, "name").and_then(|at| string(&object[at..])) {
-            facts.declarations.push(Arc::new(pipe(
-                class_after(after),
-                name,
-                standalone.map(|value| value.starts_with("true")),
-                Origin::File(path.into()),
-                path,
-            )));
-        }
-    }
-    for (object, after) in decorated(text, "@NgModule(") {
-        facts.modules.push(Module {
-            class: class_after(after).to_string(),
-            declarations: list_names(object, "declarations"),
-            imports: list_names(object, "imports"),
-            exports: list_names(object, "exports"),
-        });
-    }
-    facts
 }
 
 /// The files that the `types` of a package name.
@@ -489,11 +268,11 @@ impl Workspace {
     fn scripts(&self) -> Vec<Arc<Facts>> {
         let read = |path: &str| {
             let text = self.index.text(path)?;
-            let is_angular =
-                ["@Component(", "@Directive(", "@NgModule(", "@Pipe("].iter().any(|decorator| {
-                    memchr::memmem::find(text.as_bytes(), decorator.as_bytes()).is_some()
-                });
-            is_angular.then(|| Arc::new(declared_in_script(&text, path)))
+            memchr::memmem::find(text.as_bytes(), b"@angular/")?;
+            let mut facts = Facts::default();
+            facts.add(path, &text, || Origin::File(path.into()));
+            let is_empty = facts.declarations.is_empty() && facts.modules.is_empty();
+            (!is_empty).then(|| Arc::new(facts))
         };
         let paths = self.index.plain_scripts();
         let mut known = self.libraries.angular.scripts.lock().unwrap();
@@ -565,7 +344,7 @@ impl Workspace {
             return Arc::clone(found);
         }
         let mut facts = Facts::default();
-        let mut is_standalone_by_default = None;
+        let mut is_standalone = None;
         names.sort_unstable();
         names.dedup();
         for name in names {
@@ -579,13 +358,6 @@ impl Workspace {
             let Ok(manifest_value) = json::unmarshal(&manifest) else {
                 continue;
             };
-            if name == "@angular/core"
-                && let Value::Object(members) = &manifest_value
-                && let Some(Value::String(version)) = members.get("version")
-            {
-                let major = version.split('.').next().and_then(|major| major.parse::<u32>().ok());
-                is_standalone_by_default = major.map(|major| major >= 19);
-            }
             if !manifest.contains("\"@angular/core\"") {
                 continue;
             }
@@ -598,7 +370,10 @@ impl Workspace {
                 let Some(text) = self.index.text(&file) else {
                     continue;
                 };
-                declared_in_types(&text, &name, &file, &mut facts);
+                if name == "@angular/core" {
+                    *is_standalone.get_or_insert(false) |= is_standalone_by_default(&text);
+                }
+                facts.add(&file, &text, || Origin::Package(name.as_str().into()));
                 // The parts that entry points share.
                 let directory = tspath::get_directory_path(&file);
                 for (at, _) in text.match_indices("from '.").chain(text.match_indices("from \".")) {
@@ -615,8 +390,7 @@ impl Workspace {
                 }
             }
         }
-        let installed =
-            Arc::new(Installed { manifests, facts: Arc::new(facts), is_standalone_by_default });
+        let installed = Arc::new(Installed { manifests, facts: Arc::new(facts), is_standalone });
         known.lock().unwrap().insert(owner.into(), Arc::clone(&installed));
         installed
     }
@@ -627,22 +401,12 @@ impl Workspace {
         let component =
             format!("{}.ts", template.trim_end_matches(".html").trim_end_matches(".ts"));
         // A script can have several components; the template is in the decorator before the class.
-        let source = self.index.text(&component);
-        let class = if let Some((_, script)) = &document.inline {
-            let start = script[..offset as usize].rfind("@Component(").unwrap_or_default();
-            decorated(&script[start..], "@Component(").next().map(|(_, after)| class_after(after))
-        } else {
-            let name = template.rsplit('/').next().unwrap_or_default();
-            source.as_deref().and_then(|script| {
-                decorated(script, "@Component(")
-                    .find(|(object, _)| {
-                        let url = property(object, "templateUrl");
-                        url.and_then(|at| string(&object[at..]))
-                            .is_some_and(|url| url.rsplit('/').next() == Some(name))
-                    })
-                    .map(|(_, after)| class_after(after))
-            })
-        };
+        let class = document.inline.as_ref().and_then(|(_, script)| {
+            let decorator = "@Component(";
+            let start = script[..offset as usize].rfind(decorator)? + decorator.len();
+            let object = balanced(&script[start..])?;
+            Some(class_after(&script[start + object.len()..]))
+        });
         let scripts = self.scripts();
         let installed = self.installed(template);
         let all = || scripts.iter().chain(std::iter::once(&installed.facts));
@@ -662,14 +426,14 @@ impl Workspace {
             return Scope::default();
         };
         let is_standalone = |declaration: &Declaration| {
-            let by_default = installed.is_standalone_by_default.unwrap_or(true);
+            let by_default = installed.is_standalone.unwrap_or(true);
             declaration.is_standalone.unwrap_or(by_default)
         };
 
         // Modules in different files can have the same name. What any of them exports can be available.
         let mut modules: FxHashMap<&str, Vec<&Module>> = FxHashMap::default();
         for module in all().flat_map(|facts| &facts.modules) {
-            modules.entry(&module.class).or_default().push(module);
+            modules.entry(&module.name).or_default().push(module);
         }
         let owner = scripts
             .iter()
@@ -699,12 +463,11 @@ impl Workspace {
         // Without a module that declares it a component that is not standalone is not known yet.
         let is_certain = owner.is_some()
             || own.is_standalone == Some(true)
-            || installed.is_standalone_by_default == Some(true) && own.is_standalone.is_none();
-        let is_complete = is_certain && names.iter().all(is_known);
+            || installed.is_standalone == Some(true) && own.is_standalone.is_none();
         let mut scope = Scope {
             component: component.to_string(),
             class: own.class.clone(),
-            is_complete,
+            is_complete: is_certain && names.iter().all(is_known),
             ..Default::default()
         };
         let can_import = owner.is_none() && is_standalone(&own);
@@ -1150,39 +913,6 @@ impl Workspace {
             range: lsproto::Range::default(),
         })
     }
-
-    /// The pipes that the component of the template does not import.
-    pub(crate) fn missing_pipes(&self, document: &Document) -> Vec<lsproto::Diagnostic> {
-        if !self.is_angular(document) {
-            return Vec::new();
-        }
-        let text = &*document.text;
-        let mut result = Vec::new();
-        let mut scopes = Scopes::new(self, document);
-        for name in pipes(document) {
-            let scope = scopes.at(name.start);
-            let own = name.text(text);
-            let is_available =
-                scope.available.iter().any(|declaration| declaration.pipe.as_deref() == Some(own));
-            // Without Angular's types nothing is known.
-            let is_known = scope.is_complete;
-            if is_available || !is_known {
-                continue;
-            }
-            result.push(lsproto::Diagnostic {
-                range: document.range(name),
-                severity: Some(lsproto::DiagnosticSeverity::ERROR),
-                code: Some(lsproto::IntegerOrString { integer: Some(8004), ..Default::default() }),
-                source: Some("angular".to_string()),
-                message: lsproto::StringOrMarkupContent {
-                    string: Some(format!("No pipe found with name '{own}'.")),
-                    ..Default::default()
-                },
-                ..Default::default()
-            });
-        }
-        result
-    }
 }
 
 impl Declaration {
@@ -1200,6 +930,23 @@ impl Declaration {
 }
 
 impl Selector {
+    /// What it does not match does not matter for what the user can write, and neither does a class, which is an
+    /// attribute's value that nobody looks for. None if there is no attribute to look for then.
+    fn of(selector: &web_mapper::AngularSelector) -> Option<Self> {
+        let mut result = Selector { tag: None, attributes: Vec::new() };
+        let mut has_class = false;
+        for token in &selector.tokens {
+            if let Some(attribute) = token.strip_prefix('[') {
+                result.attributes.extend(attribute.split([']', '=']).next().map(str::to_string));
+            } else if token.starts_with('.') {
+                has_class = true;
+            } else {
+                result.tag = Some(token.clone());
+            }
+        }
+        (!has_class || !result.attributes.is_empty()).then_some(result)
+    }
+
     pub fn can_be_on(&self, tag: &str) -> bool {
         self.tag.as_deref().is_none_or(|own| own == tag)
     }

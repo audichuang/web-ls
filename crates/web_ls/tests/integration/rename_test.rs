@@ -20,6 +20,7 @@ export declare function input<T>(value: T, options?: { alias?: string }): InputS
 export declare function model<T>(value: T): ModelSignal<T>
 export declare function output<T>(options?: { alias?: string }): OutputEmitterRef<T>
 export declare function viewChild(name: string): () => any
+export declare function linkedSignal(value: any): any
 export interface OnInit { ngOnInit(): void }
 ";
 const KIT: &str = "import * as i0 from '@angular/core'
@@ -639,8 +640,13 @@ fn classes_imported_under_the_name_of_another() {
         "{HEAD}@Component({{ selector: 'old-card', template: '' }})\nexport class Card {{}}\n@Component({{ selector: 'app-card', template: '' }})\nexport class NewCard {{ @Input() si/*|*/ze = 1 }}\n"
     );
     let page = "import { Component } from '@angular/core'\nimport { NewCard as Card } from './cards'\n@Component({ imports: [Card], template: '<app-card [size]=\"2\"/>' })\nexport class Page {}\n";
-    let refused = rename(&angular(&[("cards.ts", &cards), ("page.ts", page)]), "width");
-    assert!(refused.unwrap_err().contains("under the name of another class"));
+    let changed = [
+        "cards.ts: export class NewCard { @Input() width = 1 }",
+        "page.ts: @Component({ imports: [Card], template: '<app-card [width]=\"2\"/>' })",
+    ];
+    let found = rename(&angular(&[("cards.ts", &cards), ("page.ts", page)]), "width");
+    assert_eq!(found.unwrap(), changed);
+    // From the template it is still refused.
     let (cards, page) = (cards.replace("/*|*/", ""), page.replace("size", "si/*|*/ze"));
     let refused = rename(&angular(&[("cards.ts", &cards), ("page.ts", &page)]), "width");
     assert!(refused.unwrap_err().contains("under the name of another class"));

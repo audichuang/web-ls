@@ -5,6 +5,7 @@
 //! that come from stylesheets.
 
 mod angular;
+mod angular_names;
 mod check;
 mod color;
 mod completion;
@@ -936,23 +937,44 @@ impl Extension for WebExtension {
         if let Some(index) = self.index.get() {
             lint::diagnostics(ctx, ls, index, uri, diagnostics);
         }
+        // Of a template, or of those in a script.
+        let mut document = None;
+        if let Some(workspace) = self.workspace()
+            && let Some(path) = path_of(uri)
+        {
+            let text = ls.get_program_and_file(uri).1.original_text();
+            document = match FileKind::from_path(&path) {
+                Some(FileKind::Markup) if matches!(path.rsplit_once('.'), Some((_, "html"))) => {
+                    workspace.document_with_text(&path, text.into())
+                }
+                _ if is_plain_script(&path) && text.contains("@Component") => {
+                    workspace.inline_document(&path, text.into())
+                }
+                _ => None,
+            }
+            .map(Arc::new);
+            if let Some(document) = &document {
+                diagnostics.extend(workspace.unknown_names(ls, uri, document));
+            }
+        }
         template::filter(
             ls,
             uri,
             |text| {
+                if let Some(template) = document.as_ref().filter(|own| own.inline.is_none()) {
+                    return Some(Arc::clone(template));
+                }
                 let path = path_of(uri)?;
-                self.workspace()?.document_with_text(&path, text.into())
+                self.workspace()?.document_with_text(&path, text.into()).map(Arc::new)
             },
             diagnostics,
         );
         // The styles and classes of components, whose scripts and templates the language service checks.
         if let Some(workspace) = self.workspace()
-            && let Some(document) = Self::checked_document(&workspace, ls, uri)
+            && let Some(document) =
+                document.or_else(|| Self::checked_document(&workspace, ls, uri).map(Arc::new))
         {
             diagnostics.extend(check::diagnostics(&workspace, &document));
-            if document.kind == FileKind::Markup {
-                diagnostics.extend(workspace.missing_pipes(&document));
-            }
         }
         // Astro has JSX whatever the project's `jsx` option is.
         if matches!(uri.0.rsplit_once('.'), Some((_, "astro"))) {

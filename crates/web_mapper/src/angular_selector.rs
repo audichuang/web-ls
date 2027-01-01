@@ -4,11 +4,23 @@
 //! `.name`. A selector matches if the element has all of its tokens.
 
 /// One alternative of a selector: `button[mat-button]:not([type=submit])`.
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Selector {
     pub tokens: Vec<String>,
     /// Those of each `:not()`, of which an element cannot have all.
     pub excluded: Vec<Vec<String>>,
+}
+
+impl Selector {
+    pub fn parse(text: &str) -> Vec<Selector> {
+        parse(text)
+    }
+
+    /// Whether it matches an element with these tokens.
+    pub fn is_match(&self, tokens: &[String]) -> bool {
+        let has_all = |wanted: &[String]| wanted.iter().all(|token| tokens.contains(token));
+        has_all(&self.tokens) && !self.excluded.iter().any(|excluded| has_all(excluded))
+    }
 }
 
 /// The token of an attribute. Values have no case.
