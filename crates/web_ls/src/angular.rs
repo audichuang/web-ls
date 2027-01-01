@@ -116,6 +116,10 @@ impl Cache {
         });
         *self.templates.lock().unwrap() = None;
     }
+
+    pub fn packages_changed(&self) {
+        self.installed.lock().unwrap().clear();
+    }
 }
 
 /// The text up to the bracket that closes the one before it. Strings can hold anything.

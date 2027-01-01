@@ -96,6 +96,39 @@ export class PageComponent {}
 }
 
 #[test]
+fn components_of_a_package_that_is_installed_later() {
+    let project = Project::new(&[
+        ("package.json", r#"{"dependencies":{"@angular/core":"21.0.0","ui":"1.0.0"}}"#),
+        ("node_modules/@angular/core/index.d.ts", CORE),
+        ("page.component.html", "<ui-pa/*|*/></ui-pa>\n"),
+        (
+            "page.component.ts",
+            "import { Component } from '@angular/core'
+@Component({ selector: 'app-page', templateUrl: './page.component.html' })
+export class PageComponent {}
+",
+        ),
+    ]);
+    assert!(!has(&completion(&project), "ui-panel"));
+    project.change_on_disk(
+        "node_modules/ui/package.json",
+        Some(r#"{"name":"ui","types":"index.d.ts","peerDependencies":{"@angular/core":"21.0.0"}}"#),
+    );
+    project.change_on_disk(
+        "node_modules/ui/index.d.ts",
+        Some(
+            "import * as i0 from '@angular/core'
+export declare class Panel {
+  static ɵcmp: i0.ɵɵComponentDeclaration<Panel, \"ui-panel\", never, {}, {}, never, never, true, never>
+}
+",
+        ),
+    );
+    assert!(has(&completion(&project), "ui-panel"));
+    project.close();
+}
+
+#[test]
 fn a_css_module_in_a_new_directory() {
     let mut project = Project::new(&[
         ("old/a.module.css", ".card { color: red }\n"),
