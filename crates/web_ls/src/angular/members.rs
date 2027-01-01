@@ -225,11 +225,17 @@ impl Workspace {
         }
         let text = &*document.text;
         let names = names(document);
+        let (scripts, installed) =
+            (self.scripts_for(&document.path), self.installed(&document.path));
+        let all = All::new(&scripts, &installed);
+        let visible = || Some(self.visible(&all, document, offset, None)?.declarations);
         if let Some(pipe) = names.pipes.iter().map(|own| span(*own)).find(|own| own.touches(offset))
         {
-            let scope = self.angular_scope(document, offset, None);
-            let mut all = scope.available.iter().chain(&scope.importable);
-            let declaration = Arc::clone(all.find(|own| has_pipe_name(own, pipe.text(text)))?);
+            let is_named = |own: &&Arc<Declaration>| has_pipe_name(own, pipe.text(text));
+            let declaration = visible()?.into_iter().find(is_named).cloned().or_else(|| {
+                let scope = self.angular_scope(document, offset, None);
+                scope.importable.iter().find(is_named).cloned()
+            })?;
             return Some((pipe, vec![Target { declaration, member: Some("transform".into()) }]));
         }
         let ends = closing_tags(document);
@@ -242,9 +248,7 @@ impl Workspace {
             let name = host.names.iter().find(|name| span(name.span).touches(offset))?;
             Some((span(name.span), host, Some(name)))
         })?;
-        let (scripts, installed) = (self.scripts(), self.installed(&document.path));
-        let all = All::new(&scripts, &installed);
-        let available = self.visible(&all, document, offset, None)?.declarations;
+        let available = visible()?;
         let targets = match attribute {
             Some(attribute) => all.entries.of_name(&available, host, attribute),
             None => Entries::of_tag(&available, host, name.text(text)),
@@ -272,7 +276,7 @@ impl Workspace {
             return places(declaration, None);
         }
         // `inputs: ['name']` can be about a member of a class that it extends.
-        let (scripts, installed) = (self.scripts(), self.installed(path));
+        let (scripts, installed) = (self.scripts_for(&declaration.file), self.installed(path));
         let all = All::new(&scripts, &installed);
         let mut seen: FxHashSet<usize> = FxHashSet::default();
         let mut queue = all.entries.classes(&declaration.parent);
@@ -312,7 +316,7 @@ impl Workspace {
             None => return None,
         };
         let is_imported = member.is_none() && imports(text).iter().any(|(name, _)| *name == word);
-        let scripts = self.scripts();
+        let scripts = self.scripts_for(path);
         let mut declarations = scripts.iter().flat_map(|facts| &facts.declarations);
         let is_wanted =
             |own: &&Arc<Declaration>| own.class == class && (*own.file == *path || is_imported);
@@ -393,6 +397,40 @@ impl Workspace {
             }
         }
         found
+    }
+
+    /// Where the templates of a test have the input or output that is declared at the place, if it has its own name there.
+    pub(crate) fn uses_in_test(&self, document: &Document, place: Span) -> Vec<Span> {
+        let (path, text) = (&*document.path, &*document.text);
+        let word = place.text(text);
+        let target = self.script_target(path, text, word, place.start).filter(|target| {
+            let mut members = target.declaration.members.iter();
+            // `@Input('size') size` keeps its name in templates.
+            let end = text[place.end as usize..].find([';', '\n']);
+            let line = &text[..end.map_or(text.len(), |end| place.end as usize + end)];
+            let line = &line[line[..place.start as usize].rfind(['@', ';', '{']).unwrap_or(0)..];
+            let is_written = ["'", "\"", "`"]
+                .iter()
+                .any(|quote| line.contains(&format!("{quote}{word}{quote}")));
+            target.member.is_some()
+                && !is_written
+                && members.any(|own| own.name == word && own.public == word)
+        });
+        let Some((target, document)) =
+            target.zip(self.inline_document(path, Arc::clone(&document.text)))
+        else {
+            return Vec::new();
+        };
+        let (scripts, installed) = (self.scripts_for(path), self.installed(path));
+        let uses = self.uses(&All::new(&scripts, &installed), &document, &target, &[word]);
+        let names = uses.into_iter().filter_map(|own| {
+            let start = own.start + own.text(text).find(word)? as u32;
+            let name = Span { start, end: start + place.end - place.start };
+            // `[(size)]` is for `sizeChange`, too.
+            let is_whole = own.text(text).trim_matches(|c| "[()]".contains(c)) == word;
+            is_whole.then_some(name)
+        });
+        names.collect()
     }
 
     fn uses(&self, all: &All, document: &Document, target: &Target, names: &[&str]) -> Vec<Span> {

@@ -8,14 +8,50 @@ use crate::document::Document;
 
 pub fn adjust(workspace: &Workspace, edit: &mut lsproto::WorkspaceEdit) {
     for (uri, edits) in edit.changes.iter_mut().flatten() {
+        edits.extend(in_templates(workspace, uri, edits.iter()));
         adjust_file(workspace, uri, edits.iter_mut());
     }
     for change in edit.document_changes.iter_mut().flatten() {
         if let Some(change) = &mut change.text_document_edit {
+            let uri = &change.text_document.uri;
+            let edits = change.edits.iter().filter_map(|edit| edit.text_edit.as_ref());
+            let more = in_templates(workspace, uri, edits);
+            change.edits.extend(more.into_iter().map(|edit| {
+                lsproto::TextEditOrAnnotatedTextEditOrSnippetTextEdit {
+                    text_edit: Some(edit),
+                    ..Default::default()
+                }
+            }));
             let edits = change.edits.iter_mut().filter_map(|edit| edit.text_edit.as_mut());
             adjust_file(workspace, &change.text_document.uri, edits);
         }
     }
+}
+
+/// What else changes in the templates of a test: the types do not lead there from a class that is not exported.
+fn in_templates<'e>(
+    workspace: &Workspace,
+    uri: &lsproto::DocumentUri,
+    edits: impl Iterator<Item = &'e lsproto::TextEdit>,
+) -> Vec<lsproto::TextEdit> {
+    let Some(document) = crate::path_of(uri)
+        .filter(|path| path.ends_with(".spec.ts"))
+        .and_then(|path| workspace.document(&path))
+    else {
+        return Vec::new();
+    };
+    let edits: Vec<_> = edits.collect();
+    let mut more: Vec<lsproto::TextEdit> = Vec::new();
+    for edit in &edits {
+        let (start, end) = offsets(&document, edit.range);
+        for span in workspace.uses_in_test(&document, Span::new(start, end)) {
+            let range = document.range(span);
+            if !edits.iter().copied().chain(&more).any(|edit| edit.range == range) {
+                more.push(lsproto::TextEdit { range, new_text: edit.new_text.clone() });
+            }
+        }
+    }
+    more
 }
 
 fn adjust_file<'e>(

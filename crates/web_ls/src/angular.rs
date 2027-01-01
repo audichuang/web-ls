@@ -640,6 +640,11 @@ impl Workspace {
         self.scripts_that(|path| !is_test(path))
     }
 
+    /// And with the file itself, if that is a test.
+    fn scripts_for(&self, file: &str) -> Vec<Arc<Facts>> {
+        self.scripts_that(|path| !is_test(path) || path == file)
+    }
+
     fn scripts_that(&self, is_wanted: impl Fn(&str) -> bool) -> Vec<Arc<Facts>> {
         let read = |path: &str| {
             let text = self.index.text(path)?;
@@ -901,6 +906,20 @@ impl Workspace {
         }
         // In the order of the imports: the last of them came first.
         declarations.reverse();
+        // The test bed can say what a component of a test uses, as `web_mapper::angular::own_classes` has it.
+        if let Origin::File(path) = &own.origin
+            && is_test(path)
+            && !is_standalone
+            && own.imports.is_empty()
+            && owners.is_empty()
+        {
+            let of_file = all.scripts.iter().flat_map(|facts| &facts.declarations);
+            for found in of_file.filter(|found| found.file == own.file) {
+                if seen.insert(Arc::as_ptr(found).addr()) {
+                    declarations.push(found);
+                }
+            }
+        }
         // A template can use the component that it is of.
         if is_standalone
             && let Some(own) = all.entries.find_own(&own)

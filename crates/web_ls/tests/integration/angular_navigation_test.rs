@@ -264,3 +264,110 @@ fn type_definitions_of_functions() {
         project.close();
     }
 }
+
+/// A stub, the host that uses it and one that uses the component, in a test.
+fn stubs(prefix: &str) -> String {
+    format!(
+        "import {{ Component, Directive, EventEmitter, Input, Output }} from '@angular/core'
+import {{ Row, Sized }} from './page'
+@Component({{ selector: 'app-row', template: '' }})
+{prefix}class RowStub {{ @Input() size = ''; @Output() change = new EventEmitter<string>() }}
+@Directive({{ selector: '[appSized]' }})
+{prefix}class SizedStub {{ @Input() edges = '' }}
+@Component({{ imports: [Row, Sized], template: `<app-row [size]=\"1\" /><p appSized [edges]=\"1\"></p>` }})
+class Host {{}}
+@Component({{ imports: [RowStub, SizedStub], template: `<app-row [size]=\"'a'\" (change)=\"1\" /><p appSized [edges]=\"'a'\"></p>` }})
+class StubHost {{}}
+"
+    )
+}
+
+/// The line of the file's first `[size]` after `imports: [${first}`, with the cursor there.
+fn marked_after(text: &str, first: &str, name: &str) -> String {
+    let start = text.find(first).unwrap();
+    let at = start + text[start..].find(name).unwrap() + 2;
+    format!("{}/*|*/{}", &text[..at], &text[at..])
+}
+
+#[test]
+fn stubs_in_tests() {
+    for prefix in ["", "export "] {
+        let spec = stubs(prefix);
+        for (host, name, expected) in [
+            ("imports: [RowStub", "size", "page.spec.ts:4:size"),
+            ("imports: [RowStub", "change", "page.spec.ts:4:change"),
+            ("imports: [RowStub", "app-row", "page.spec.ts:4:RowStub"),
+            ("imports: [RowStub", "edges", "page.spec.ts:6:edges"),
+            ("imports: [Row,", "size", "page.ts:5:size"),
+            ("imports: [Row,", "app-row", "page.ts:5:Row"),
+            ("imports: [Row,", "edges", "page.ts:3:edges"),
+        ] {
+            let marked = marked_after(&spec, host, name);
+            let project =
+                project(&[("page.html", "<app-row [size]=\"1\" />"), ("page.spec.ts", &marked)]);
+            let found = found(&project, Method::TEXT_DOCUMENT_DEFINITION);
+            assert_eq!(found, [expected], "{prefix}{host} {name}");
+            project.close();
+        }
+    }
+}
+
+#[test]
+fn references_and_renames_of_stubs() {
+    let template = "<app-row [size]=\"1\" />";
+    for prefix in ["", "export "] {
+        let spec = stubs(prefix);
+        let real = PAGE.replace("@Input() size", "@Input() si/*|*/ze");
+        let stub = spec.replace("@Input() size", "@Input() si/*|*/ze");
+        for (page, spec, expected) in [
+            (&*real, &*spec, vec!["page.html:1:size", "page.spec.ts:7:size", "page.ts:5:size"]),
+            (PAGE, &*stub, vec!["page.spec.ts:4:size", "page.spec.ts:9:size"]),
+        ] {
+            let project =
+                project(&[("page.html", template), ("page.ts", page), ("page.spec.ts", spec)]);
+            let mut found: Vec<String> =
+                references(&project).iter().map(|own| own.replace("[size]", "size")).collect();
+            found.sort();
+            assert_eq!(found, expected, "{prefix}");
+            let edit: lsproto::WorkspaceEdit =
+                project.typed(Method::TEXT_DOCUMENT_RENAME, r#","newName":"wide""#);
+            let mut lines = Vec::new();
+            for (name, text) in project.apply(edit) {
+                let changed = text.lines().enumerate().filter(|(_, line)| line.contains("wide"));
+                let is_changed =
+                    |line: &str| line.contains("@Input() wide") || line.contains("[wide]");
+                lines.extend(
+                    changed
+                        .filter(|own| is_changed(own.1))
+                        .map(|own| format!("{name}:{}:size", own.0 + 1)),
+                );
+            }
+            lines.sort();
+            assert_eq!(lines, expected, "{prefix}");
+            project.close();
+        }
+    }
+}
+
+/// Without `imports` a standalone component has nothing, and a name that is written in the decorator stays.
+#[test]
+fn names_that_stubs_do_not_have() {
+    let host = "import { Component, Directive, EventEmitter, Input, Output } from '@angular/core'
+@Directive({ selector: '[fancy]' })
+class Fancy { @Output() click = new EventEmitter<number>(); @Input('size') size = 1; @Input() wide = 1 }
+@Component({ standalone: true, template: `<p fancy (click)=\"1\"></p>` })
+class Alone {}
+@Component({ imports: [Fancy], template: `<p fancy [size]=\"1\" [wide]=\"1\"></p>` })
+class Host {}
+";
+    for (name, expected) in [("click", 1), ("size", 1), ("wide", 2)] {
+        let at = host.find(&format!(" {name} =")).unwrap() + 3;
+        let marked = format!("{}/*|*/{}", &host[..at], &host[at..]);
+        let project = project(&[("host.spec.ts", &marked)]);
+        let edit: lsproto::WorkspaceEdit =
+            project.typed(Method::TEXT_DOCUMENT_RENAME, r#","newName":"other""#);
+        let changed = project.apply(edit);
+        assert_eq!(changed[0].1.matches("other").count(), expected, "{name} {changed:?}");
+        project.close();
+    }
+}
