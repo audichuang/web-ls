@@ -220,12 +220,15 @@ pub struct APISnapshotRequest {
 #[derive(Clone, Debug, Default)]
 pub struct ProjectTreeRequest {
     // If null, all project trees need to be loaded, otherwise only those that are referenced
-    referenced_projects: Option<Set<Path>>,
+    pub(crate) referenced_projects: Option<Set<Path>>,
+    // tsrs-only: also load what `ProjectCollectionBuilder::load_solution_siblings` finds.
+    pub(crate) solution_siblings: bool,
 }
 
 impl ProjectTreeRequest {
     pub(crate) fn new(referenced_projects: Option<Set<Path>>) -> ProjectTreeRequest {
-        ProjectTreeRequest { referenced_projects }
+        let solution_siblings = referenced_projects.is_some();
+        ProjectTreeRequest { referenced_projects, solution_siblings }
     }
 
     // snapshot.go:362
