@@ -536,6 +536,20 @@ impl Project {
         self.program.is_some_and(|program| program.get_source_file_by_path(path).is_some())
     }
 
+    // tsrs-only: whether a new file or directory at this path can be one of the packages that `*` in `types` stands for.
+    pub(crate) fn loads_types_from(&self, path: &Path) -> bool {
+        self.host.as_ref().is_some_and(|host| {
+            let options = self.command_line.and_then(|command_line| command_line.compiler_options());
+            options.filter(|options| options.uses_wildcard_types()).is_some_and(|options| {
+                let (roots, _) = options.get_effective_type_roots(&self.current_directory);
+                roots.iter().any(|root| {
+                    let root = host.source_fs.to_path(root);
+                    root.contains_path(path) || path.contains_path(&root)
+                })
+            })
+        })
+    }
+
     // project.go:388
     pub fn is_source_from_project_reference(&self, path: &Path) -> bool {
         self.program.is_some_and(|program| program.is_source_from_project_reference(path))

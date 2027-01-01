@@ -1351,6 +1351,7 @@ impl LanguageService {
             let package_name = tsrs_module::unmangle_scoped_package_name(&type_directory_name);
             if let Some(types) = &options.types
                 && !types.is_empty()
+                && !options.uses_wildcard_types()
                 && !types.contains(&package_name)
             {
                 continue;

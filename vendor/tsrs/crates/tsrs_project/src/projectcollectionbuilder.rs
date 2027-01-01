@@ -2244,7 +2244,8 @@ impl ProjectCollectionBuilder {
                         }
                     } else if let Some(host) = &p.host
                         && (change_type == lsproto::FileChangeType::CREATED
-                            && host.source_fs.seen_file_or_missing_parent_directory(path)
+                            && (host.source_fs.seen_file_or_missing_parent_directory(path)
+                                || p.loads_types_from(path))
                             || change_type != lsproto::FileChangeType::CREATED
                                 && host.source_fs.seen_file(path))
                     {
