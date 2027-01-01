@@ -38,6 +38,7 @@ They add:
 19. the type definition of a function whose return type has no declaration, such as `void`, is the function
 20. `LanguageService::declare_members`, which declares members in a class and imports their types, and
    `Checker::get_base_constructors`; a setter with a pattern as its parameter can be declared
+21. going to implementations: the searches of one request share what they have in common
 
 ## Change a patch
 

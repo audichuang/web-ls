@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use tsrs_ast::{
     self as ast, FileReference, Kind, ModifierFlags, Node, SourceFile, Symbol, SymbolFlags,
@@ -63,8 +65,10 @@ pub struct ImportsResult {
 pub struct ImportTracker<'a> {
     source_files: &'a [P<SourceFile>],
     source_files_set: &'a Set<String>,
-    all_direct_imports: FxHashMap<P<Symbol>, Vec<P<Node>>>,
+    all_direct_imports: Rc<DirectImports>,
 }
+
+pub type DirectImports = FxHashMap<P<Symbol>, Vec<P<Node>>>;
 
 // importTracker.go:57
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -83,16 +87,13 @@ pub struct ModuleReference {
     pub(crate) ref_: Option<P<FileReference>>, // for reference kind
 }
 
-// Creates the imports map and returns an ImportTracker that uses it. Call this lazily to avoid calling `getDirectImportsMap` unnecessarily.
+// Returns an ImportTracker that uses the imports map (Go also creates the map here).
 // importTracker.go:74
 pub fn create_import_tracker<'a>(
-    ctx: &Context,
-    program: &'static Program,
     source_files: &'a [P<SourceFile>],
     source_files_set: &'a Set<String>,
-    checker: &mut Checker,
+    all_direct_imports: Rc<DirectImports>,
 ) -> ImportTracker<'a> {
-    let all_direct_imports = get_direct_imports_map(ctx, program, source_files, checker);
     ImportTracker { source_files, source_files_set, all_direct_imports }
 }
 
@@ -130,8 +131,8 @@ pub fn get_direct_imports_map(
     program: &'static Program,
     source_files: &[P<SourceFile>],
     checker: &mut Checker,
-) -> FxHashMap<P<Symbol>, Vec<P<Node>>> {
-    let mut result: FxHashMap<P<Symbol>, Vec<P<Node>>> = FxHashMap::default();
+) -> DirectImports {
+    let mut result = DirectImports::default();
     for &source_file in source_files {
         if ctx.err().is_some() {
             return result;
