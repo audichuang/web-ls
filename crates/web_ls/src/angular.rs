@@ -675,7 +675,8 @@ impl Scope {
 }
 
 impl Workspace {
-    /// Those of tests are only for their own templates: a stub often has the selector of what it stands in for.
+    /// What the scripts of the project declare, without those of tests: a stub often has the selector of what it stands in
+    /// for.
     fn scripts(&self) -> Vec<Arc<Facts>> {
         self.scripts_that(|path| !is_test(path))
     }
@@ -683,6 +684,17 @@ impl Workspace {
     /// And with the file itself, if that is a test.
     fn scripts_for(&self, file: &str) -> Vec<Arc<Facts>> {
         self.scripts_that(|path| !is_test(path) || path == file)
+    }
+
+    /// The scripts that declare modules, without those of tests.
+    fn scripts_with_modules(&self) -> Vec<Box<str>> {
+        self.scripts();
+        let known = self.libraries.angular.scripts.lock().unwrap();
+        let has_module = |facts: &Option<Arc<Facts>>| {
+            facts.as_ref().is_some_and(|facts| facts.modules.iter().any(|own| own.is_module))
+        };
+        let found = known.iter().filter(|(path, facts)| !is_test(path) && has_module(facts));
+        found.map(|(path, _)| path.clone()).collect()
     }
 
     fn scripts_that(&self, is_wanted: impl Fn(&str) -> bool) -> Vec<Arc<Facts>> {
@@ -836,6 +848,14 @@ impl Workspace {
         let Some(visible) = self.visible(&all, document, offset, program) else {
             return Scope::default();
         };
+        // Each function of a test can have its own `class Host`.
+        let declarations = scripts.iter().flat_map(|facts| &facts.declarations);
+        let is_same = |own: &&Arc<Declaration>| {
+            own.class == visible.own.class && own.file == visible.own.file
+        };
+        if is_test(&document.path) && declarations.filter(is_same).count() > 1 {
+            return Scope::default();
+        }
         let Visible { own, owners, seen, is_complete, .. } = visible;
         let by_default = all.is_standalone();
         let mut scope = Scope { is_standalone: by_default, ..Default::default() };
@@ -1026,9 +1046,14 @@ impl<'a> Scopes<'a> {
         Scopes { workspace, document, known: FxHashMap::default() }
     }
 
-    fn at(&mut self, offset: u32) -> &Scope {
+    /// Where the template starts. None for a template file, which has one component.
+    fn template(&self, offset: u32) -> Option<u32> {
         let inline = self.document.inline.as_ref();
-        let template = inline.and_then(|(inline, _)| inline.at(offset)).map(|part| part.start);
+        inline.and_then(|(inline, _)| inline.at(offset)).map(|part| part.start)
+    }
+
+    fn at(&mut self, offset: u32) -> &Scope {
+        let template = self.template(offset);
         self.known
             .entry(template)
             .or_insert_with(|| self.workspace.angular_scope(self.document, offset, None))

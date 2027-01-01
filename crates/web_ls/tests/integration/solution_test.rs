@@ -430,9 +430,8 @@ fn a_name_of_a_package_is_not_renamed() {
         ("node_modules/pkg/index.d.ts", "export declare class Shared {\n  size: number;\n}\n"),
     ]);
     for _ in 0..2 {
-        let rename: lsproto::RenameResponse =
-            project.typed(Method::TEXT_DOCUMENT_RENAME, r#","newName":"common""#);
-        assert!(rename.workspace_edit.is_none(), "{:?}", rename.workspace_edit);
+        let refused = project.request(Method::TEXT_DOCUMENT_RENAME, r#","newName":"common""#);
+        assert!(refused.is_err_and(|message| message.contains("'node_modules' folder")));
     }
     project.close();
 }
