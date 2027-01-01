@@ -211,6 +211,25 @@ pub fn angular_uses(
     })
 }
 
+/// What has the member that a string names, if it is an argument of `spyOn(own, 'name')` or `ref.setInput('name', 1)`.
+pub fn member_named(
+    string: P<tsrs_ast::Node>,
+) -> Option<(P<tsrs_ast::Node>, Option<&'static str>)> {
+    let call = string.parent().filter(|own| own.kind() == tsrs_ast::Kind::CallExpression)?;
+    let arguments = call.arguments();
+    match angular_instances::callee(call)? {
+        "spyOn" | "spyOnProperty" if arguments.get(1) == Some(&string) => {
+            Some((arguments[0], None))
+        }
+        "setInput" if arguments.first() == Some(&string) => {
+            let method = call.expression()?;
+            (method.kind() == tsrs_ast::Kind::PropertyAccessExpression)
+                .then(|| Some((method.expression()?, Some("instance"))))?
+        }
+        _ => None,
+    }
+}
+
 /// Translates the templates in the file's Angular components.
 pub fn embedded(file: P<SourceFile>) -> Vec<MappedResult> {
     angular_types::declarations(file).into_iter().chain(angular::inline(file)).map(mapped).collect()

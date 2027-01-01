@@ -685,7 +685,7 @@ impl Extension for WebExtension {
             host: Arc::new(web_mapper::BuiltinHost),
             embedded: Some(web_mapper::embedded),
             referenced: Some(web_mapper::referenced),
-            member_named: None,
+            member_named: Some(web_mapper::member_named),
         })
     }
 

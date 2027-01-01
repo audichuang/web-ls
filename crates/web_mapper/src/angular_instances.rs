@@ -30,7 +30,7 @@ fn is_identifier(node: P<SyntaxNode>) -> bool {
 }
 
 /// The function or method that is called.
-fn callee(call: P<SyntaxNode>) -> Option<&'static str> {
+pub fn callee(call: P<SyntaxNode>) -> Option<&'static str> {
     let callee = call.expression()?;
     match callee.kind() {
         SyntaxKind::Identifier => Some(callee.text()),
