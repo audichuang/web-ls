@@ -105,7 +105,13 @@ fn rename(files: &[(&str, &str)], new_name: &str) -> Result<Vec<String>, String>
         if lines.is_empty() { Err(UNKNOWN.to_string()) } else { Ok(lines) }
     });
     project.close();
-    assert_eq!(prepared.err(), result.as_ref().err().cloned());
+    // Only the rename knows the new name.
+    let refused = result
+        .as_ref()
+        .err()
+        .filter(|own| !own.contains("cannot be the name") && !own.contains("already has '"))
+        .cloned();
+    assert_eq!(prepared.err(), refused);
     result.map_err(|error| error.trim_start_matches("RequestFailed: ").to_string())
 }
 
@@ -339,7 +345,8 @@ fn one_name_in_several_applications() {
         ]
     );
     let used = format!("{spec}new Fake().size\n");
-    assert!(run(input, "width", &used).unwrap_err().contains("Fake in page.spec.ts"));
+    let changed = run(input, "width", &used).unwrap();
+    assert!(changed.contains(&"a/page.spec.ts: new Fake().width".to_string()), "{changed:?}");
 }
 
 /// `{count, plural, ...}` is not in the translated code.
@@ -595,8 +602,15 @@ fn names_in_other_templates() {
     let fake = format!(
         "{HEAD}@Component({{ selector: 'app-c', template: '{{{{ label }}}}' }})\nclass Fake {{ @Input() label = '' }}\n"
     );
-    let refused = rename(&angular(&[("card.ts", &card), ("card.spec.ts", &fake)]), "caption");
-    assert!(refused.unwrap_err().contains("Fake in card.spec.ts"));
+    let changed = rename(&angular(&[("card.ts", &card), ("card.spec.ts", &fake)]), "caption");
+    assert_eq!(
+        changed.unwrap(),
+        [
+            "card.spec.ts: @Component({ selector: 'app-c', template: '{{ caption }}' })",
+            "card.spec.ts: class Fake { @Input() caption = '' }",
+            "card.ts: export class Card { @Input('caption') text = '' }",
+        ]
+    );
     // A query also looks in the templates of the classes that extend the one it is in.
     let base = format!(
         "{HEAD}import {{ viewChild }} from '@angular/core'\n@Directive()\nexport class Base {{ field = viewChild('box') }}\n@Component({{ selector: 'app-a', template: '<input #bo/*|*/x>' }})\nexport class A extends Base {{}}\n"
@@ -1090,4 +1104,364 @@ fn names_that_a_component_of_a_test_does_not_have() {
         assert_eq!(changed.len(), 2, "{changed:?}");
         assert!(changed.iter().any(|line| line.contains("<b fancy")), "{changed:?}");
     }
+}
+
+/// A test has classes in place of real ones. They keep the names that the templates use.
+#[test]
+fn classes_in_place_of_real_ones() {
+    let icon = |selector: &str, name: &str| {
+        format!(
+            "{HEAD}@Component({{ selector: '{selector}', template: '' }})\nexport class Icon {{ @Input() {name} = '' }}\n"
+        )
+    };
+    let page = format!(
+        "{HEAD}import {{ Icon }} from './icon'\n@Component({{ selector: 'app-page', imports: [Icon], template: '<app-icon type=\"a\"/>' }})\nexport class Page {{}}\n"
+    );
+    let stub = |selector: &str, rest: &str| {
+        format!(
+            "{HEAD}@Component({{ selector: '{selector}', template: '' }})\nclass Fake {{ @Input() type = '' }}\n{rest}"
+        )
+    };
+    let run = |selector: &str, spec: &str| {
+        let icon = icon(selector, "ty/*|*/pe");
+        rename(&angular(&[("icon.ts", &icon), ("page.ts", &page), ("page.spec.ts", spec)]), "kind")
+    };
+    let is_renamed = |selector: &str, own: &str| {
+        let changed = run(selector, &stub(own, "")).unwrap();
+        changed.iter().any(|line| line == "page.spec.ts: class Fake { @Input() kind = '' }")
+    };
+    for (real, own) in [
+        ("app-icon", "app-icon"),
+        ("app-icon,[appIcon]", "app-icon"),
+        ("app-icon", "[appIcon], app-icon"),
+        ("app-icon:not([plain]), [appIcon]", "app-icon"),
+        ("app-icon[type]", "app-icon"),
+        ("app-icon", "app-icon[type]"),
+    ] {
+        assert!(is_renamed(real, own), "{real} {own}");
+    }
+    // These are on other elements.
+    for (real, own) in [
+        ("app-icon,[appIcon]", "app-label"),
+        ("app-icon[big]", "app-icon[small]"),
+        ("app-icon[size=\"1\"]", "app-icon[size=\"2\"]"),
+        ("[appIcon], app-icon", "button[type]"),
+    ] {
+        assert!(!is_renamed(real, own), "{real} {own}");
+    }
+
+    // What the test does with the class is renamed, too, if it is known what has the name.
+    let used = |rest: &str| {
+        let spec = format!(
+            "import {{ TestBed, By }} from './testing'\nimport {{ Page }} from './page'\n{}",
+            stub("app-icon", rest)
+        );
+        run("app-icon,[appIcon]", &spec)
+    };
+    for (rest, renamed) in [
+        ("new Fake().type", "new Fake().kind"),
+        ("const own: Fake = find(); own.type", "const own: Fake = find(); own.kind"),
+        ("(find() as Fake)['type']", "(find() as Fake)['kind']"),
+        (
+            "fixture.query(By.css('p > app-icon')).componentInstance.type",
+            "fixture.query(By.css('p > app-icon')).componentInstance.kind",
+        ),
+        (
+            "let own = fixture.query(By.directive(Fake)).componentInstance; own.type",
+            "let own = fixture.query(By.directive(Fake)).componentInstance; own.kind",
+        ),
+        (
+            "const all = fixture.queryAll(By.css('app-icon')); all[0].componentInstance.type",
+            "const all = fixture.queryAll(By.css('app-icon')); all[0].componentInstance.kind",
+        ),
+        (
+            "const all = fixture.queryAll(By.css('app-icon')); all.find((own) => own.componentInstance.type)",
+            "const all = fixture.queryAll(By.css('app-icon')); all.find((own) => own.componentInstance.kind)",
+        ),
+        (
+            "function icon(): Fake { return all[0] } const own = icon(); own.type",
+            "function icon(): Fake { return all[0] } const own = icon(); own.kind",
+        ),
+        (
+            "const icon = () => new Fake(); { const own = icon(); own.type } { const own = 1 }",
+            "const icon = () => new Fake(); { const own = icon(); own.kind } { const own = 1 }",
+        ),
+    ] {
+        let changed = used(rest).unwrap();
+        assert!(changed.contains(&format!("page.spec.ts: {renamed}")), "{rest} {changed:?}");
+    }
+    for rest in [
+        "let page: Page; page.type",
+        "const action = { type: 1 }; action.type",
+        "fixture.query(By.css('app-label')).componentInstance.type",
+        "for (const own of list()) own.type",
+        "TestBed.createComponent(Page).componentInstance.type",
+        "function one(own: Page) { own.type } function two() { const own = new Fake() }",
+    ] {
+        let changed = used(rest).unwrap();
+        assert!(!changed.iter().any(|line| line.contains(rest)), "{rest} {changed:?}");
+        assert_eq!(changed.len(), 3, "{rest} {changed:?}");
+    }
+    // The decorator can have the name, too.
+    let listed = stub("app-icon", "").replace("template: ''", "template: '', inputs: ['type']");
+    let listed = listed.replace("@Input() type", "type");
+    let refused = run("app-icon,[appIcon]", &listed).unwrap_err();
+    assert!(refused.contains("listed in the decorator of Fake"), "{refused}");
+    for rest in [
+        "fixture.query(By.css('.big')).componentInstance.type",
+        "const { type } = new Fake()",
+        "const own = find(Fake); own.type",
+        "const own: Partial<Fake> = { type: '1' }",
+    ] {
+        assert!(
+            used(rest).unwrap_err().contains("It is not known where page.spec.ts uses"),
+            "{rest}"
+        );
+    }
+}
+
+/// What only looks like the class of a test is left as it is, and what cannot be followed is refused.
+#[test]
+fn classes_in_place_of_real_ones_that_are_hard_to_tell() {
+    let run = |selector: &str, files: &[(&str, &str)], new: &str| {
+        let icon = format!(
+            "{HEAD}@Component({{ selector: '{selector}', template: '' }})\nexport class Icon {{ @Input('q/*|*/ty') value = 0 }}\n"
+        );
+        rename(&angular(&[&[("icon.ts", &*icon)], files].concat()), new)
+    };
+    let fake = |selector: &str, members: &str| {
+        format!(
+            "{HEAD}@Component({{ selector: '{selector}', template: '' }})\nexport class Fake {{\n{members}\n}}\n"
+        )
+    };
+    let own = fake("x-icon", "@Input() qty = 0");
+    let spec = |rest: &str| format!("{own}{rest}\n");
+    let changed = |rest: &str| run("x-icon", &[("h.spec.ts", &spec(rest))], "total");
+    let has = |changed: &[String], line: &str| changed.iter().any(|own| own.ends_with(line));
+
+    // No element is both.
+    let plain = fake("x-icon[plain]", "@Input() qty = 0");
+    let only = run("x-icon:not([plain])", &[("h.spec.ts", &plain)], "total").unwrap();
+    assert_eq!(only.len(), 1, "{only:?}");
+
+    for (rest, line) in [
+        (
+            "const v = { qty: 1 }; function read() { { var v = new Fake() } return v.qty }",
+            "return v.total }",
+        ),
+        ("const v = new Fake() satisfies object; v.qty", "; v.total"),
+        ("class Child extends Fake {}\nnew Child().qty", ": new Child().total"),
+        ("class Child extends Fake { qty = 1 }", "class Child extends Fake { total = 1 }"),
+    ] {
+        assert!(has(&changed(rest).unwrap(), line), "{rest}");
+    }
+    for rest in [
+        "function read() { class Fake { qty = 1 } return new Fake().qty }",
+        "[new Fake()].map(({ qty }) => qty)",
+        "const all = new Map([[Fake, { qty: 1 }]]); all.get(Fake)!.qty",
+    ] {
+        assert!(changed(rest).is_err(), "{rest}");
+    }
+    for members in [
+        "@Input() qty = 0; read() { const { qty } = this; return qty }",
+        "@Output() qty = new EventEmitter<number>()",
+    ] {
+        let fake = fake("x-icon", members);
+        assert!(run("x-icon", &[("h.spec.ts", &fake)], "total").is_err(), "{members}");
+    }
+    let refused = run("x-icon", &[("h.spec.ts", &own)], "unit-count").unwrap_err();
+    assert!(refused.contains("cannot be the name"), "{refused}");
+    let is_static =
+        fake("x-icon", "@Input() set qty(v: number) {}\nget qty() { return 0 }\nstatic qty = 1");
+    let found = run("x-icon", &[("h.spec.ts", &is_static)], "total").unwrap();
+    assert!(
+        has(&found, "get total() { return 0 }") && !has(&found, "static total = 1"),
+        "{found:?}"
+    );
+    let variable =
+        own.replace("template: ''", "template: '<ng-template let-qty>{{ qty }}</ng-template>'");
+    assert!(run("x-icon", &[("h.spec.ts", &variable)], "total").is_err());
+    let minus = own.replace("template: ''", "template: '{{ qty-1 }}'");
+    assert!(has(
+        &run("x-icon", &[("h.spec.ts", &minus)], "total").unwrap(),
+        "template: '{{ total-1 }}' })"
+    ));
+
+    for rest in [
+        "const setup = { child: new Fake() }; setup.child.qty",
+        "function read() { class Fake { qty = 1 } class Child extends Fake {} return new Child().qty }",
+        "const f = TestBed.createComponent(Fake); const { componentInstance: { qty } } = f",
+        "fixture.query(By.css('[data-testid=\"icon\"]')).componentInstance.qty",
+        "{ @Component({ selector: 'x-label', template: '' }) class Fake { read() { return this.qty } } }",
+    ] {
+        assert!(changed(rest).is_err(), "{rest}");
+    }
+    for rest in [
+        "const rows: Row[] = [{ qty: 1 }]; new Fake(); rows.map(({ qty }) => qty)",
+        "new Fake(); it.each([{ qty: 1 }])('', ({ qty }) => qty)",
+        "new Fake(); it.each([{ qty: 1 }])('', (own) => own.qty)",
+    ] {
+        let found = changed(rest).unwrap();
+        assert_eq!(found.len(), 2, "{rest} {found:?}");
+    }
+    let taken = fake("x-icon", "@Input() qty = 0; total = 1");
+    let refused = run("x-icon", &[("h.spec.ts", &taken)], "total").unwrap_err();
+    assert!(refused.contains("already has 'total'"), "{refused}");
+    let is_static = fake(
+        "x-icon",
+        "@Input() set qty(v: number) {}\nstatic qty = 0\nstatic reset() { this.qty = 0 }",
+    );
+    let found = run("x-icon", &[("h.spec.ts", &is_static)], "total").unwrap();
+    assert!(!has(&found, "static reset() { this.total = 0 }"), "{found:?}");
+    let pipe = own.replace("template: ''", "template: '{{ qty | qty }}'");
+    assert!(has(
+        &run("x-icon", &[("h.spec.ts", &pipe)], "total").unwrap(),
+        "template: '{{ total | qty }}' })"
+    ));
+
+    // A class of the real one's name, one that is known by another name, and one that is only a type.
+    let twin = own.replace("Fake", "Icon");
+    let host = "import { Icon } from './testing/icon'\nnew Icon().qty\n";
+    let found = run("x-icon", &[("testing/icon.ts", &twin), ("h.spec.ts", host)], "total").unwrap();
+    assert!(has(&found, "h.spec.ts: new Icon().total"), "{found:?}");
+    let host = "import type { Fake } from './fake'\nfunction read(own: Fake) { return own.qty }\n";
+    let found = run("x-icon", &[("fake.ts", &own), ("h.spec.ts", host)], "total").unwrap();
+    assert!(has(&found, "{ return own.total }"), "{found:?}");
+    let files = [
+        ("second.ts", &*own),
+        ("index.ts", "export { Fake as Home } from './second'\n"),
+        ("main.ts", "import { Home } from './index'\nbootstrapApplication(Home)\n"),
+        ("s.spec.ts", "import { Fake } from './second'\nnew Fake().qty\n"),
+    ];
+    assert_eq!(run("x-icon", &files, "total").unwrap().len(), 1);
+    let host = own.replace("template: ''", "template: '', host: { '[id]': 'qty' }");
+    let found = run("x-icon", &[("h.spec.ts", &host)], "total").unwrap();
+    assert!(has(&found, "host: { '[id]': 'total' } })"), "{found:?}");
+    let output = own.replace("@Input()", "@Output()");
+    let refused = run("x-icon", &[("h.spec.ts", &output)], "total").unwrap_err();
+    assert!(refused.contains("is not the same kind of input or output"), "{refused}");
+    // Helpers of tests use it: a function and a module. A library has such a module too, but passes it on.
+    let page =
+        "import { Fake } from './fake'\nexport function read(own: Fake) { return own.qty }\n";
+    let spec = "import { Fake } from './fake'\nimport { read } from './page'\nread(new Fake())\n";
+    let files = [("fake.ts", &*own), ("page.ts", page), ("h.spec.ts", spec)];
+    let found = run("x-icon", &files, "total").unwrap();
+    assert!(found.len() == 3 && has(&found, "{ return own.total }"), "{found:?}");
+    let module = format!(
+        "{HEAD}import {{ Fake }} from './fake'\n@NgModule({{ imports: [Fake] }})\nexport class FakeModule {{}}\n"
+    );
+    let spec = "import { FakeModule } from './fake.module'\nconst all = [FakeModule]\n";
+    let files = [("fake.ts", &*own), ("fake.module.ts", &*module), ("h.spec.ts", spec)];
+    assert_eq!(run("x-icon", &files, "total").unwrap().len(), 2);
+    for index in ["export * from './fake.module'\n", "export { FakeModule } from './fake.module'\n"]
+    {
+        let files = [files[0], files[1], files[2], ("index.ts", index)];
+        assert_eq!(run("x-icon", &files, "total").unwrap().len(), 1, "{index}");
+    }
+    // A module elsewhere declares a class with the name of the test's own.
+    let module = format!(
+        "{HEAD}@Component({{ standalone: false, template: '' }})\nclass Host {{}}\n@NgModule({{ declarations: [Host] }})\nclass Old {{}}\n"
+    );
+    let host = format!(
+        "{HEAD}import {{ Icon }} from './icon'\n@Component({{ standalone: true, imports: [Icon], template: '<x-icon [qty]=\"1\"/>' }})\nclass Host {{}}\n"
+    );
+    let found = run("x-icon", &[("old.ts", &module), ("h.spec.ts", &host)], "total").unwrap();
+    assert!(has(&found, "template: '<x-icon [total]=\"1\"/>' })"), "{found:?}");
+
+    // Names that other tests have for the class, and scripts that pass it on.
+    let host = "import { Fake } from './index'\nclass Local { qty = 1 }\nnew Local().qty\nnew Fake().qty\n";
+    let found = run(
+        "x-icon",
+        &[
+            ("fake.ts", &own),
+            ("index.ts", "export { Fake } from './fake'\n"),
+            ("a.spec.ts", "import { Fake as Local } from './fake'\nnew Local().qty\n"),
+            ("b.spec.ts", host),
+        ],
+        "total",
+    );
+    let found = found.unwrap();
+    assert!(
+        has(&found, "a.spec.ts: new Local().total") && has(&found, "b.spec.ts: new Fake().total")
+    );
+    assert!(!has(&found, "b.spec.ts: new Local().total"), "{found:?}");
+    // An application starts with this one.
+    let second = format!("{own}bootstrapApplication(Fake)\n");
+    let smoke = "import { Fake } from './second'\nnew Fake()\n";
+    let found = run("x-icon", &[("second.ts", &second), ("s.spec.ts", smoke)], "total").unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+
+    // Each function has a class of the same name.
+    let hosts = "function one() {\n@Component({ template: '' }) class Host {}\n}\nfunction two() {\n@Component({ imports: [Fake], template: '<x-icon [qty]=\"1\"/>' }) class Host {}\n}";
+    assert!(has(&changed(hosts).unwrap(), "template: '<x-icon [total]=\"1\"/>' }) class Host {}"));
+}
+
+/// So does a script that only tests use, and the class can use its own names.
+#[test]
+fn classes_that_tests_share() {
+    let icon = format!(
+        "{HEAD}@Component({{ selector: 'app-icon,[appIcon]', template: '' }})\nexport class Icon {{ @Input() ty/*|*/pe = '' }}\n"
+    );
+    let page = format!(
+        "{HEAD}import {{ Icon }} from './icon'\n@Component({{ selector: 'app-page', imports: [Icon], template: '<app-icon type=\"a\"/>' }})\nexport class Page {{}}\n"
+    );
+    let shared = |template: &str| {
+        format!(
+            "{HEAD}@Component({{ selector: 'app-icon', template: `{template}` }})\nexport class Fake {{\n@Input() set type(value: string) {{}}\nget type() {{ return '' }}\nread() {{ return this.type }}\n}}\n"
+        )
+    };
+    let spec = "import { Fake } from './testing/icon'\nconst own = new Fake().type\n";
+    let run = |template: &str, files: &[(&str, &str)]| {
+        let shared = shared(template);
+        let own = [("icon.ts", &*icon), ("page.ts", &page), ("testing/icon.ts", &shared)];
+        rename(&angular(&[&own, files].concat()), "kind")
+    };
+    assert_eq!(
+        run(
+            "{{ type }} {{ name.type }}<b [title]=\"{ type }.type\">type</b>",
+            &[("page.spec.ts", spec)]
+        )
+        .unwrap(),
+        [
+            "icon.ts: export class Icon { @Input() kind = '' }",
+            "page.spec.ts: const own = new Fake().kind",
+            "page.ts: @Component({ selector: 'app-page', imports: [Icon], template: '<app-icon kind=\"a\"/>' })",
+            "testing/icon.ts: @Component({ selector: 'app-icon', template: `{{ kind }} {{ name.type }}<b [title]=\"{ type: kind }.type\">type</b>` })",
+            "testing/icon.ts: @Input() set kind(value: string) {}",
+            "testing/icon.ts: get kind() { return '' }",
+            "testing/icon.ts: read() { return this.kind }",
+        ]
+    );
+    let refused = run("@for (type of types; track type) { {{ type }} }", &[("page.spec.ts", spec)]);
+    assert!(refused.unwrap_err().contains("It is not known where icon.ts uses 'type' of Fake"));
+    // Its element is the one of the real class.
+    let marked = icon.replace("/*|*/", "").replace("app-icon,", "app-i/*|*/con,");
+    // Another name for the class, and another class with its name.
+    let aliased = "import { Fake as Icon } from './testing/icon'\nconst own = new Icon().type\n";
+    assert!(
+        run("", &[("page.spec.ts", aliased)])
+            .unwrap()
+            .contains(&"page.spec.ts: const own = new Icon().kind".to_string())
+    );
+    let other = format!(
+        "{HEAD}@Component({{ selector: 'app-b', template: '' }})\nclass Fake {{ type = 1 }}\nnew Fake().type\n"
+    );
+    let changed = run("", &[("page.spec.ts", spec), ("b.spec.ts", &other)]).unwrap();
+    assert!(!changed.iter().any(|line| line.starts_with("b.spec.ts")), "{changed:?}");
+    let shared = shared("<app-icon/>");
+    let files = [
+        ("icon.ts", &*marked),
+        ("page.ts", &page),
+        ("t.ts", &shared),
+        ("p.spec.ts", "import { Fake } from './t'\nnew Fake()\n"),
+    ];
+    assert_eq!(rename(&angular(&files), "app-sign").unwrap().len(), 3);
+    // An application has its own class for the same element.
+    let other =
+        "import { Fake } from './testing/icon'\nexport const routes = [{ component: Fake }]\n";
+    let changed = run("", &[("page.spec.ts", spec), ("routes.ts", other)]).unwrap();
+    assert!(
+        !changed.iter().any(|line| line.contains("Fake") || line.starts_with("testing")),
+        "{changed:?}"
+    );
 }

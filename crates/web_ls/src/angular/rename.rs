@@ -16,6 +16,7 @@ use web_syntax::css::NodeKind;
 use web_syntax::markup::{self, Element, Language};
 
 use super::{Declaration, Origin, Scope, Scopes, is_test, pipes, pipes_in, split, string};
+use crate::declared::words as identifiers;
 use crate::document::Document;
 use crate::imports::{Imported, imported};
 use crate::rename::in_inline_template;
@@ -42,6 +43,16 @@ impl Source {
 
     fn is_test(&self) -> bool {
         is_test(&self.path)
+    }
+
+    /// Whether other scripts can import it: a test can keep its classes to itself.
+    fn is_shared(&self) -> bool {
+        let declared = format!("class {}", self.class.name);
+        let code = &self.text[self.class.range.clone()];
+        let before = code.find(&declared).map_or(code, |at| &code[..at]);
+        let mut words = before.split_whitespace().rev();
+        !self.is_test()
+            || words.find(|word| !matches!(*word, "abstract" | "default")) == Some("export")
     }
 
     fn is_in(&self, available: &[Arc<Declaration>]) -> bool {
@@ -185,6 +196,112 @@ fn in_foreign_selector(selector: &str, name: &str, part: Part) -> Vec<usize> {
         part == Part::Tag || data::html().attribute(tag_before(&selector[..at]), name).is_none()
     });
     found
+}
+
+/// Whether all elements that one of the selectors finds are found by the other, or those of one alternative in each:
+/// `app-icon` and `app-icon,[appIcon]`.
+fn is_same_element(one: &str, other: &str) -> bool {
+    /// A tag, what an element has to have, and what it cannot have.
+    type Alternative = (String, Vec<String>, Vec<Simple>);
+    type Simple = (String, Vec<String>);
+    let read = |part: &str| -> Simple {
+        let (tag, conditions) = part.split_at(part.find(['[', '.', ':']).unwrap_or(part.len()));
+        let conditions = conditions.replace(['"', '\'', ']', ' '], "").replace('.', "[.");
+        let conditions = conditions.split('[').filter(|own| !own.is_empty());
+        (tag.trim().trim_end_matches('*').to_string(), conditions.map(str::to_string).collect())
+    };
+    let parts = |selector: &str| -> Vec<Alternative> {
+        let read = |part: &str| {
+            let (mut wanted, mut unwanted) = (String::new(), Vec::new());
+            let mut rest = part;
+            while let Some((before, after)) = rest.split_once(":not(") {
+                wanted.push_str(before);
+                let (not, after) = after.split_once(')').unwrap_or((after, ""));
+                unwanted.push(read(not));
+                rest = after;
+            }
+            wanted.push_str(rest);
+            let (tag, conditions) = read(&wanted);
+            (tag, conditions, unwanted)
+        };
+        split(selector, ',').into_iter().map(read).collect()
+    };
+    let (one, other) = (parts(one), parts(other));
+    let has = |own: &Alternative, tag: &str, conditions: &[String]| {
+        (tag.is_empty() || own.0 == tag)
+            && conditions.iter().all(|wanted| {
+                // `[size]` is there in `[size="1"]`, too.
+                let is_wanted = |own: &String| {
+                    own == wanted
+                        || own.strip_prefix(&**wanted).is_some_and(|rest| rest.starts_with('='))
+                };
+                own.1.iter().any(is_wanted)
+            })
+    };
+    let is_excluded = |own: &Alternative, other: &Alternative| {
+        own.2.iter().any(|(tag, conditions)| has(other, tag, conditions))
+    };
+    let is_in = |own: &Alternative, all: &Alternative| has(own, &all.0, &all.1);
+    one.iter().any(|one| {
+        other.iter().any(|other| {
+            (is_in(one, other) || is_in(other, one))
+                && !is_excluded(one, other)
+                && !is_excluded(other, one)
+        })
+    })
+}
+
+/// The names of what a script exports where it declares it, and of its classes.
+fn exported_names(text: &str) -> Vec<&str> {
+    let declared = ["export ", "class "].into_iter().flat_map(|mark| {
+        text.match_indices(mark).filter_map(|(at, _)| {
+            let is_kind = |word: &&str| {
+                matches!(
+                    *word,
+                    "export"
+                        | "default"
+                        | "declare"
+                        | "abstract"
+                        | "async"
+                        | "class"
+                        | "const"
+                        | "enum"
+                        | "function"
+                        | "interface"
+                        | "let"
+                        | "type"
+                        | "var"
+                )
+            };
+            let mut words = text[at..].split_whitespace().skip_while(is_kind);
+            let word = words.next()?;
+            let end = word.find(|c: char| !is_word(c) || c == '-').unwrap_or(word.len());
+            Some(&word[..end]).filter(|own| !own.is_empty())
+        })
+    });
+    declared.collect()
+}
+
+/// Where a script exports what another one declares: `export { Name } from './name'`.
+fn passed_on(text: &str) -> Vec<std::ops::Range<usize>> {
+    let lists = text.match_indices("export {").filter_map(|(at, _)| {
+        let end = at + text[at..].find('}')?;
+        text[end + 1..].trim_start().starts_with("from").then_some(at..end)
+    });
+    lists.collect()
+}
+
+/// Whether a class extends one whose name its script gives to several.
+fn is_ambiguous(family: &[Source]) -> bool {
+    family.iter().skip(1).any(|own| {
+        let base = own.class.base.as_deref().unwrap_or_default();
+        identifiers(&own.text, &format!("class {base}")).count() > 1
+    })
+}
+
+fn is_on_same(one: &Source, other: &Source) -> bool {
+    let selectors = one.class.selector.as_ref().zip(other.class.selector.as_ref());
+    selectors.is_some_and(|(one, other)| is_same_element(&one.text, &other.text))
 }
 
 /// What a selector can match: an element, or the template that `*name` makes of it.
@@ -357,7 +474,7 @@ fn members_in(code: &str, name: &str) -> Vec<(usize, bool)> {
     let mut open = Vec::new();
     let mut quote = None;
     let mut found = Vec::new();
-    let mut names = words(code, name).peekable();
+    let mut names = identifiers(code, name).peekable();
     for (at, c) in code.char_indices() {
         if names.next_if_eq(&at).is_some() && quote.is_none() {
             let before = code[..at].trim_end();
@@ -369,9 +486,10 @@ fn members_in(code: &str, name: &str) -> Vec<(usize, bool)> {
             let is_other = object.is_some_and(|object| {
                 !object.ends_with("this") || object.trim_end_matches("this").ends_with(is_word)
             });
+            let is_pipe = before.ends_with('|') && !before.ends_with("||");
             let is_in_object = open.last() == Some(&'{') && before.ends_with(['{', ',']);
             let is_key = is_in_object && after.starts_with(':');
-            if !is_other && !is_key {
+            if !is_other && !is_key && !is_pipe {
                 found.push((at, is_in_object && after.starts_with([',', '}'])));
             }
         }
@@ -408,6 +526,55 @@ fn block_expressions(text: &str) -> Vec<Span> {
         }
     }
     found
+}
+
+/// Renames the member `name` of its component in a template. False if a variable of the template can have the name, too.
+fn rename_members(
+    document: &Document,
+    template: Span,
+    name: &str,
+    new: &str,
+    edits: &mut Edits,
+) -> bool {
+    let text = template.text(&document.text);
+    if identifiers(text, name).next().is_none() {
+        return true;
+    }
+    let is_variable = |at: usize| {
+        let before = text[..at].trim_end();
+        text[..at].ends_with(['#', '-']) && !text[..at].ends_with("bind-")
+            || ["let", "as"]
+                .iter()
+                .any(|word| before.strip_suffix(word).is_some_and(|rest| !rest.ends_with(is_word)))
+            || before.ends_with('(') && text[at + name.len()..].trim_start().starts_with("of ")
+    };
+    let mut expressions = block_expressions(&document.text);
+    for (at, mark) in document.text.match_indices("{{") {
+        let start = at + mark.len();
+        let end = document.text[start..].find("}}").map_or(document.text.len(), |end| start + end);
+        expressions.push(Span::new(start, end));
+    }
+    for attribute in markup::parse(&document.text, Language::Html)
+        .elements
+        .iter()
+        .flat_map(|own| &own.attributes)
+    {
+        let (form, _, _) = binding(attribute.name.text(&document.text));
+        expressions.extend(attribute.value.filter(|_| form != Form::Static));
+    }
+    expressions.retain(|own| template.touches(own.start) && !own.is_empty());
+    let has_name = |own: &&Span| identifiers(own.text(&document.text), name).next().is_some();
+    for own in expressions.iter().filter(has_name) {
+        let code = own.text(&document.text);
+        if code.contains('`') || identifiers(text, name).any(is_variable) {
+            return false;
+        }
+        for (at, is_shorthand) in members_in(code, name) {
+            let key = if is_shorthand { format!("{name}: ") } else { String::new() };
+            edits.add(document, own.start as usize + at, name, &format!("{key}{new}"));
+        }
+    }
+    true
 }
 
 /// How long the expression after `${` is. A `>` in it closes nothing.
@@ -595,13 +762,13 @@ impl Workspace {
             return scope.available.clone();
         };
         let mut scripts = vec![path.clone()];
-        for class in web_mapper::angular_classes(&path, &text) {
-            for path in self.index.plain_scripts() {
-                let module = self.index.text(&path).filter(|text| text.contains("@NgModule"));
-                let module = module.filter(|text| words(text, &class.name).next().is_some());
-                scripts.extend(module.map(|_| path));
-            }
-        }
+        let classes = web_mapper::angular_classes(&path, &text);
+        scripts.extend(self.scripts_with_modules().into_iter().filter(|path| {
+            let text = self.index.text(path);
+            text.is_some_and(|text| {
+                classes.iter().any(|class| words(&text, &class.name).next().is_some())
+            })
+        }));
         let is_imported = |own: &Declaration| {
             // In `imports` of the component, a class of its script hides those of others.
             own.file == path && listed.contains(&own.class)
@@ -870,7 +1037,13 @@ impl Workspace {
         };
         let owners: Vec<Source> =
             self.classes_with(name).into_iter().filter(|own| is_named(own)).collect();
-        let declared: Vec<&Source> = owners.iter().filter(|own| !own.is_test()).collect();
+        let mut declared: Vec<&Source> = owners.iter().filter(|own| !own.is_test()).collect();
+        if declared.len() > 1 {
+            let (in_tests, others): (Vec<&Source>, Vec<&Source>) =
+                declared.iter().partition(|own| self.is_of_tests(own));
+            // A test can also be all there is.
+            declared = if others.is_empty() { in_tests } else { others };
+        }
         let is_packaged = declared.first().is_some_and(|own| self.is_packaged(&own.path, is_own));
         // With one class every use is of that one, and a test that declares it again stands in for it.
         let refused = shared(name, &declared);
@@ -905,10 +1078,10 @@ impl Workspace {
         let mut meant = Vec::new();
         for own in &owners {
             let script = self.other_document(&own.path, Arc::clone(&own.text));
-            let is_chosen = if own.is_test() {
-                is_meant(&script)?
-            } else {
+            let is_chosen = if declared.iter().any(|known| known.is(own)) {
                 chosen.is_none_or(|(class, path)| own.class.name == *class && own.path == *path)
+            } else {
+                is_meant(&script)?
             };
             if !is_chosen {
                 continue;
@@ -921,6 +1094,9 @@ impl Workspace {
             } else if let Some(pipe) = &own.class.pipe {
                 edits.add(&script, pipe.start, name, new);
             }
+        }
+        if meant.is_empty() {
+            return Err(refused);
         }
         let is_use = |scopes: &mut Scopes, document: &Document, at: usize| {
             if chosen.is_none() {
@@ -1062,12 +1238,17 @@ impl Workspace {
             own.class.members.iter().any(|member| member.public() == name)
                 || own.has(name, Part::Attribute)
         };
-        // The class of a test only stands in for a real one.
-        let (stands_in, rivals): (Vec<&Source>, Vec<&Source>) = others
+        let (in_tests, rivals): (Vec<&Source>, Vec<&Source>) = others
             .iter()
             .filter(|own| !is_related(own))
-            .filter(has_name)
-            .partition(|own| own.is_test() && !source.is_test());
+            .filter(|own| has_name(own) || own.class.listed.iter().any(|listed| listed == name))
+            .partition(|own| {
+                let is_same = || family.iter().any(|real| is_on_same(own, real));
+                !source.is_test() && (own.is_test() || is_same() && self.is_of_tests(own))
+            });
+        let rivals: Vec<&Source> = rivals.into_iter().filter(has_name).collect();
+        let (stands_in, others_in_tests) =
+            self.stands_in(name, source, &family, &in_tests, &rivals)?;
         let is_on = |host: &Host, own: &Source| {
             own.class.selector.as_ref().is_some_and(|selector| host.matches(&selector.text))
         };
@@ -1087,6 +1268,7 @@ impl Workspace {
         for document in self.templates_with(shortest) {
             let text = &*document.text;
             let mut scopes = Scopes::new(self, &document);
+            let mut known: Option<(Option<u32>, Vec<Arc<Declaration>>)> = None;
             for element in &markup::parse(text, Language::Html).elements {
                 for own in bindings(text, element) {
                     let is_same = own.name == name;
@@ -1116,14 +1298,22 @@ impl Workspace {
                         _ => continue,
                     };
                     let host = host(text, element, &own);
-                    let on: Vec<&Source> = family.iter().filter(|own| is_on(&host, own)).collect();
+                    let ours = family.iter().chain(stands_in.iter().flatten());
+                    let on: Vec<&Source> = ours.filter(|own| is_on(&host, own)).collect();
                     if on.is_empty() {
                         continue;
                     }
                     let scope = scopes.at(own.start as u32);
                     let is_complete = scope.is_complete;
-                    let available = self.available(&document, own.start as u32, scope);
-                    let is_ours = on.iter().any(|own| own.is_in(&available));
+                    // Most elements of a template are in the same one as those before them.
+                    let template = scopes.template(own.start as u32);
+                    if known.as_ref().is_none_or(|(at, _)| *at != template) {
+                        let scope = scopes.at(own.start as u32);
+                        known =
+                            Some((template, self.available(&document, own.start as u32, scope)));
+                    }
+                    let available = known.as_ref().map_or(&[][..], |(_, own)| own);
+                    let is_ours = on.iter().any(|own| own.is_in(available));
                     if is_complete && !is_ours {
                         is_known.clone()?;
                     }
@@ -1131,6 +1321,13 @@ impl Workspace {
                         // The translated code does not know what the component imports.
                         edits.remove(&document, own.start);
                         continue;
+                    }
+                    // The component of the file can be one of a test, whose imports are not known here.
+                    let is_open = !is_plain_script(&document.path)
+                        && stands_in.iter().flatten().any(|own| is_on(&host, own))
+                        && self.component_of(&document.path).is_none();
+                    if !is_ours && (is_open || !family.iter().any(|own| is_on(&host, own))) {
+                        return Err(shared(name, &[source, on[0]]));
                     }
                     if !is_ours && !edits.has(&document, own.start) {
                         // The element can have an attribute of the name without the class.
@@ -1142,10 +1339,11 @@ impl Workspace {
                             ));
                         }
                     }
-                    if let Some(rival) = rivals.iter().find(|own| is_on(&host, own)) {
+                    let rivals = || rivals.iter().chain(&others_in_tests);
+                    if let Some(rival) = rivals().find(|own| is_on(&host, own)) {
                         self.check_disguised([source, rival])?;
                         let is_rival =
-                            rivals.iter().any(|own| is_on(&host, own) && own.is_in(&available));
+                            rivals().any(|own| is_on(&host, own) && own.is_in(available));
                         match (is_ours, is_rival) {
                             (true, false) => {}
                             (false, true) => {
@@ -1215,49 +1413,304 @@ impl Workspace {
             };
             self.rename_elsewhere(name, new, Part::Attribute, &is_meant, edits)?;
         }
-        let selector = |own: &Source| own.class.selector.as_ref().map(|own| own.text.clone());
-        for own in stands_in {
-            let is_same = |other: &&Source| selector(other) == selector(own);
+        for own in &stands_in {
+            self.rename_stand_in(own, source, member, name, new, edits)?;
+        }
+        Ok(())
+    }
+
+    /// Whether only tests use a class: it is in one, or in a script that they share.
+    fn is_of_tests(&self, own: &Source) -> bool {
+        if own.is_test() {
+            return true;
+        }
+        let mut names: Vec<String> =
+            exported_names(&own.text).into_iter().map(str::to_string).collect();
+        names.extend(self.other_names(&own.class.name));
+        self.only_tests_use(&own.path, &own.text, &names, false)
+    }
+
+    /// Whether only tests use what a script exports, directly or through a helper of theirs, such as a module.
+    fn only_tests_use(&self, own: &str, text: &str, names: &[String], is_helper: bool) -> bool {
+        // A component has a test of its own, too.
+        let own_test = own.strip_suffix(".ts").map(|stem| format!("{stem}.spec.ts"));
+        // An application can start with one that nothing else names.
+        if text.contains("bootstrap") {
+            return false;
+        }
+        let stem = tspath::get_base_file_name(own).trim_end_matches(".ts").to_string();
+        let mut is_used = false;
+        for path in self.index.plain_scripts() {
+            if *path == *own || path.contains("/node_modules/") {
+                continue;
+            }
+            let Some(text) = self.index.text(&path) else {
+                continue;
+            };
+            // A script that only passes it on does not use it.
+            let passed_on = passed_on(&text);
+            // But a library that passes it on has it for others, and only a test of it here.
+            let is_passed_on = |name: &String| {
+                identifiers(&text, name).any(|at| passed_on.iter().any(|own| own.contains(&at)))
+            };
+            let has_all = |line: &str| line.starts_with("export *") && line.contains(&*stem);
+            if is_helper && (names.iter().any(is_passed_on) || text.lines().any(has_all)) {
+                return false;
+            }
+            let is_named = |name: &&str| {
+                memchr::memmem::find(text.as_bytes(), name.as_bytes()).is_some()
+                    && identifiers(&text, name)
+                        .any(|at| !passed_on.iter().any(|own| own.contains(&at)))
+                    // Another script can have its own class of the name.
+                    && self.declared(&path, name).is_none_or(|found| *found.file == *own)
+            };
+            if names.iter().any(|name| is_named(&&**name)) {
+                if !is_test(&path) {
+                    let names: Vec<String> =
+                        exported_names(&text).into_iter().map(str::to_string).collect();
+                    if is_helper || !self.only_tests_use(&path, &text, &names, true) {
+                        return false;
+                    }
+                }
+                is_used |= own_test.as_deref() != Some(&*path);
+            }
+        }
+        is_used
+    }
+
+    /// Like `family`, for a class that only its own script can have.
+    fn family_in_script(own: &Source) -> Vec<Source> {
+        let classes = web_mapper::angular_classes(&own.path, &own.text);
+        let mut family = vec![own.clone()];
+        let mut next = 0;
+        while let Some(base) = family.get(next).map(|own| own.class.name.clone()) {
+            next += 1;
+            for class in &classes {
+                let is_known = family.iter().any(|own| own.class.range == class.range);
+                if !is_known && !base.is_empty() && class.base.as_ref() == Some(&base) {
+                    family.push(Source { class: class.clone(), ..own.clone() });
+                }
+            }
+        }
+        family
+    }
+
+    /// Which classes of tests are there in place of the class, each with those that extend it, and which are in place
+    /// of another class. An error if that is not known.
+    fn stands_in<'a>(
+        &self,
+        name: &str,
+        source: &Source,
+        family: &[Source],
+        in_tests: &[&'a Source],
+        rivals: &[&Source],
+    ) -> Result<(Vec<Vec<Source>>, Vec<&'a Source>)> {
+        let (mut found, mut others) = (Vec::new(), Vec::new());
+        for &own in in_tests {
+            let mut own_family = Self::family_in_script(own);
+            let is_same = |real: &&Source| own_family.iter().any(|own| is_on_same(own, real));
             let Some(real) = family.iter().find(is_same) else {
                 continue;
             };
             let imported = self.imports_class(&own.path, &real.class.name, &real.path);
             match imported.or_else(|| (!rivals.iter().any(is_same)).then_some(true)) {
-                Some(true) => self.rename_stand_in(own, name, new, edits)?,
-                Some(false) => {}
+                Some(true) => {
+                    if own.is_shared() {
+                        own_family = self.family(own)?;
+                    }
+                    if is_ambiguous(&own_family) {
+                        return Err(shared(name, &[source, own]));
+                    }
+                    found.push(own_family);
+                }
+                Some(false) => others.push(own),
                 None => return Err(shared(name, &[source, own])),
             }
         }
-        Ok(())
+        Ok((found, others))
     }
 
     /// Renames an input or output of a class that a test has in place of the real one.
     fn rename_stand_in(
         &self,
-        own: &Source,
+        family: &[Source],
+        source: &Source,
+        real: Option<&Member>,
         name: &str,
         new: &str,
         edits: &mut Edits,
     ) -> Result<()> {
-        let script = self.other_document(&own.path, Arc::clone(&own.text));
-        if let Some(selector) = &own.class.selector {
-            for at in in_selector(&selector.text, name, Part::Attribute) {
-                edits.add(&script, selector.start + at, name, new);
+        let [own, ..] = family else {
+            return Ok(());
+        };
+        if let Some(own) = family.iter().find(|own| own.class.listed.iter().any(|own| own == name))
+        {
+            return Err(format!("'{name}' is also listed in the decorator of {}.", own.show()));
+        }
+        for own in family {
+            let script = self.other_document(&own.path, Arc::clone(&own.text));
+            if let Some(selector) = &own.class.selector {
+                for at in in_selector(&selector.text, name, Part::Attribute) {
+                    edits.add(&script, selector.start + at, name, new);
+                }
             }
         }
-        for member in own.class.members.iter().filter(|member| member.public() == name) {
-            let written = member.alias.as_ref().unwrap_or(&member.name);
-            edits.add(&script, written.start, name, new);
-            // The language service knows whose member this is, but was not asked about the one of the test.
-            let is_unknown = |at: usize| {
-                (own.text[..at].ends_with('.') || own.class.range.contains(&at))
-                    && !edits.has(&script, at)
+        // The output of a model is not written anywhere, so the real class and the other one have to be alike.
+        let change = format!("{name}Change");
+        // It can also be in a base class.
+        let has_change = family.iter().any(|own| identifiers(&own.text, &change).next().is_some());
+        let is_model = real.is_some_and(Member::is_model);
+        let mut members = own.class.members.iter().filter(|member| member.public() == name);
+        let is_alike = |member: &Member| {
+            real.is_none_or(|real| {
+                (real.is_input, real.is_output) == (member.is_input, member.is_output)
+                    || is_model && member.is_input
+            })
+        };
+        if is_model && has_change
+            || !family
+                .iter()
+                .flat_map(|own| &own.class.members)
+                .filter(|member| member.public() == name)
+                .all(is_alike)
+        {
+            return Err(format!(
+                "'{name}' is not the same kind of input or output in {} and {}.",
+                source.show(),
+                own.show()
+            ));
+        }
+        let script = self.other_document(&own.path, Arc::clone(&own.text));
+        for alias in members.clone().filter_map(|member| member.alias.as_ref()) {
+            edits.add(&script, alias.start, name, new);
+        }
+        if members.all(|member| member.alias.is_some()) {
+            return Ok(());
+        }
+        let is_start = |c: char| c.is_alphabetic() || matches!(c, '_' | '$');
+        if !new.starts_with(is_start) || new.contains('-') {
+            return Err(format!("'{new}' cannot be the name of a member of {}.", own.show()));
+        }
+        let has_new = |own: &Source| {
+            let mut names = own.class.names.iter().map(|&start| &own.text[start..]);
+            names.any(|rest| identifiers(rest, new).next() == Some(0))
+        };
+        if let Some(own) = family.iter().find(|own| new != name && has_new(own)) {
+            return Err(format!("{} already has '{new}'.", own.show()));
+        }
+        let unknown = |path: &str| {
+            format!(
+                "It is not known where {} uses '{name}' of {}.",
+                tspath::get_base_file_name(path),
+                own.show()
+            )
+        };
+        for own in family {
+            self.rename_in_decorator(own, name, new, edits)?;
+            let script = self.other_document(&own.path, Arc::clone(&own.text));
+            // Also the other half of a pair of accessors.
+            for &start in &own.class.names {
+                let rest = own.text[start..].strip_prefix(name);
+                let mut before = own.text[..start].split_whitespace().rev();
+                let is_static = before.find(|word| !matches!(*word, "get" | "set" | "readonly"))
+                    == Some("static");
+                if !is_static && rest.is_some_and(|rest| !rest.starts_with(is_word)) {
+                    edits.add(&script, start, name, new);
+                }
+            }
+            if let Some((document, template)) = self.template_of(own) {
+                if in_message(template.text(&document.text), name) {
+                    return Err(message(name));
+                }
+                if !rename_members(&document, template, name, new, edits) {
+                    return Err(unknown(&document.path));
+                }
+            }
+        }
+        let is_found = |selector: &str| {
+            let last = selector.rsplit([' ', '>', '+', '~']).find(|part| !part.is_empty())?;
+            let is_own = |own: &Source| {
+                own.class.selector.as_ref().is_some_and(|own| is_same_element(&own.text, last))
             };
-            if member.alias.is_none() && words(&own.text, name).any(is_unknown) {
-                return Err(format!("{} has its own '{name}', which the test uses.", own.show()));
+            if family.iter().any(is_own) {
+                return Some(true);
+            }
+            // A class, an id or another attribute can be on any element.
+            (!last.starts_with(['.', '#', ':', '*', '['])).then_some(false)
+        };
+        let mut paths: Vec<Box<str>> = family.iter().map(|own| own.path.clone()).collect();
+        if own.is_shared() {
+            // Also the helpers of tests: nothing else uses it.
+            let scripts = self.index.plain_scripts().into_iter();
+            paths.extend(scripts.filter(|path| !path.contains("/node_modules/")));
+        }
+        paths.sort_unstable();
+        paths.dedup();
+        if own.is_shared() && own.text.contains("export default") {
+            return Err(unknown(&own.path));
+        }
+        let mut known: Vec<String> = family.iter().map(|own| own.class.name.clone()).collect();
+        if own.is_shared() {
+            known.extend(family.iter().flat_map(|own| self.other_names(&own.class.name)));
+        }
+        for path in paths {
+            let has_class = |text: &str| known.iter().any(|name| text.contains(&**name));
+            let text = self.index.text(&path).filter(|text| text.contains(name) && has_class(text));
+            let Some(text) = text else {
+                continue;
+            };
+            let names = self.names_in(&path, &text, family, &known);
+            if names.is_empty() {
+                continue;
+            }
+            let classes: Vec<&str> = names.iter().map(String::as_str).collect();
+            let document = self.other_document(&path, Arc::clone(&text));
+            let uses = web_mapper::angular_uses(&path, &text, &classes, &is_found, name);
+            for at in uses.map_err(|_| unknown(&path))? {
+                edits.add(&document, at, name, new);
             }
         }
         Ok(())
+    }
+
+    /// The names that a script has for the classes. Also one whose import is not found.
+    fn names_in(&self, path: &str, text: &str, family: &[Source], known: &[String]) -> Vec<String> {
+        let own = family.iter().filter(|own| *own.path == *path);
+        let mut names: Vec<String> = own.map(|own| own.class.name.clone()).collect();
+        let is_possible =
+            |own: &Imported| own.original == "*" || known.iter().any(|name| name == own.original);
+        // A type is enough to have its members.
+        let text = text.replace("import type ", "import ");
+        for own in imported(&text).into_iter().filter(is_possible) {
+            let is_one = |known: &Source| match self.declared(path, own.name) {
+                Some(found) => found.name == known.class.name && found.file == known.path,
+                None => own.original == known.class.name,
+            };
+            // `import * as all`: then `all.Name` is one.
+            let is_part = |known: &Source| {
+                own.original == "*" && text.contains(&format!("{}.{}", own.name, known.class.name))
+            };
+            if family.iter().any(|known| *known.path != *path && is_one(known)) {
+                names.push(own.name.to_string());
+            }
+            names
+                .extend(family.iter().filter(|own| is_part(own)).map(|own| own.class.name.clone()));
+        }
+        names
+    }
+
+    /// The document that has the template of a class, and where that is.
+    fn template_of(&self, own: &Source) -> Option<(Document, Span)> {
+        if let Some(path) = &own.class.template {
+            let document = self.document(path)?;
+            let span = Span::new(0, document.text.len());
+            return Some((document, span));
+        }
+        let document = self.inline_document(&own.path, Arc::clone(&own.text))?;
+        let (inline, _) = document.inline.as_ref()?;
+        let is_own = |part: &&Span| own.class.range.contains(&(part.start as usize));
+        let span = *inline.templates.iter().find(is_own)?;
+        Some((document, span))
     }
 
     /// An error if a member is in the `{name, plural, ...}` of a template of its class.
@@ -1357,7 +1810,11 @@ impl Workspace {
     ) -> Result<()> {
         let has_name = |own: &Source| {
             own.class.listed.iter().any(|own| own == name)
-                || own.class.host.iter().any(|own| words(&own.code.text, name).next().is_some())
+                || own
+                    .class
+                    .host
+                    .iter()
+                    .any(|own| identifiers(&own.code.text, name).next().is_some())
         };
         let users: Vec<Source> = self.classes_with(name).into_iter().filter(has_name).collect();
         if users.is_empty() {
@@ -1365,25 +1822,36 @@ impl Workspace {
         }
         let family = self.family(source)?;
         for own in users.iter().filter(|own| family.iter().any(|known| known.is(own))) {
-            if own.class.listed.iter().any(|listed| listed == name) {
-                return Err(format!("'{name}' is also listed in the decorator of {}.", own.show()));
+            self.rename_in_decorator(own, name, new, edits)?;
+        }
+        Ok(())
+    }
+
+    /// Renames a member in the host bindings of one class.
+    fn rename_in_decorator(
+        &self,
+        own: &Source,
+        name: &str,
+        new: &str,
+        edits: &mut Edits,
+    ) -> Result<()> {
+        if own.class.listed.iter().any(|listed| listed == name) {
+            return Err(format!("'{name}' is also listed in the decorator of {}.", own.show()));
+        }
+        let script = self.other_document(&own.path, Arc::clone(&own.text));
+        for host in &own.class.host {
+            let code = &*host.code.text;
+            let has_name = identifiers(code, name).next().is_some();
+            // The parameter of a function can have the name, too.
+            if has_name && (!host.is_plain || code.contains(['`', '\\']) || code.contains("=>")) {
+                return Err(format!(
+                    "It is not known what '{name}' is in the host bindings of {}.",
+                    own.show()
+                ));
             }
-            let script = self.other_document(&own.path, Arc::clone(&own.text));
-            for host in &own.class.host {
-                let code = &*host.code.text;
-                let has_name = words(code, name).next().is_some();
-                // The parameter of a function can have the name, too.
-                if has_name && (!host.is_plain || code.contains(['`', '\\']) || code.contains("=>"))
-                {
-                    return Err(format!(
-                        "It is not known what '{name}' is in the host bindings of {}.",
-                        own.show()
-                    ));
-                }
-                for (at, is_shorthand) in members_in(code, name) {
-                    let key = if is_shorthand { format!("{name}: ") } else { String::new() };
-                    edits.add(&script, host.code.start + at, name, &format!("{key}{new}"));
-                }
+            for (at, is_shorthand) in members_in(code, name) {
+                let key = if is_shorthand { format!("{name}: ") } else { String::new() };
+                edits.add(&script, host.code.start + at, name, &format!("{key}{new}"));
             }
         }
         Ok(())

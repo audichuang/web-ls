@@ -499,6 +499,17 @@ impl Workspace {
         self.scripts_that(|path| !is_test(path) || path == file)
     }
 
+    /// The scripts that declare modules, without those of tests.
+    fn scripts_with_modules(&self) -> Vec<Box<str>> {
+        self.scripts();
+        let known = self.libraries.angular.scripts.lock().unwrap();
+        let has_module = |facts: &Option<Arc<Facts>>| {
+            facts.as_ref().is_some_and(|facts| !facts.modules.is_empty())
+        };
+        let found = known.iter().filter(|(path, facts)| !is_test(path) && has_module(facts));
+        found.map(|(path, _)| path.clone()).collect()
+    }
+
     fn scripts_that(&self, is_wanted: impl Fn(&str) -> bool) -> Vec<Arc<Facts>> {
         let read = |path: &str| {
             let text = self.index.text(path)?;
@@ -672,6 +683,13 @@ impl Workspace {
         let Some(own) = own else {
             return Scope::default();
         };
+        // Each function of a test can have its own `class Host`.
+        let is_same =
+            |other: &&Arc<Declaration>| other.class == own.class && other.file == own.file;
+        let declarations = scripts.iter().flat_map(|facts| &facts.declarations);
+        if is_test(template) && declarations.filter(is_same).count() > 1 {
+            return Scope::default();
+        }
         let Origin::File(component) = &own.origin else {
             return Scope::default();
         };
@@ -685,7 +703,15 @@ impl Workspace {
         for module in all().flat_map(|facts| &facts.modules) {
             modules.entry(&module.class).or_default().push(module);
         }
-        let owner = scripts
+        // The component of a test is not the one of the name that a module of another script declares.
+        let own_scripts;
+        let owners = if is_test(template) {
+            own_scripts = self.scripts_that(|path| path == template);
+            &own_scripts
+        } else {
+            &scripts
+        };
+        let owner = owners
             .iter()
             .flat_map(|facts| &facts.modules)
             .find(|module| module.declarations.contains(&own.class));
@@ -868,9 +894,14 @@ impl<'a> Scopes<'a> {
         Scopes { workspace, document, known: FxHashMap::default() }
     }
 
-    fn at(&mut self, offset: u32) -> &Scope {
+    /// Where the template starts. None for a template file, which has one component.
+    fn template(&self, offset: u32) -> Option<u32> {
         let inline = self.document.inline.as_ref();
-        let template = inline.and_then(|(inline, _)| inline.at(offset)).map(|part| part.start);
+        inline.and_then(|(inline, _)| inline.at(offset)).map(|part| part.start)
+    }
+
+    fn at(&mut self, offset: u32) -> &Scope {
+        let template = self.template(offset);
         self.known
             .entry(template)
             .or_insert_with(|| self.workspace.angular_scope(self.document, offset))
