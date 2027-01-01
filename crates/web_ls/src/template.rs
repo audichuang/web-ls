@@ -37,10 +37,13 @@ pub fn filter(
     }
     // `strictInputAccessModifiers` has the name of an input twice, and so a hint about that.
     diagnostics.dedup_by(|a, b| a.range == b.range && a.code == b.code && a.message == b.message);
-    if !diagnostics.iter().any(|d| matches!(code(d), INDEX_SIGNATURE | PRIVATE)) {
+    let (_, file) = ls.get_program_and_file(uri);
+    let unfinished = web_mapper::unfinished(file);
+    if unfinished.is_empty()
+        && !diagnostics.iter().any(|d| matches!(code(d), INDEX_SIGNATURE | PRIVATE))
+    {
         return;
     }
-    let (_, file) = ls.get_program_and_file(uri);
     let Some(document) = document(file.original_text()) else {
         return;
     };
@@ -51,6 +54,9 @@ pub fn filter(
         let around = templates.iter().find(|(.., text)| text.start <= start && end <= text.end);
         if !is_file && around.is_none() {
             return true;
+        }
+        if unfinished.iter().any(|text| text.start <= start && start <= text.end) {
+            return false;
         }
         match code(diagnostic) {
             INDEX_SIGNATURE => false,

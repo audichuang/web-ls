@@ -46,7 +46,7 @@ fn position(text: &str, offset: usize) -> lsproto::Position {
     }
 }
 
-fn offset(text: &str, position: lsproto::Position) -> usize {
+pub fn offset(text: &str, position: lsproto::Position) -> usize {
     let start: usize = text.split_inclusive('\n').take(position.line as usize).map(str::len).sum();
     let mut units = 0;
     for (i, c) in text[start..].char_indices() {
