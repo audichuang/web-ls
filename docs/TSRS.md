@@ -35,6 +35,7 @@ They add:
    `Checker::get_base_constructors`; a setter with a pattern as its parameter can be declared
 19. renaming: the extension can refuse a rename, preparing one tries it, names that only a mapper wrote are refused, and
     so is what the check of the first project refuses
+20. references, renames and moved files also search the other configs that a `tsconfig.json` lists for the same sources
 
 ## Change a patch
 

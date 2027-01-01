@@ -341,49 +341,48 @@ impl ProjectCollection {
         &self,
         path: &Path,
         config_file_name: &str,
-        visited: Option<Arc<SyncSet<Shared<Project>>>>,
+        visited: Option<Arc<SyncSet<Path>>>,
         mut fallback: Option<Shared<Project>>,
     ) -> Option<Shared<Project>> {
-        let config_file_path = (self.to_path)(config_file_name);
-        let project = self.configured_projects.get(&ConfiguredProjectID(config_file_path))?.clone();
+        // tsrs-only: this follows configs, where Go follows projects. A config without files has no project, but the order of
+        // its references decides here as it does when a file is opened.
+        let project_of = |path: &Path| self.configured_projects.get(&ConfiguredProjectID(path.clone()));
         let visited = visited.unwrap_or_default();
 
         // Look in the config's project and its references recursively.
         let search = breadth_first_search_parallel_ex(
-            project,
-            |project: &Shared<Project>| {
-                let Some(command_line) = project.command_line else {
+            (self.to_path)(config_file_name),
+            |config_path: &Path| {
+                let command_line = match project_of(config_path) {
+                    Some(project) => project.command_line,
+                    None => self.config_file_registry.get_config(config_path),
+                };
+                let Some(command_line) = command_line else {
                     return Vec::new();
                 };
-                // A referenced project may not be loaded if `disableReferencedProjectLoad` is true.
-                command_line
-                    .resolved_project_reference_paths()
-                    .iter()
-                    .filter_map(|config_file_name| {
-                        self.configured_projects
-                            .get(&ConfiguredProjectID((self.to_path)(config_file_name)))
-                            .cloned()
-                    })
-                    .collect()
+                let references = command_line.resolved_project_reference_paths();
+                references.iter().map(|name| (self.to_path)(name)).collect()
             },
-            |project: &Shared<Project>| {
-                if project.contains_file(path) {
+            |config_path: &Path| {
+                if let Some(project) = project_of(config_path)
+                    && project.contains_file(path)
+                {
                     return (true, !project.is_source_from_project_reference(path));
                 }
                 (false, false)
             },
             BreadthFirstSearchOptions { visited: Some(&visited), preprocess_level: None },
-            |p: &Shared<Project>| p.clone(),
+            Path::clone,
         );
 
         if search.stopped {
             // If we found a project that directly contains the file, return it.
-            return Some(search.path[0].clone());
+            return project_of(&search.path[0]).cloned();
         }
         if !search.path.is_empty() && fallback.is_none() {
             // If we found a project that contains the file, but it is a source from
             // a project reference, record it as a fallback.
-            fallback = Some(search.path[0].clone());
+            fallback = project_of(&search.path[0]).cloned();
         }
 
         // Look for tsconfig.json files higher up the directory tree and do the same. This handles
