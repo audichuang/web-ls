@@ -2,10 +2,10 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use tsrs_lsproto::{self as lsproto, CompletionItemKind};
+use web_syntax::NameKind;
 use web_syntax::Span;
 use web_syntax::css::{self, Dialect};
 use web_syntax::markup::{self, Language, Place, Tree};
-use web_syntax::{NameKind, html};
 
 use crate::Workspace;
 use crate::angular::{Declaration, Scope};
@@ -845,8 +845,14 @@ impl Workspace {
         let text = &*document.text;
         let tree = markup::parse(text, language);
         let place = tree.place(text, offset);
-        let in_class = html::parse(text).class_values.iter().any(|value| value.touches(offset));
-        if in_class {
+        // Text in another attribute can look like one.
+        let is_other = matches!(&place, Some(Place::Value { element, attribute, .. })
+            if !tree.elements[*element as usize].attributes[*attribute as usize]
+                .name
+                .text(text)
+                .to_ascii_lowercase()
+                .contains("class"));
+        if !is_other && Self::is_in_class_list(document, offset) {
             return Ok(self.class_names(document, offset));
         }
         if let Some(Place::Value { element, attribute, value }) = &place

@@ -255,6 +255,10 @@ impl Workspace {
         if value.is_empty() {
             return self.language_hover(document, position);
         }
+        // A stylesheet can have more for a class of Tailwind.
+        if let Some((_, css)) = self.utility_at(document, document.offset(position)) {
+            value.insert_str(0, &format!("```css\n{css}```\n"));
+        }
         Some(markdown_hover(value, document.range(fact.span)))
     }
 
@@ -341,38 +345,7 @@ impl Workspace {
         document: &Document,
         position: lsproto::Position,
     ) -> Option<lsproto::Hover> {
-        let offset = document.offset(position) as usize;
-        let is_end = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ';' | '{' | '}');
-        let start = document.text[..offset].trim_end_matches(|c| !is_end(c)).len();
-        let end = document.text[offset..].find(is_end).map_or(document.text.len(), |n| offset + n);
-        let span = Span::new(start, end);
-        // A class attribute, a string of a script, or `@apply`.
-        let is_class = match document.kind {
-            FileKind::Script => self
-                .index
-                .name_at(&document.path, offset as u32)
-                .is_some_and(|(name, _)| name.kind == NameKind::Class),
-            FileKind::Markup | FileKind::Style(_) => match document.style_at(offset as u32) {
-                Some(style) => {
-                    // A word that starts before the style is the tag.
-                    let before = start
-                        .checked_sub(style.start as usize)
-                        .map_or("", |start| &style.source[..start]);
-                    let statement =
-                        before.rfind(['{', '}', ';']).map_or(before, |i| &before[i + 1..]);
-                    statement.trim_start().starts_with("@apply")
-                }
-                None => web_syntax::html::parse(&document.text)
-                    .class_values
-                    .iter()
-                    .any(|value| value.touches(offset as u32)),
-            },
-        };
-        if !is_class || !self.uses_tailwind(&document.path) {
-            return None;
-        }
-        let theme = self.index.defined_names(NameKind::CustomProperty, &document.path);
-        let css = crate::tailwind::css_of(span.text(&document.text), &theme)?;
+        let (span, css) = self.utility_at(document, document.offset(position))?;
         Some(markdown_hover(format!("```css\n{css}```\n"), document.range(span)))
     }
 

@@ -51,12 +51,14 @@ use web_syntax::markup::Language;
 
 use crate::document::Document;
 use crate::project::{Libraries, Project};
+use crate::tailwind::Designs;
 
 #[derive(Default)]
 pub struct WebExtension {
     encoding: OnceLock<PositionEncoding>,
     index: OnceLock<Arc<Index>>,
     libraries: Arc<Libraries>,
+    designs: Arc<Designs>,
     snippets: OnceLock<bool>,
     /// The open HTML files whose scripts the TypeScript server has.
     scripts: Mutex<FxHashSet<String>>,
@@ -69,6 +71,7 @@ pub struct WebExtension {
 pub(crate) struct Workspace {
     pub index: Arc<Index>,
     pub libraries: Arc<Libraries>,
+    pub designs: Arc<Designs>,
     pub encoding: PositionEncoding,
     /// Whether the client can place the cursor inside of completed text.
     pub snippets: bool,
@@ -91,6 +94,7 @@ impl WebExtension {
         Some(Workspace {
             index: Arc::clone(self.index.get()?),
             libraries: Arc::clone(&self.libraries),
+            designs: Arc::clone(&self.designs),
             encoding: self.encoding.get().copied().unwrap_or(PositionEncoding::Utf16),
             snippets: self.snippets.get().copied().unwrap_or_default(),
         })
@@ -814,6 +818,8 @@ impl Extension for WebExtension {
         vec![
             "**/*.{css,pcss,postcss,scss,less,html,htm,vue,svelte,astro}".to_string(),
             "**/*.{ts,tsx,js,jsx,mts,cts,mjs,cjs}".to_string(),
+            // What a package depends on.
+            "**/package.json".to_string(),
         ]
     }
 
