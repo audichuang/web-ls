@@ -73,6 +73,17 @@ impl<K: Hash + Eq + Clone, V: Clone, A: LoadArgs> OwnerCache<K, V, A> {
         })
     }
 
+    // tsrs-only
+    pub(crate) fn replace_values(&self, replacement: impl Fn(&V) -> Option<V>) {
+        self.entries.range(|_, entry| {
+            let value = &mut entry.mu.lock().unwrap().value;
+            if let Some(new) = value.as_ref().and_then(&replacement) {
+                *value = Some(new);
+            }
+            true
+        });
+    }
+
     fn expired(&self, identity: &K, value: &V, load_args: &A::Args<'_>) -> bool {
         self.is_expired.as_ref().is_some_and(|is_expired| is_expired(identity, value, load_args))
     }
