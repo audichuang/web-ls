@@ -332,3 +332,57 @@ fn settings_that_keep_projects_apart_are_respected() {
         project.close();
     }
 }
+
+/// Another project is asked at the definition, and a package may rename its own names.
+#[test]
+fn a_name_of_a_package_is_not_renamed() {
+    let project = Project::new(&[
+        ("tsconfig.json", &solutions()[0]),
+        ("tsconfig.app.json", APP),
+        ("tsconfig.spec.json", SPEC),
+        ("tsconfig.editor.json", EDITOR),
+        ("src/main.ts", "import { Shared } from 'pkg';\nnew Shared()./*|*/size;\n"),
+        ("src/main.spec.ts", "import { Shared } from 'pkg';\nnew Shared().size;\n"),
+        ("node_modules/pkg/package.json", r#"{"name":"pkg","types":"index.d.ts"}"#),
+        ("node_modules/pkg/index.d.ts", "export declare class Shared {\n  size: number;\n}\n"),
+    ]);
+    for _ in 0..2 {
+        let rename: lsproto::RenameResponse =
+            project.typed(Method::TEXT_DOCUMENT_RENAME, r#","newName":"common""#);
+        assert!(rename.workspace_edit.is_none(), "{:?}", rename.workspace_edit);
+    }
+    project.close();
+}
+
+/// Several names of one `export` have the same range around them.
+#[test]
+fn implementations_in_one_statement_are_all_kept() {
+    let project = Project::new(&[
+        ("tsconfig.json", &solutions()[0]),
+        ("tsconfig.app.json", APP),
+        ("tsconfig.spec.json", SPEC),
+        ("tsconfig.editor.json", EDITOR),
+        ("src/main.ts", "import { /*|*/Builder } from './forms';\nnew Builder();\n"),
+        (
+            "src/forms.d.ts",
+            "declare class Builder {}\ndeclare class Untyped extends Builder {}\nexport { Builder, Untyped };\n",
+        ),
+        ("src/main.spec.ts", "import './main';\n"),
+    ]);
+    let implementations = || {
+        let response: lsproto::ImplementationResponse =
+            project.typed(Method::TEXT_DOCUMENT_IMPLEMENTATION, "");
+        let links = response.definition_links.unwrap_or_default();
+        let of_link = |link: lsproto::LocationLink| lsproto::Location {
+            uri: link.target_uri,
+            range: link.target_selection_range,
+        };
+        project.show(Some(links.into_iter().map(of_link).collect()))
+    };
+    let alone = implementations();
+    assert!(alone.contains(&"src/forms.d.ts:3:Untyped".to_string()), "{alone:?}");
+    // Now the project of the test has the file, too.
+    project.edit_script("src/main.spec.ts", "import './main';\n");
+    assert_eq!(implementations(), alone);
+    project.close();
+}
