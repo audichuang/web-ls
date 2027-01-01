@@ -248,6 +248,10 @@ impl Problem<'_> {
                         vec![Edit::replace(start_of(parent, file), end_of(parent), "unknown")],
                     ));
                 }
+                // `{ [K in T]: 1 }` needs its name.
+                if parent.kind() == Kind::MappedType {
+                    return None;
+                }
                 let parameters = parent.type_parameters();
                 if parameters.len() == 1 {
                     let open = self.text()[..start_of(node, file) as usize].rfind('<')? as u32;
