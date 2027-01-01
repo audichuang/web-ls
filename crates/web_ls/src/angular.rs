@@ -10,8 +10,8 @@ use tsrs_ls::autoimport::Export;
 use tsrs_ls::lsconv::file_name_to_document_uri;
 use tsrs_lsproto::{self as lsproto, Json};
 use web_index::is_plain_script;
-use web_syntax::Span;
 use web_syntax::markup::{self, Language};
+use web_syntax::{Span, script};
 
 use crate::Workspace;
 use crate::document::Document;
@@ -381,8 +381,7 @@ fn members(text: &str, decorator: &str, functions: &[&str]) -> Vec<String> {
 
 /// The decorators of a script that Angular's classes have, with their object and the text after it.
 fn decorated<'a>(text: &'a str, decorator: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> {
-    let found = text.match_indices(decorator).filter(|(at, _)| !is_commented(text, *at));
-    found.filter_map(move |(at, _)| {
+    script::find_in_code(text, decorator).into_iter().filter_map(move |at| {
         let rest = &text[at + decorator.len()..];
         let object = balanced(rest)?;
         Some((object, &rest[object.len()..]))
@@ -626,9 +625,10 @@ impl Workspace {
             format!("{}.ts", template.trim_end_matches(".html").trim_end_matches(".ts"));
         // A script can have several components; the template is in the decorator before the class.
         let source = self.index.text(&component);
-        let class = if let Some((_, script)) = &document.inline {
-            let start = script[..offset as usize].rfind("@Component(").unwrap_or_default();
-            decorated(&script[start..], "@Component(").next().map(|(_, after)| class_after(after))
+        let class = if let Some((_, text)) = &document.inline {
+            let starts = script::find_in_code(text, "@Component(");
+            let start = starts.into_iter().rfind(|at| *at <= offset as usize).unwrap_or_default();
+            decorated(&text[start..], "@Component(").next().map(|(_, after)| class_after(after))
         } else {
             let name = template.rsplit('/').next().unwrap_or_default();
             source.as_deref().and_then(|script| {
@@ -769,10 +769,7 @@ impl Workspace {
 
         // `imports` of the decorator.
         let decorator = "@Component(";
-        let own = text.match_indices(decorator).find_map(|(at, _)| {
-            if is_commented(&text, at) {
-                return None;
-            }
+        let own = script::find_in_code(&text, decorator).into_iter().find_map(|at| {
             let object = at + decorator.len();
             let content = balanced(&text[object..])?;
             (class_after(&text[object + content.len()..]) == scope.class)
@@ -882,32 +879,10 @@ fn pipes(document: &Document) -> Vec<Span> {
             expressions.push(value);
         }
     }
-    let mut found = Vec::new();
-    for expression in expressions {
-        let bytes = expression.text(text).as_bytes();
-        let start = expression.start as usize;
-        let mut quote = None;
-        let mut i = 0;
-        while i < bytes.len() {
-            match (quote, bytes[i]) {
-                (Some(_), b'\\') => i += 1,
-                (Some(own), byte) if own == byte => quote = None,
-                (None, byte @ (b'"' | b'\'' | b'`')) => quote = Some(byte),
-                (None, b'|') if bytes.get(i + 1) == Some(&b'|') => i += 1,
-                (None, b'|') => {
-                    let rest = &text[start + i + 1..expression.end as usize];
-                    let name = identifier(rest.trim_start());
-                    let at = start + i + 1 + (rest.len() - rest.trim_start().len());
-                    if !name.is_empty() {
-                        found.push(Span::new(at, at + name.len()));
-                    }
-                }
-                _ => {}
-            }
-            i += 1;
-        }
-    }
-    found
+    let names = expressions.iter().flat_map(|own| {
+        web_mapper::pipe_names(text, web_mapper::Span { start: own.start, end: own.end })
+    });
+    names.map(|name| Span { start: name.start, end: name.end }).collect()
 }
 
 impl Workspace {

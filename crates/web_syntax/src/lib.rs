@@ -8,6 +8,7 @@ pub mod css;
 pub mod html;
 mod line_index;
 pub mod markup;
+pub mod script;
 pub mod template;
 
 pub use line_index::{LineIndex, PositionEncoding};

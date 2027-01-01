@@ -21,6 +21,7 @@ tsrs_core.workspace = true
 tsrs_parser.workspace = true
 tsrs_scanner.workspace = true
 tsrs_spanmap.workspace = true
+web_syntax.workspace = true
 memchr.workspace = true
 rustc-hash.workspace = true
 

@@ -56,6 +56,13 @@ fn template_types() {
 }
 
 #[test]
+fn regular_expressions() {
+    let source = "---\nconst a = 'a'\n---\n<p>{/[}'<(]/.nope}{[a].map((b) => /<b>|}/.nope)}{a.length / 2 / 3}</p>/*|*/\n";
+    let found = errors(project(&[("index.astro", source)]));
+    assert_eq!(found, ["2339 nope", "2339 nope"]);
+}
+
+#[test]
 fn rename_expands_shorthand_attributes() {
     let source = "---\nconst /*|*/id = 'a'\n---\n<p {id}>{id}</p>\n";
     let project = project(&[("index.astro", source)]);
