@@ -223,7 +223,7 @@ pub fn generate(file_name: &str, source: &str) -> Output {
                 // Those that are registered for all, such as the router's, lead to where their package declares them.
                 let name = capitalize(&camel);
                 globals.push(Piece::Text(
-                    "({} as import(\"vue\").GlobalComponents & Record<string, any>).".to_string(),
+                    "({} as import(\"vue\").GlobalComponents & Record<string, any>)[\"".to_string(),
                 ));
                 globals.push(Piece::Source {
                     kind: if name == text { Kind::VERBATIM } else { Kind::ALIAS },
@@ -231,7 +231,7 @@ pub fn generate(file_name: &str, source: &str) -> Output {
                     span: tag.span,
                     features: Feature::Definition | Feature::TypeDefinition,
                 });
-                globals.push(Piece::Text(", ".to_string()));
+                globals.push(Piece::Text("\"], ".to_string()));
                 let global =
                     format!("__VLS_Global<{}, {}>", quoted(&capitalize(&camel)), quoted(text));
                 let value = Piece::Text(format!("{{}} as {global}"));

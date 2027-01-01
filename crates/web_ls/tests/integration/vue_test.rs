@@ -440,6 +440,9 @@ fn complete_template_expressions() {
         ("<p>{{ cou/*|*/ }}</p>", "count"),
         ("<p>{{ count.toF/*|*/ }}</p>", "toFixed"),
         ("<p :id=\"/*|*/\" />", "count"),
+        ("<p @click=\"/*|*/\" />", "count"),
+        ("<p v-if=\"/*|*/\" />", "count"),
+        ("<p v-if=\"cou/*|*/\" />", "count"),
         ("<Child :ti/*|*/ />", ":title"),
     ] {
         let source = in_template(
@@ -603,4 +606,48 @@ fn css_modules() {
             [VUE, ("tsconfig.json", config.as_str()), ("App.vue", &source), ("Child.vue", CHILD)];
         assert_eq!(errors(Project::new(&files)), expected, "{template} {style}");
     }
+}
+
+#[test]
+fn text_that_is_not_code() {
+    for (template, expected) in [
+        ("<p @click.stop=\"\" /><p @click=\" \" /><p v-on=\"\" /><p @[name]=\"\" />", vec![]),
+        ("<p v-if=\"\" /><p v-show=\"\" /><p v-html=\"\" /><p v-focus=\"\" />", vec![]),
+        ("<input v-model=\"\"><p v-for=\"\" /><p v-for=\"a in \" /><component :is=\"\" />", vec![]),
+        ("{{ }}{{}}{{ /* later */ }}{{ // later\n }}", vec![]),
+        ("<p v-if=\"/* later */\" @click=\"name.length; name.nope\" />", vec!["2339 nope"]),
+        ("<p @click=\"/* later */\" />", vec![]),
+        // A property without a value is an error in Vue.
+        ("<p :id=\"\" />", vec!["1003 "]),
+        ("<p v-bind=\"\" />", vec!["1003 "]),
+        ("<p :id=\"// its name\r'a'\" />", vec![]),
+        ("<template v-for=\"n in [1]\" :key=\"8 | n\"><p /></template>", vec![]),
+        ("<Child v-model:title=\"\" />", vec!["1003 "]),
+        ("<template :key=\"\"><p /></template>", vec!["1003 "]),
+        ("<p :[]=\"1\" />", vec!["1003 "]),
+        ("<twemoji:sleeping-face /><x:y :z=\"nope\"></x:y>", vec!["2339 nope"]),
+        ("<Child title=\"a\" x:y=\"1\" :x:z=\"nope\" />", vec!["2339 nope"]),
+        ("<label :for /><p :title :default />", vec!["2339 title"]),
+        ("<label :class />", vec!["2339 class"]),
+    ] {
+        let source = in_template(
+            "import Child from './Child.vue'\ndefineProps<{ for: string; default: string; name: string }>()",
+            template,
+        );
+        let files = [("App.vue", source.as_str()), ("Child.vue", CHILD)];
+        assert_eq!(problems(&files), expected, "{template}");
+    }
+}
+
+#[test]
+fn global_components_without_index_signatures() {
+    let config = CONFIG.replacen(
+        "\"strict\"",
+        "\"noPropertyAccessFromIndexSignature\": true, \"strict\"",
+        1,
+    );
+    assert_ne!(config, CONFIG);
+    let source = in_template("", "<RouterView />");
+    let files = [VUE, ("tsconfig.json", config.as_str()), ("App.vue", &source)];
+    assert_eq!(errors(Project::new(&files)), Vec::<String>::new());
 }

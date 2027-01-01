@@ -4,7 +4,9 @@ use tsrs_spanmap::{Feature, Kind};
 
 use super::template::{Attribute, Element, Node};
 use crate::code::{Code, LINK, Span};
-use crate::expression::{camelize, capitalize, closers, is_identifier, quoted};
+use crate::expression::{
+    camelize, capitalize, closers, is_blank, is_identifier, is_reserved, quoted,
+};
 
 /// Generated text to look for names of the component in.
 #[derive(Clone, Copy, Debug)]
@@ -297,6 +299,24 @@ impl<'a> Generator<'a> {
         self.code.push(")");
     }
 
+    /// Writes the value of a property. Without one the code is not complete: as in vue-tsc, that is an error.
+    fn value(&mut self, span: Span) {
+        let text = span.text(self.source);
+        let closers = closers(text).filter(|_| is_blank(text));
+        let Some(closers) = closers else {
+            self.expression(span);
+            return;
+        };
+        self.code.push("(");
+        self.code.push(super::CONTEXT);
+        self.code.copy(self.source, span, Feature::All);
+        if text.contains("//") {
+            self.code.push("\n");
+        }
+        self.code.push(&closers);
+        self.code.push(")");
+    }
+
     /// Writes the value of an interpolation or a bound attribute, which can have the filters of version 2.
     fn filtered(&mut self, span: Span) {
         let parts = filters(self.source, span, self.setup);
@@ -337,10 +357,14 @@ impl<'a> Generator<'a> {
             self.code.push("undefined");
             return;
         };
-        if text.trim().is_empty() {
-            // Completion needs something to complete: a property of the component.
+        if is_blank(text) {
+            // Completion needs something to complete: a property of the component. What follows makes it an expression;
+            // that there is no such property is a problem with generated code only, which is not reported.
             self.code.push(super::CONTEXT);
             self.code.copy(self.source, span, Feature::All);
+            self.code.push("\n");
+            self.code.push(&closers);
+            self.code.push("__VLS_nothing");
             return;
         }
         let start = self.code.len();
@@ -429,7 +453,7 @@ impl<'a> Generator<'a> {
         match condition {
             Some(Some(span))
                 if closers(span.text(self.source)).is_some_and(|c| c.is_empty())
-                    && !span.text(self.source).trim().is_empty() =>
+                    && !is_blank(span.text(self.source)) =>
             {
                 self.code.push("if ");
                 self.expression(span);
@@ -665,7 +689,7 @@ impl<'a> Generator<'a> {
                 Directive::Bind(None) => {
                     if let Some(value) = attribute.value {
                         self.code.push(" ...");
-                        self.expression(value);
+                        self.value(value);
                         self.code.push(",");
                     }
                     continue;
@@ -674,11 +698,11 @@ impl<'a> Generator<'a> {
                     if argument.is_dynamic =>
                 {
                     self.code.push(" ...{ [String");
-                    self.expression(argument.span);
+                    self.value(argument.span);
                     self.code.push("]: ");
                     match (&directive, attribute.value) {
                         (Directive::On(_), Some(value)) => self.handler(value),
-                        (_, Some(value)) => self.expression(value),
+                        (_, Some(value)) => self.value(value),
                         _ => self.code.push("undefined"),
                     }
                     self.code.push(" },");
@@ -705,13 +729,18 @@ impl<'a> Generator<'a> {
                 (Directive::Static, None) => self.code.push("true"),
                 (Directive::On(_), Some(value)) => self.handler(value),
                 (Directive::On(_), None) => self.code.push("() => {}"),
-                (Directive::Bind(_), Some(value)) => self.filtered(value),
-                (_, Some(value)) => self.expression(value),
+                (Directive::Bind(_), Some(value)) if !is_blank(value.text(source)) => {
+                    self.filtered(value);
+                }
+                (_, Some(value)) => self.value(value),
                 // `:name` is short for `:name="name"`.
                 (_, None) => {
                     let start = self.code.len();
                     let variable = camelize(span.text(source));
-                    if variable == span.text(source) && is_identifier(&variable) {
+                    if is_reserved(&variable) {
+                        self.code.push(super::CONTEXT);
+                        self.code.copy(source, span, Feature::All);
+                    } else if variable == span.text(source) && is_identifier(&variable) {
                         self.code.copy(source, span, Feature::All);
                         self.expressions.push(Expression { start, end: self.code.len() });
                     } else if is_identifier(&variable) {
@@ -783,7 +812,11 @@ impl<'a> Generator<'a> {
                 _ => false,
             };
             if is_other {
-                self.expression(value);
+                if matches!(directive, Directive::Bind(_)) {
+                    self.value(value);
+                } else {
+                    self.expression(value);
+                }
                 self.code.push(";\n");
             }
         }
