@@ -33,6 +33,9 @@ They add:
    `moduleResolution: node`, an import also finds what the `exports` of a package do not list; its error 5102 stays
 18. renaming: the extension can refuse a rename, preparing one tries it, names that only a mapper wrote are refused, and
     so is what the check of the first project refuses
+20. the errors of a file stay what its check found, as in TypeScript's program, so the diagnostics checker can also answer
+    questions about types, and the fixes of a whole file take their errors from it: a checker that answered other requests
+    can have errors that the editor does not show
 
 ## Change a patch
 

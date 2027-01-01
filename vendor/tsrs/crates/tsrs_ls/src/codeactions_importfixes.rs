@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use tsrs_ast::{self as ast, Diagnostic, Node, SourceFile, Symbol, SymbolFlags};
 use tsrs_checker::Checker;
-use tsrs_core::context::Context;
+use tsrs_core::context::{CheckerLifetime, Context, with_checker_lifetime};
 use tsrs_core::{CompilerOptions, JsxEmit, P, tspath};
 use tsrs_diagnostics as diagnostics;
 use tsrs_lsproto as lsproto;
@@ -111,8 +111,11 @@ fn get_all_import_code_actions(
         return Ok(None);
     }
 
-    let all_diagnostics =
-        fix_context.program.get_semantic_diagnostics(ctx, Some(fix_context.source_file));
+    // web-ls: as in `get_all_diagnostics`.
+    let diagnostics_ctx = with_checker_lifetime(ctx, CheckerLifetime::Diagnostics);
+    let all_diagnostics = fix_context
+        .program
+        .get_semantic_diagnostics(&diagnostics_ctx, Some(fix_context.source_file));
 
     let mut import_diags: Vec<P<Diagnostic>> = Vec::new();
     import_diags.extend(

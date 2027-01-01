@@ -1,7 +1,7 @@
 use tsrs_ast::{self as ast, Diagnostic, DiagnosticExt as _, SourceFile};
 use tsrs_compiler::Program;
 use tsrs_core::collections::OrderedMap;
-use tsrs_core::context::Context;
+use tsrs_core::context::{CheckerLifetime, Context, with_checker_lifetime};
 use tsrs_core::{P, TextRange};
 use tsrs_diagnostics::{self as diagnostics, Category};
 use tsrs_lsproto as lsproto;
@@ -18,6 +18,8 @@ pub fn get_all_diagnostics(
     program: &'static Program,
     file: P<SourceFile>,
 ) -> Vec<P<Diagnostic>> {
+    // web-ls: a checker that answered other requests can have more errors than the file.
+    let ctx = &with_checker_lifetime(ctx, CheckerLifetime::Diagnostics);
     let mut diags: Vec<P<Diagnostic>> = Vec::new();
     let mut files = vec![file];
     files.extend_from_slice(file.supplemental_source_files());
