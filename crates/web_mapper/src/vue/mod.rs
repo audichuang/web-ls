@@ -16,6 +16,7 @@ mod template;
 use std::fmt::Write as _;
 
 use memchr::memmem;
+use rustc_hash::FxHashSet;
 use tsrs_ast::Kind as SyntaxKind;
 use tsrs_core::{ScriptKind, tspath};
 use tsrs_spanmap::{Feature, Kind};
@@ -87,8 +88,10 @@ pub fn generate(file_name: &str, source: &str) -> Output {
         style_expressions(&mut generator, style);
     }
     generator.code.push("return {} as {");
+    let mut slot_names = FxHashSet::default();
     for slot in std::mem::take(&mut generator.slots) {
-        generator.code.push(" ");
+        // Branches can have a slot with the same name each.
+        generator.code.push(if slot_names.insert(slot.name.clone()) { " " } else { " } & { " });
         match slot.span {
             Some(span) if quoted(&slot.name).len() == slot.name.len() + 2 => {
                 // Without quotes the name is all of the declaration's name, which a definition leads to.

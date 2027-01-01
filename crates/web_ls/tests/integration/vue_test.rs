@@ -188,6 +188,19 @@ fn component_types() {
 }
 
 #[test]
+fn slots_with_the_same_name() {
+    let pane = "<script setup lang=\"ts\">\ndefineProps<{ wide?: boolean }>()\n</script>\n<template>/*|*/<slot \
+                v-if=\"wide\" name=\"title\" :size=\"1\" /><slot v-else name=\"title\" :size=\"2\" /></template>\n";
+    assert_eq!(problems(&[("Pane.vue", pane)]), Vec::<String>::new());
+    let source = in_template(
+        "import Pane from './Pane.vue'",
+        "<Pane><template #title=\"{ size }\">{{ size.nope }}</template></Pane>",
+    );
+    let pane = pane.replace("/*|*/", "");
+    assert_eq!(problems(&[("App.vue", &source), ("Pane.vue", &pane)]), ["2339 nope"]);
+}
+
+#[test]
 fn names_connect_script_and_template() {
     let app = "<script setup lang=\"ts\">\nimport { ref } from 'vue'\nimport Child from './Child.vue'\nconst \
                /*|*/count = ref(1)\ncount.value\n</script>\n<template>\n  <Child :title=\"`${count}`\">{{ { count } \
