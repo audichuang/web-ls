@@ -457,3 +457,25 @@ fn complete_template_expressions() {
         project.close();
     }
 }
+
+#[test]
+fn events_named_by_constants() {
+    let names = "export const CHANGE = 'change'\n";
+    let child = "<script setup lang=\"ts\">\nimport { CHANGE } from './names'\nconst more = ['open', 'close'] as \
+                 const\ndefineEmits([CHANGE, 'blur', ...more])\n</script>\n<template>{{ $emit(CHANGE, 1) }}{{ \
+                 $emit('blur') }}{{ $emit('close') }}/*|*/{{ $emit('nope') }}</template>\n";
+    let files = [("names.ts", names), ("Child.vue", child)];
+    assert_eq!(problems(&files), ["2345 'nope'"]);
+    let app = in_template(
+        "import Child from './Child.vue'",
+        "<Child @change=\"(value) => value\" @open=\"() => {}\" /><Child :onChange=\"1\" />",
+    );
+    let files =
+        [("names.ts", names), ("Child.vue", &child.replace("/*|*/", "")), ("App.vue", &app)];
+    assert_eq!(problems(&files), ["2322 onChange"]);
+    let source = in_template(
+        "// @ts-expect-error\nconst emit = defineEmits(['a', LOST])",
+        "{{ emit('a') }}",
+    );
+    assert_eq!(problems(&[("App.vue", &source)]), [""; 0]);
+}

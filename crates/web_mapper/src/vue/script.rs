@@ -394,15 +394,13 @@ impl Script {
                 } else if let Some(argument) = argument {
                     let options = self.text(argument, code);
                     if argument.kind() == Kind::ArrayLiteralExpression {
-                        let names: Vec<String> = argument
-                            .elements()
-                            .iter()
-                            .filter(|element| element.kind() == Kind::StringLiteral)
-                            .map(|element| {
-                                format!("{}: (...args: any[]) => any", quoted(element.text()))
-                            })
-                            .collect();
-                        self.emits.push(format!("{{ {} }}", names.join("; ")));
+                        // The names can be constants. A `@ts-expect-error` above the statement stays there.
+                        let text = format!("\n;const __VLS_emitNames = ({options}) as const;\n");
+                        self.insert(statement.end().source_offset().unwrap_or_default(), text);
+                        self.emits.push(
+                            "{ [K in (typeof __VLS_emitNames)[number]]: (...args: any[]) => any }"
+                                .to_string(),
+                        );
                     } else {
                         let text = format!("const __VLS_emitOptions = ({options});\n");
                         self.insert(self.start(statement), text);
