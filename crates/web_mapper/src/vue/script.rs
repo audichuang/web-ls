@@ -328,12 +328,17 @@ impl Script {
                         self.props
                             .push("{ [K in (typeof __VLS_propNames)[number]]?: any }".to_string());
                     } else {
-                        let open = "const __VLS_propOptions = (";
+                        let (open, options) = if argument.kind() == Kind::ObjectLiteralExpression {
+                            (
+                                "const __VLS_propOptions = __VLS_declared(",
+                                "__VLS_PublicOptions<typeof __VLS_propOptions>",
+                            )
+                        } else {
+                            ("const __VLS_propOptions = (", "typeof __VLS_propOptions")
+                        };
                         self.move_out(argument, code, "__VLS_propOptions", open, ");\n");
-                        self.props.push(
-                            "import(\"vue\").ExtractPublicPropTypes<typeof __VLS_propOptions>"
-                                .to_string(),
-                        );
+                        self.props
+                            .push(format!("import(\"vue\").ExtractPublicPropTypes<{options}>"));
                     }
                 }
                 if name.is_none() {

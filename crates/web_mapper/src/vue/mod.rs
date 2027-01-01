@@ -49,6 +49,8 @@ type __VLS_Define = __VLS_Any<__VLS_Vue> extends true ? any : __VLS_Vue extends 
 type __VLS_Rest = __VLS_IsVue2 extends true ? { [name: string]: unknown; [event: `on${string}`]: ((...args: any[]) => any) | {} | null | undefined } : Record<string, unknown>;
 declare function __VLS_filter<T>(filter: T): __VLS_Any<T> extends true ? (...args: any[]) => any : T extends (...args: any) => any ? T : (...args: any[]) => number;
 type __VLS_InstanceOf<T> = T extends new (...args: any) => infer I ? I : never;
+declare function __VLS_declared<T extends import(\"vue\").ComponentPropsOptions>(options: T): T;
+type __VLS_PublicOptions<T> = { [K in keyof T]: T[K] extends { type: BooleanConstructor } ? T[K] : T[K] extends { required: true; default: any } ? Omit<T[K], \"required\"> : T[K] };
 type __VLS_PropsOf<I> = __VLS_IsVue2 extends true ? {} : I extends { $props: infer P } ? P : {};
 declare function __VLS_use<T>(component: T): __VLS_Any<T> extends true ? (props: Record<string, any>) => any : [T] extends [new (...args: any) => any] ? (props: __VLS_PropsOf<__VLS_InstanceOf<T>> & __VLS_Rest) => __VLS_InstanceOf<T> : [T] extends [(...args: any) => any] ? T : (props: Record<string, any>) => any;
 declare function __VLS_slot<T, K extends string>(component: T, name: K): T extends { $slots: infer S } ? K extends keyof S ? NonNullable<S[K]> extends (props: infer P, ...args: any) => any ? P : any : any : any;

@@ -201,6 +201,22 @@ fn slots_with_the_same_name() {
 }
 
 #[test]
+fn required_properties_of_an_object() {
+    let card = "<script setup lang=\"ts\">\ndefineProps({\n  user: { type: Object as () => { name: string }, \
+                required: true },\n  size: { type: Number, validator: (value) => value !== 1 },\n  \
+                title: { type: String, required: true, default: '', description: '' },\n})\n</script>\n\
+                <template>/*|*/{{ user.name }}{{ size.toFixed() }}{{ title.length }}</template>\n";
+    assert_eq!(problems(&[("Card.vue", card)]), ["18048 size"]);
+    let card = card.replace("/*|*/", "");
+    for (template, expected) in
+        [("<Card :user=\"{ name: 'a' }\" />", vec![]), ("<Card :size=\"1\" />", vec!["2345 Card"])]
+    {
+        let source = in_template("import Card from './Card.vue'", template);
+        assert_eq!(problems(&[("App.vue", &source), ("Card.vue", &card)]), expected, "{template}");
+    }
+}
+
+#[test]
 fn names_connect_script_and_template() {
     let app = "<script setup lang=\"ts\">\nimport { ref } from 'vue'\nimport Child from './Child.vue'\nconst \
                /*|*/count = ref(1)\ncount.value\n</script>\n<template>\n  <Child :title=\"`${count}`\">{{ { count } \
