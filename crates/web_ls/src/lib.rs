@@ -662,20 +662,19 @@ impl Extension for WebExtension {
     }
 
     fn initialized(&self, workspace_roots: &[String], fs: Arc<dyn FS>) {
-        let index = Arc::new(Index::new(fs));
+        let index = Arc::new(Index::new(fs, workspace_roots));
         if self.index.set(Arc::clone(&index)).is_err() {
             return;
         }
-        let roots = workspace_roots.to_vec();
         let scanned = Arc::clone(&index);
         // Parsing recurses as deeply as the source nests, so the thread has a stack like the server's workers.
         let spawned = std::thread::Builder::new()
             .name("web-index".to_string())
             .stack_size(512 << 20)
-            .spawn(move || scanned.scan(&roots));
+            .spawn(move || scanned.scan());
         if spawned.is_err() {
             // Without the scan the index holds the open files only; do not let queries wait for it.
-            index.scan(&[]);
+            index.close();
         }
     }
 
@@ -697,10 +696,13 @@ impl Extension for WebExtension {
 
     fn watched_files_changed(&self, changes: &[lsproto::FileEvent]) {
         if let Some(index) = self.index.get() {
-            for path in changes.iter().filter_map(|change| path_of(&change.uri)) {
-                index.file_changed(&path);
-                self.libraries.angular.file_changed(&path);
+            let paths: FxHashSet<String> =
+                changes.iter().filter_map(|change| path_of(&change.uri)).collect();
+            #[expect(clippy::iter_over_hash_type, reason = "the index keeps them in a set, too")]
+            for path in &paths {
+                index.file_changed(path);
             }
+            self.libraries.disk_changed(index, &paths);
         }
     }
 

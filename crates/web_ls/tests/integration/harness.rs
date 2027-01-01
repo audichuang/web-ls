@@ -214,12 +214,38 @@ impl Project {
             None => self.fs.remove(&path),
         }
         .expect("the file can change");
-        let uri = DocumentUri(format!("file://{path}"));
+        self.report(&[(&path, type_)]);
+    }
+
+    /// Moves a directory. As editors do, this reports the directory and not the files in it.
+    pub fn move_directory(&mut self, old: &str, new: &str) {
+        let [old, new] = [old, new].map(|name| format!("/p/{name}"));
+        for (path, _) in &mut self.files {
+            if let Some(rest) = path.strip_prefix(&old).filter(|rest| rest.starts_with('/')) {
+                let moved = format!("{new}{rest}");
+                let text = self.fs.read_file(path).expect("no such file");
+                self.fs.write_file(&moved, &text).expect("the file can change");
+                *path = moved;
+            }
+        }
+        self.fs.remove(&old).expect("the directory can change");
+        self.report(&[
+            (&old, lsproto::FileChangeType::DELETED),
+            (&new, lsproto::FileChangeType::CREATED),
+        ]);
+    }
+
+    fn report(&self, changes: &[(&str, lsproto::FileChangeType)]) {
+        let changes = changes
+            .iter()
+            .map(|&(path, type_)| {
+                let uri = DocumentUri(format!("file://{path}"));
+                lsproto::FileEvent { uri, type_ }
+            })
+            .collect();
         self.client.send_notification(
             lsproto::WORKSPACE_DID_CHANGE_WATCHED_FILES_INFO,
-            lsproto::DidChangeWatchedFilesParams {
-                changes: vec![lsproto::FileEvent { uri, type_ }],
-            },
+            lsproto::DidChangeWatchedFilesParams { changes },
         );
     }
 

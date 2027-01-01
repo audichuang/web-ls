@@ -8,7 +8,7 @@ mod script;
 use std::collections::VecDeque;
 use std::hash::Hasher;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use tsrs_core::tspath;
@@ -208,31 +208,44 @@ impl State {
 
 pub struct Index {
     fs: Arc<dyn FS>,
+    /// The directories of the workspace.
+    roots: Vec<String>,
     state: RwLock<State>,
     overlays: Mutex<FxHashMap<Box<str>, Overlay>>,
-    /// Files changed on disk since the last query.
+    /// Files and directories changed on disk since the last query.
     changed: Mutex<FxHashSet<Box<str>>>,
+    /// Held by the query that reads the changes. Others wait for it, or they would answer without them.
+    refreshing: Mutex<()>,
     postponed: Mutex<Postponed>,
     scanned: (Mutex<bool>, Condvar),
     closed: AtomicBool,
 }
 
 impl Index {
-    pub fn new(fs: Arc<dyn FS>) -> Index {
+    pub fn new(fs: Arc<dyn FS>, roots: &[String]) -> Index {
         Index {
             fs,
+            roots: roots.to_vec(),
             state: RwLock::default(),
             overlays: Mutex::default(),
             changed: Mutex::default(),
+            refreshing: Mutex::default(),
             postponed: Mutex::default(),
             scanned: (Mutex::new(false), Condvar::new()),
             closed: AtomicBool::new(false),
         }
     }
 
-    /// Indexes the files under `roots`. Runs once, on a thread of its own.
-    pub fn scan(&self, roots: &[String]) {
-        let mut queue: VecDeque<String> = roots.iter().cloned().collect();
+    /// Indexes the files of the workspace. Runs once, on a thread of its own.
+    pub fn scan(&self) {
+        self.read_directories(self.roots.iter().cloned().collect());
+        self.read_postponed();
+        self.finish_scan();
+        // The thread ends here, and nothing else would return what it read the files into.
+        tsrs_core::memsplit::heap_collect(true);
+    }
+
+    fn read_directories(&self, mut queue: VecDeque<String>) {
         let mut seen = FxHashSet::default();
         while let Some(directory) = queue.pop_front() {
             if !seen.insert(directory.clone()) {
@@ -262,18 +275,26 @@ impl Index {
                 entries
                     .directories
                     .iter()
-                    .filter(|name| {
-                        !name.starts_with('.')
-                            && !SKIPPED_DIRECTORIES.contains(&name.as_str())
-                            && !entries.symlinks.as_ref().is_some_and(|links| links.contains(*name))
-                    })
+                    .filter(|name| !is_skipped(name) && !is_symlink(&entries, name))
                     .map(|name| tspath::combine_paths(&directory, &[name])),
             );
         }
-        self.read_postponed();
-        self.finish_scan();
-        // The thread ends here, and nothing else would return what it read the files into.
-        tsrs_core::memsplit::heap_collect(true);
+    }
+
+    /// Whether tools keep it for themselves, as in `.cache` or `.git`.
+    pub fn is_hidden(&self, path: &str) -> bool {
+        self.roots.iter().any(|root| {
+            path.strip_prefix(root.trim_end_matches('/')).is_some_and(|rest| rest.contains("/."))
+        })
+    }
+
+    /// Whether `scan` gets to what is directly in the directory.
+    fn is_scanned(&self, directory: &str) -> bool {
+        self.roots.iter().any(|root| {
+            directory.strip_prefix(root.trim_end_matches('/')).is_some_and(|rest| {
+                rest.is_empty() || rest.starts_with('/') && !rest[1..].split('/').any(is_skipped)
+            })
+        })
     }
 
     fn read_postponed(&self) {
@@ -316,18 +337,18 @@ impl Index {
 
     pub fn remove_overlay(&self, path: &str) {
         self.overlays.lock().unwrap().remove(path);
-        self.file_changed(path);
+        self.changed.lock().unwrap().insert(path.into());
     }
 
     pub fn overlay(&self, path: &str) -> Option<Arc<str>> {
         self.overlays.lock().unwrap().get(path).map(|overlay| Arc::clone(&overlay.text))
     }
 
+    /// A file or directory was created, changed or deleted on disk.
     pub fn file_changed(&self, path: &str) {
-        if FileKind::from_path(path).is_some()
-            && !path.split('/').any(|part| SKIPPED_DIRECTORIES.contains(&part))
-        {
-            self.note(path);
+        let path = path.trim_end_matches('/');
+        // What builds write is not kept: in a workspace without styles no query may ever take it.
+        if self.is_scanned(&tspath::get_directory_path(path)) || self.is_scanned(path) {
             self.changed.lock().unwrap().insert(path.into());
         }
     }
@@ -348,7 +369,16 @@ impl Index {
 
     /// Brings the index up to date with edits. Every query starts with it.
     fn refresh(&self) {
-        let mut paths: Vec<Box<str>> = self.changed.lock().unwrap().drain().collect();
+        let _refreshing = self.refreshing.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_scanning = !*self.scanned.0.lock().unwrap();
+        let mut changes = self.changed.lock().unwrap();
+        // The scan can still write what it read before a change, so those are read again when it is done.
+        let changed = if is_scanning { changes.clone() } else { std::mem::take(&mut *changes) };
+        drop(changes);
+        if !changed.is_empty() {
+            self.read_changed(changed);
+        }
+        let mut paths: Vec<Box<str>> = Vec::new();
         #[expect(clippy::iter_over_hash_type, reason = "the files are indexed independently")]
         for (path, overlay) in self.overlays.lock().unwrap().iter_mut() {
             if std::mem::take(&mut overlay.stale) {
@@ -359,6 +389,59 @@ impl Index {
             self.update(&path);
         }
         self.read_postponed();
+    }
+
+    fn read_changed(&self, changed: FxHashSet<Box<str>>) {
+        let mut paths = Vec::new();
+        // Of a directory that is deleted or moved, clients report nothing but the directory itself.
+        let mut directories = FxHashSet::default();
+        let mut created = VecDeque::new();
+        #[expect(clippy::iter_over_hash_type, reason = "the files are indexed independently")]
+        for path in changed {
+            let parent = tspath::get_directory_path(&path);
+            let is_file = self.fs.file_exists(&path);
+            if FileKind::from_path(&path).is_some() {
+                let is_scanned = is_file && self.is_scanned(&parent);
+                if is_scanned {
+                    self.note(&path);
+                }
+                if is_scanned || self.overlay(&path).is_some() {
+                    paths.push(path);
+                    continue;
+                }
+                self.state.write().unwrap().remove(&path);
+            }
+            if self.is_scanned(&path) {
+                if !is_file && self.fs.directory_exists(&path) {
+                    let name = tspath::get_base_file_name(&path);
+                    if !is_symlink(&self.fs.get_accessible_entries(&parent), &name) {
+                        created.push_back(path.to_string());
+                    }
+                }
+                directories.insert(path);
+            }
+        }
+        if !directories.is_empty() {
+            let is_inside = |path: &str| {
+                path.rmatch_indices('/').any(|(at, _)| directories.contains(&path[..at]))
+            };
+            self.postponed.lock().unwrap().scripts.retain(|path| !is_inside(path));
+            // Those on disk are read with the directory, or not at all if it is a link now.
+            paths.retain(|path| !is_inside(path) || self.overlay(path).is_some());
+            let mut state = self.state.write().unwrap();
+            let files: Vec<_> =
+                state.files.keys().filter(|path| is_inside(path)).cloned().collect();
+            for path in files {
+                state.remove(&path);
+                if self.overlay(&path).is_some() {
+                    paths.push(Box::from(&*path));
+                }
+            }
+        }
+        for path in paths {
+            self.update(&path);
+        }
+        self.read_directories(created);
     }
 
     fn update(&self, path: &str) {
@@ -398,7 +481,9 @@ impl Index {
     fn name_of(&self, file: &FileFacts, fact: &Fact) -> Option<Name> {
         let scope = match fact.kind {
             NameKind::Class => match fact.import {
-                Some(import) => Scope::File(self.resolve(&file.path, import_of(file, import)?)?),
+                Some(import) => {
+                    Scope::File(self.resolve_indexed(&file.path, import_of(file, import)?)?)
+                }
                 None if file.local_classes && file.defines_class(&fact.name) => {
                     Scope::File(Arc::clone(&file.path))
                 }
@@ -466,7 +551,7 @@ impl Index {
                     .filter(|fact| match (&name.scope, fact.import) {
                         (_, _) if name.kind != NameKind::Class => true,
                         (Scope::File(target), Some(import)) => import_of(&file, import)
-                            .and_then(|specifier| self.resolve(&file.path, specifier))
+                            .and_then(|specifier| self.resolve_indexed(&file.path, specifier))
                             .is_some_and(|path| path == *target),
                         (Scope::File(target), None) => file.path == *target,
                         (_, Some(_)) => false,
@@ -488,7 +573,7 @@ impl Index {
         let mut edges: FxHashMap<Arc<str>, Vec<Arc<str>>> = FxHashMap::default();
         for file in &files {
             for import in file.imports.iter().filter(|import| import.loads) {
-                if let Some(target) = self.resolve(&file.path, &import.specifier) {
+                if let Some(target) = self.resolve_indexed(&file.path, &import.specifier) {
                     edges.entry(Arc::clone(&file.path)).or_default().push(Arc::clone(&target));
                     edges.entry(target).or_default().push(Arc::clone(&file.path));
                 }
@@ -506,6 +591,11 @@ impl Index {
 
     /// The indexed stylesheet a specifier in `from` refers to.
     pub fn resolve(&self, from: &str, specifier: &str) -> Option<Arc<str>> {
+        self.refresh();
+        self.resolve_indexed(from, specifier)
+    }
+
+    fn resolve_indexed(&self, from: &str, specifier: &str) -> Option<Arc<str>> {
         let state = self.state.read().unwrap();
         let find = |path: &str| {
             candidates(path).into_iter().find_map(|path| {
@@ -637,6 +727,15 @@ impl Index {
         names.dedup();
         names
     }
+}
+
+/// Whether `Index::scan` does not enter directories of the name.
+fn is_skipped(name: &str) -> bool {
+    name.starts_with('.') || SKIPPED_DIRECTORIES.contains(&name)
+}
+
+fn is_symlink(entries: &Entries, name: &str) -> bool {
+    entries.symlinks.as_ref().is_some_and(|links| links.contains(name))
 }
 
 fn import_of(file: &FileFacts, import: u32) -> Option<&str> {
