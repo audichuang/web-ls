@@ -27,6 +27,8 @@ They add:
 14. auto-imports of `export { a as b }`, where the file has another `b`, and in JavaScript of what a file exports both by
    name and as the default
 15. `tsrs_project`: a configuration that does not set `strict` gets `false` if a version of TypeScript before 6 is installed
+16. an end of `tsrs_lsp`'s server within seconds of the end of its input, a signal or `exit`, also if work goes on that does
+   not look at its context
 
 ## Change a patch
 

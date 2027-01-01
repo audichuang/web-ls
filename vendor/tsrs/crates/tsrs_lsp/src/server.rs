@@ -1356,12 +1356,12 @@ impl Server {
             let ctx = ctx.clone();
             let g = g.clone();
             spawn_server_thread("lsp-read", move || {
-                let result = s.read_loop(&ctx);
+                let result = s.read_loop(&ctx, &g);
                 g.record(result);
             });
         }
 
-        if let Some(err) = g.wait()
+        if let Some(err) = g.wait(&ctx)
             && !err.is_eof()
             && ctx.err().is_some()
         {
@@ -1371,10 +1371,11 @@ impl Server {
     }
 
     // server.go:883
-    fn read_loop(self: &Arc<Self>, ctx: &Context) -> Result<(), Error> {
+    fn read_loop(self: &Arc<Self>, ctx: &Context, g: &ErrGroup) -> Result<(), Error> {
         let Some(mut reader) = self.r.lock().unwrap().take() else {
             panic!("readLoop started twice");
         };
+        let mut shutdown = false;
         loop {
             if let Some(err) = ctx.err() {
                 return Err(err.into());
@@ -1430,6 +1431,11 @@ impl Server {
                         self.cancel_request(&params.id);
                     }
                 } else {
+                    if req.id.is_some() {
+                        shutdown |= req.method == lsproto::SHUTDOWN_INFO.method;
+                    } else if req.method == lsproto::EXIT_INFO.method {
+                        g.end_if_busy(ctx, shutdown);
+                    }
                     self.request_queue.put(ctx, Arc::new(req))?;
                 }
             }
@@ -4757,8 +4763,13 @@ impl project::NpmExecutor for SessionClient {
     }
 }
 
+// How long a busy server has to finish once it should end (tsrs-only).
+const EXIT_GRACE: Duration = Duration::from_secs(2);
+
 // Go's errgroup.WithContext: the first member that returns an error cancels the group's context; Wait returns
 // that error after every member has returned.
+// tsrs-only: or `EXIT_GRACE` after the context is canceled. Not all work looks at its context, such as the walk of the
+// directories that an `include` names, and what is left of it ends with the process.
 #[derive(Clone)]
 struct ErrGroup {
     inner: Arc<ErrGroupInner>,
@@ -4767,7 +4778,8 @@ struct ErrGroup {
 struct ErrGroupInner {
     first: Mutex<Option<Error>>,
     cancel: CancelFunc,
-    handles: Mutex<Vec<JoinHandle<()>>>,
+    running: Mutex<usize>,
+    done: Condvar,
 }
 
 impl ErrGroup {
@@ -4778,7 +4790,8 @@ impl ErrGroup {
                 inner: Arc::new(ErrGroupInner {
                     first: Mutex::new(None),
                     cancel,
-                    handles: Mutex::new(Vec::new()),
+                    running: Mutex::new(0),
+                    done: Condvar::new(),
                 }),
             },
             ctx,
@@ -4796,19 +4809,38 @@ impl ErrGroup {
         }
     }
 
-    fn go(&self, name: &str, f: impl FnOnce() -> Result<(), Error> + Send + 'static) {
-        let g = self.clone();
-        let handle = spawn_server_thread(name, move || g.record(f()));
-        self.inner.handles.lock().unwrap().push(handle);
+    // tsrs-only: after `exit`. The dispatch loop ends the server, unless it is too busy to get to that message.
+    fn end_if_busy(&self, ctx: &Context, shutdown: bool) {
+        let (g, ctx) = (self.clone(), ctx.clone());
+        spawn_server_thread("lsp-exit", move || {
+            if !ctx.wait_timeout(EXIT_GRACE) {
+                g.record(Err(if shutdown {
+                    Error::tagged(ErrorTag::EOF, "EOF")
+                } else {
+                    Error::new("exit without shutdown")
+                }));
+            }
+        });
     }
 
-    fn wait(&self) -> Option<Error> {
-        let handles = std::mem::take(&mut *self.inner.handles.lock().unwrap());
-        for handle in handles {
-            let _ = handle.join();
-        }
+    fn go(&self, name: &str, f: impl FnOnce() -> Result<(), Error> + Send + 'static) {
+        *self.inner.running.lock().unwrap() += 1;
+        let g = self.clone();
+        spawn_server_thread(name, move || {
+            g.record(f());
+            *g.inner.running.lock().unwrap() -= 1;
+            g.inner.done.notify_all();
+        });
+    }
+
+    fn wait(&self, ctx: &Context) -> Option<Error> {
+        // The members run until the context is canceled.
+        ctx.wait();
+        let running = self.inner.running.lock().unwrap();
+        drop(self.inner.done.wait_timeout_while(running, EXIT_GRACE, |running| *running > 0));
         self.inner.cancel.call();
-        self.inner.first.lock().unwrap().clone()
+        // tsrs-only: no member has reported the cancellation if all are still busy.
+        self.inner.first.lock().unwrap().clone().or_else(|| ctx.err().map(Error::from))
     }
 }
 
