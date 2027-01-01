@@ -103,6 +103,8 @@ struct Scope {
     classes: Vec<Usable>,
     pipes: FxHashSet<String>,
     schemas: AngularSchemas,
+    /// Whether there are classes whose selectors are not known. They can be on any element.
+    has_other_classes: bool,
     /// Whether there can be pipes whose names are not known.
     has_other_pipes: bool,
 }
@@ -110,6 +112,8 @@ struct Scope {
 /// A component or directive with what it has from others.
 #[derive(Default)]
 struct Usable {
+    /// That of a component.
+    name: Option<String>,
     selectors: Vec<AngularSelector>,
     members: Members,
 }
@@ -120,6 +124,10 @@ struct Members {
     inputs: Vec<(String, String)>,
     /// Those that elements need, with "component Card".
     required: Vec<(String, String)>,
+    /// The names in `exportAs`, and whether each is that of a host directive.
+    exported: Vec<(String, bool)>,
+    /// Whether there can be other names in `exportAs`.
+    has_other_exports: bool,
     /// Whether there can be others.
     is_open: bool,
 }
@@ -301,9 +309,9 @@ impl Reader<'_> {
         if class.is_component && class.constant.is_none() && selectors.is_empty() {
             selectors = AngularSelector::parse("ng-component");
         }
-        // It can be on any element.
-        scope.schemas.is_any |= class.constant.is_some() && selectors.is_empty();
+        scope.has_other_classes |= class.constant.is_some() && selectors.is_empty();
         scope.classes.push(Usable {
+            name: class.is_component.then(|| class.name.clone()),
             selectors,
             members: self.members(place, &mut Vec::new(), &mut FxHashSet::default()),
         });
@@ -327,6 +335,8 @@ impl Reader<'_> {
         let mut result = Members {
             inputs: class.inputs.clone(),
             required: class.required.iter().map(|name| (name.clone(), of.clone())).collect(),
+            exported: class.exported.iter().flatten().map(|name| (name.clone(), false)).collect(),
+            has_other_exports: class.exported.is_none(),
             is_open: class.is_open,
         };
         let key = (place.file.addr(), place.at);
@@ -339,11 +349,14 @@ impl Reader<'_> {
         for host in hosts {
             let Some(Found::Class(directive)) = self.find(place.file, &host.class, 0) else {
                 result.is_open = true;
+                result.has_other_exports = true;
                 continue;
             };
             let is_around = around.contains(&(directive.file.addr(), directive.at));
             let members = self.members(&directive, around, hosted);
             result.is_open |= members.is_open && !is_around;
+            result.has_other_exports |= members.has_other_exports;
+            result.exported.extend(members.exported.into_iter().map(|(name, _)| (name, true)));
             // What the host directives of that one have can be used here in any case. Those inputs have no member.
             for (public, _) in members.inputs.iter().filter(|(_, member)| member.is_empty()) {
                 let required = members.required.iter().filter(|(required, _)| required == public);
@@ -373,6 +386,9 @@ impl Reader<'_> {
                     !is_own
                 });
                 result.inputs.append(&mut inherited.inputs);
+                result
+                    .exported
+                    .extend(inherited.exported.into_iter().filter(|(_, is_host)| *is_host));
                 // The message is about the class that is used, or about a host directive.
                 let of_parent = name(parent.class());
                 let required = inherited.required.into_iter();
@@ -381,8 +397,12 @@ impl Reader<'_> {
                     (public, own)
                 }));
                 result.is_open |= inherited.is_open;
+                result.has_other_exports |= inherited.has_other_exports;
             }
-            Some(_) => result.is_open = true,
+            Some(_) => {
+                result.is_open = true;
+                result.has_other_exports = true;
+            }
         }
         around.pop();
         result
@@ -585,6 +605,7 @@ fn check(
     element: &TemplateElement,
     scope: &Scope,
     dom: &mut Dom,
+    has_one_component: bool,
     problems: &mut Vec<(Span, i32, String)>,
 ) {
     let tag = element.tag.text(source);
@@ -592,8 +613,9 @@ fn check(
         return;
     }
     let is_angular = matches!(tag, "ng-container" | "ng-template");
-    let is_allowed =
-        scope.schemas.is_any || scope.schemas.is_custom && tag.contains('-') && !is_angular;
+    let is_allowed = scope.schemas.is_any
+        || scope.has_other_classes
+        || scope.schemas.is_custom && tag.contains('-') && !is_angular;
     let is_match =
         |usable: &&Usable| usable.selectors.iter().any(|own| own.is_match(&element.tokens));
     let classes: Vec<&Usable> = scope.classes.iter().filter(is_match).collect();
@@ -607,6 +629,23 @@ fn check(
     }
     if element.is_text {
         return;
+    }
+    let components: Vec<_> = classes.iter().filter_map(|class| class.name.as_ref()).collect();
+    if has_one_component && components.len() > 1 && tag != "ng-template" {
+        let names: Vec<String> = components.iter().map(|name| format!("'{name}'")).collect();
+        let names = names.join(", ");
+        let text = format!("Multiple components match node with tagname {tag}: {names}.");
+        problems.push((element.tag, 8023, text));
+    }
+    for (span, name) in &element.references {
+        let is_exported = |class: &&Usable| {
+            let Members { has_other_exports, exported, .. } = &class.members;
+            *has_other_exports || exported.iter().any(|(own, _)| own == name)
+        };
+        if !scope.has_other_classes && !classes.iter().any(is_exported) {
+            let text = format!("No directive found with exportAs '{}'.", name.trim());
+            problems.push((*span, 8003, text));
+        }
     }
     for class in &classes {
         let is_missing =
@@ -703,8 +742,8 @@ impl Workspace {
         // A project can be without these types.
         let has_dom = dom.has("div", "");
         let mut problems = Vec::new();
-        for ((owner, class), TemplateNames { elements, pipes }) in owners.into_iter().zip(templates)
-        {
+        for ((owner, class), names) in owners.into_iter().zip(templates) {
+            let TemplateNames { elements, pipes, has_one_component } = names;
             let scope = scopes.entry((owner.file_name().to_string(), class)).or_insert_with_key(
                 |(_, class)| {
                     let mut reader = reader();
@@ -725,7 +764,8 @@ impl Workspace {
                 continue;
             };
             for element in elements.iter().filter(|_| has_dom) {
-                check(&document.text, element, scope, &mut dom, &mut problems);
+                let text = &document.text;
+                check(text, element, scope, &mut dom, has_one_component, &mut problems);
             }
             for name in pipes {
                 let text = name.text(&document.text);

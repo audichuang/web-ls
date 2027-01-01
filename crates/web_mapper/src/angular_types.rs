@@ -34,6 +34,10 @@ use crate::{Options, Output};
 /// Angular checks: the checker infers the type parameters. `__VLS_unset` has `any` for the inputs without a value. The
 /// class then has that instance, too, as `made`. Of several generic classes with one selector none is made. Its
 /// members that are `computed` from a type parameter are not known then.
+///
+/// `__VLS_Reference` is what `#name` stands for: the one of the classes `E`, which are the components of the element or
+/// those that export `K`, or `D` without one. Of several only some can be in scope, so that is `any`. A host directive
+/// without a selector is only on the elements of the classes `O` that name it (`__VLS_Hosted`).
 pub const HELPERS: &str = "\
 declare global { interface __VLS_Angular {} }
 declare function __VLS_make<E>(): __VLS_One<E extends { make: infer F } ? F : never>;
@@ -75,6 +79,12 @@ declare function __VLS_contextOf<D, X>(guard: (directive: D, context: any) => co
 type __VLS_GuardOf<S, K extends string> = S extends { [P in `ngTemplateGuard_${K}`]: infer G } ? G : never;
 type __VLS_Stop<E, K extends string> = __VLS_Any<E> extends true ? () => void : \"binding\" extends __VLS_GuardOf<__VLS_Statics<E>, K> ? () => never : () => void;
 declare function __VLS_guard<E, K extends string>(): __VLS_Any<E> extends true ? (directive: any, value: any) => boolean : __VLS_Or<Extract<__VLS_GuardOf<__VLS_Statics<E>, K>, (...args: any) => any>, (directive: any, value: any) => boolean>;
+type __VLS_Components<E> = E extends { component: true } ? E : never;
+type __VLS_Exporting<E, K extends string> = E extends { exported: infer N } ? K extends N ? E : never : never;
+type __VLS_HostsOf<E> = E extends { hosts: infer H extends string } ? H : never;
+type __VLS_Hosted<E, O> = E extends { name: `${string}#${__VLS_HostsOf<O>}` } ? E : never;
+type __VLS_Only<N, U = N> = N extends unknown ? [U] extends [N] ? N : never : never;
+type __VLS_Reference<E, D> = [E] extends [never] ? D : [__VLS_Only<E extends { name: infer N } ? N : never>] extends [never] ? any : __VLS_Instance<E>;
 declare function __VLS_never(): never;
 declare const __VLS_shown: boolean;
 ";
@@ -132,7 +142,8 @@ pub fn templates(file: P<SourceFile>) -> Vec<String> {
     file.statements().nodes().iter().flat_map(|&class| templates_of(file, class)).collect()
 }
 
-/// The global interface for a selector: `kind` is `Component`, `Directive`, `Element` or `Pipe`. That of a file is a `Template`.
+/// The global interface for a selector: `kind` is `Component`, `Directive`, `Element` or `Pipe`. That of a file is a
+/// `Template`, and that of an `exportAs` an `Export` or `Hosted`, see `exports_of`.
 pub fn interface(kind: &str, name: &str) -> String {
     let mut result = format!("__VLS_{kind}_");
     for c in name.chars() {
@@ -176,6 +187,11 @@ struct Class {
     types: Option<String>,
     /// None for a pipe.
     members: Option<Members>,
+    is_component: bool,
+    /// The names in `exportAs`.
+    exported: Vec<&'static str>,
+    /// The names of its host directives.
+    hosts: Vec<&'static str>,
     /// The class it extends, see `parent`.
     parent: Option<Parent>,
 }
@@ -447,14 +463,20 @@ fn decorated(file: P<SourceFile>, module: &str, options: Options, code: &mut Cod
                     if let Some(options) = options {
                         list_members(file, class, class_type.as_deref(), options, &mut members);
                     }
+                    let is_component = decorator == "Component";
+                    let exported = text("exportAs").map_or_else(Vec::new, export_names);
+                    let interfaces = match text("selector") {
+                        Some(selector) => interfaces_of(&parse(selector), is_component),
+                        None => exports_of("Hosted", &exported, &[]),
+                    };
                     Class {
                         name,
-                        interfaces: interfaces_of(
-                            &parse(text("selector").unwrap_or_default()),
-                            decorator == "Component",
-                        ),
+                        interfaces,
                         types,
                         members: Some(members),
+                        is_component,
+                        exported,
+                        hosts: options.map_or_else(Vec::new, |options| hosts_of(file, options)),
                         parent: parent(file, class, &is_directive),
                     }
                 }
@@ -466,6 +488,9 @@ fn decorated(file: P<SourceFile>, module: &str, options: Options, code: &mut Cod
                         .collect(),
                     types,
                     members: None,
+                    is_component: false,
+                    exported: Vec::new(),
+                    hosts: Vec::new(),
                     parent: None,
                 },
                 _ => continue,
@@ -586,27 +611,36 @@ fn compiled(file: P<SourceFile>, base: &str, code: &mut Code) -> Option<()> {
         else {
             continue;
         };
-        let [_, selector, _, inputs, outputs, ..] = arguments else {
+        let [_, selector, export_as, inputs, outputs, ..] = arguments else {
             continue;
         };
-        let mut selectors = parse(string_type(*selector).unwrap_or_default());
+        let names = compiled_exports(*export_as);
+        let selectors = parse(string_type(*selector).unwrap_or_default());
         // Plain elements match these, too, and the directive may not be in scope.
-        selectors.retain(|selector| !selector.tokens.iter().all(|token| is_html(token)));
+        let (plain, selectors): (Vec<_>, Vec<_>) = selectors
+            .into_iter()
+            .partition(|selector| selector.tokens.iter().all(|token| is_html(token)));
+        let mut interfaces = interfaces_of(&selectors, kind == "ɵcmp");
+        if !plain.is_empty() {
+            interfaces.extend(exports_of("Export", &names, &plain));
+        } else if selectors.is_empty() {
+            interfaces.extend(exports_of("Hosted", &names, &[]));
+        }
         let (inputs, outputs) = (compiled_members(*inputs), compiled_members(*outputs));
         let signals = inputs.iter().map(|input| (input.member, input.is_signal));
         let all = signals.chain(outputs.iter().map(|output| (output.member, true)));
         let mut unclear = unclear(file, class, all);
-        let names = |members: Vec<Compiled>| -> Vec<_> {
+        let named = |members: Vec<Compiled>| -> Vec<_> {
             members.into_iter().map(|own| (own.public, own.member)).collect()
         };
-        let inputs = names(inputs);
+        let inputs = named(inputs);
         let listed = list_inputs(class, inputs.iter().map(|(_, member)| *member));
         unclear.extend(&listed);
         let members = Members {
             unclear,
             accepted: accept_any(&listed),
             inputs,
-            outputs: names(outputs),
+            outputs: named(outputs),
             listed,
             ..Default::default()
         };
@@ -616,9 +650,12 @@ fn compiled(file: P<SourceFile>, base: &str, code: &mut Code) -> Option<()> {
         });
         let class = Class {
             name,
-            interfaces: interfaces_of(&selectors, kind == "ɵcmp"),
+            interfaces,
             types,
             members: Some(members),
+            is_component: kind == "ɵcmp",
+            exported: names,
+            hosts: compiled_hosts(file, arguments),
             parent: parent(file, class, &|class| {
                 compiled_arguments(class).is_some_and(|(kind, _)| matches!(kind, "ɵcmp" | "ɵdir"))
             }),
@@ -1054,15 +1091,7 @@ fn interfaces_of(selectors: &[Selector], is_component: bool) -> Vec<(String, Vec
                 None => interface("Component", token),
             },
         };
-        let condition = if has_condition {
-            let excluded = excluded.iter().map(|tokens| format!("[{}]", union(tokens)));
-            let excluded: Vec<String> = excluded.collect();
-            let excluded =
-                if excluded.is_empty() { "never".to_string() } else { excluded.join(" | ") };
-            vec![format!("[{}, {excluded}]", union(needed))]
-        } else {
-            Vec::new()
-        };
+        let condition = if has_condition { vec![condition(needed, excluded)] } else { Vec::new() };
         match interfaces.iter_mut().find(|(other, _)| *other == name) {
             Some((_, conditions)) if conditions.is_empty() || condition.is_empty() => {
                 conditions.clear();
@@ -1072,6 +1101,62 @@ fn interfaces_of(selectors: &[Selector], is_component: bool) -> Vec<(String, Vec
         }
     }
     interfaces
+}
+
+/// The names in `exportAs: "one, two"`.
+pub fn export_names(text: &'static str) -> Vec<&'static str> {
+    text.split(',').map(str::trim).collect()
+}
+
+/// The same in the types of a package: `["one", "two"]`, or `never`.
+pub fn compiled_exports(list: P<SyntaxNode>) -> Vec<&'static str> {
+    if list.kind() != SyntaxKind::TupleType {
+        return Vec::new();
+    }
+    list.elements().iter().filter_map(|&name| string_type(name)).collect()
+}
+
+/// The names of the classes in `hostDirectives`.
+fn hosts_of(file: P<SourceFile>, options: P<SyntaxNode>) -> Vec<&'static str> {
+    let list = option(options, "hostDirectives").map(bare);
+    let list = list.filter(|list| list.kind() == SyntaxKind::ArrayLiteralExpression);
+    let items = list.iter().flat_map(|list| list.elements()).filter_map(|&item| {
+        let item = bare(item);
+        let is_object = item.kind() == SyntaxKind::ObjectLiteralExpression;
+        if is_object { option(item, "directive").map(bare) } else { Some(item) }
+    });
+    items
+        .filter(|class| class.kind() == SyntaxKind::Identifier)
+        .map(|class| text_of(file, class))
+        .collect()
+}
+
+/// The same in the types of a package: `[{ directive: typeof i1.Tip; inputs: {}; outputs: {}; }]`.
+fn compiled_hosts(file: P<SourceFile>, arguments: &[P<SyntaxNode>]) -> Vec<&'static str> {
+    let list = arguments.get(8).filter(|list| list.kind() == SyntaxKind::TupleType);
+    let items = list.into_iter().flat_map(|list| list.elements());
+    let items = items.filter(|item| item.kind() == SyntaxKind::TypeLiteral);
+    let classes = items.filter_map(|item| {
+        let mut members = item.members().iter();
+        members.find(|own| own.name().and_then(name_text) == Some("directive"))?.type_node()
+    });
+    classes.filter_map(|class| text_of(file, class).rsplit(['.', ' ']).next()).collect()
+}
+
+/// The global interfaces where `#name="exported"` finds a class that no attribute or tag leads to: one whose selector is
+/// for plain elements, `form` (`Export`), or that is only a host directive and has none (`Hosted`).
+fn exports_of(kind: &str, exported: &[&str], selectors: &[Selector]) -> Vec<(String, Vec<String>)> {
+    let conditions = selectors.iter().map(|own| condition(own.tokens.iter(), &own.excluded));
+    let conditions: Vec<String> = conditions.collect();
+    exported.iter().map(|name| (interface(kind, name), conditions.clone())).collect()
+}
+
+/// What a selector asks for: `[needed, [excluded] | [excluded]]`
+fn condition<'a>(needed: impl Iterator<Item = &'a String>, excluded: &[Vec<String>]) -> String {
+    let excluded: Vec<String> =
+        excluded.iter().map(|tokens| format!("[{}]", union(tokens))).collect();
+    let excluded = if excluded.is_empty() { "never".to_string() } else { excluded.join(" | ") };
+    format!("[{}, {excluded}]", union(needed))
 }
 
 /// The type for any of the strings.
@@ -1105,6 +1190,13 @@ fn push_class(code: &mut Code, file: P<SourceFile>, class: &Class) {
         code.push(" }; outputs: {");
         push_members(&mut code.text, &members.outputs);
         let _ = write!(code.text, " }}; unclear: {}", union(&members.unclear));
+        code.push(if class.is_component { "; component: true" } else { "" });
+        if !class.exported.is_empty() {
+            let _ = write!(code.text, "; exported: {}", union(&class.exported));
+        }
+        if !class.hosts.is_empty() {
+            let _ = write!(code.text, "; hosts: {}", union(&class.hosts));
+        }
         if !members.accepted.is_empty() {
             let _ = write!(code.text, "; accepted: {{ {}}}", members.accepted);
         }
