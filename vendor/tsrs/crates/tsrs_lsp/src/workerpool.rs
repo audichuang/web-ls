@@ -25,6 +25,8 @@ struct WorkerPoolState {
     jobs: VecDeque<Job>,
     threads: usize,
     idle: usize,
+    // How often `return_freed_memory` was called.
+    memory_returns: usize,
 }
 
 fn get_pool() -> &'static WorkerPool {
@@ -32,7 +34,12 @@ fn get_pool() -> &'static WorkerPool {
     POOL.get_or_init(|| {
         let parallelism = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
         WorkerPool {
-            state: Mutex::new(WorkerPoolState { jobs: VecDeque::new(), threads: 0, idle: 0 }),
+            state: Mutex::new(WorkerPoolState {
+                jobs: VecDeque::new(),
+                threads: 0,
+                idle: 0,
+                memory_returns: 0,
+            }),
             cond: Condvar::new(),
             max_idle_threads: parallelism.max(4),
         }
@@ -65,13 +72,28 @@ pub fn go(f: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// Each worker returns its freed memory to the system (`heap_collect`) once it has no job.
+pub(crate) fn return_freed_memory() {
+    let pool = get_pool();
+    pool.state.lock().unwrap().memory_returns += 1;
+    pool.cond.notify_all();
+}
+
 fn worker_loop(pool: &'static WorkerPool) {
     let mut state = pool.state.lock().unwrap();
+    let mut memory_returns = state.memory_returns;
     loop {
         if let Some(job) = state.jobs.pop_front() {
             drop(state);
             // Go's GOMAXPROCS: the thread starts at once, but runs once a slot is free (tsrs_core `runslots`).
             run_or_exit(|| tsrs_core::runslots::run(job));
+            state = pool.state.lock().unwrap();
+            continue;
+        }
+        if memory_returns != state.memory_returns {
+            memory_returns = state.memory_returns;
+            drop(state);
+            tsrs_core::memsplit::heap_collect(true);
             state = pool.state.lock().unwrap();
             continue;
         }
