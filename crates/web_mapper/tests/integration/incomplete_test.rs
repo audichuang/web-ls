@@ -83,11 +83,13 @@ fn angular_components() {
         @Component({ selector: '表', template: '中{{ /é|[)]/.test(a) }}', styles: ['.é {}', `.b {}`] })\n\
         export class A { a = /`/ }\n\
         @Component({ templateUrl: './中.html', styles: `.文 {}` })\nexport class B {}\n\
-        @Component({ template: '<p title=\"表\"></p>文' })\nexport default class C {}";
+        @Component({ template: '<p title=\"表\"></p>文' })\nexport default class C {}\n\
+        @Directive({ host: { '(c)': 'd', ...h, i() {} }, inputs: [e] })\nclass D { [f] = 1; @Input() ['g'] = 2; j = import('./k') }";
     let check = |source: &str| {
         web_mapper::with_syntax_tree("/p/a", source, ".ts", ScriptKind::TS, |file| {
             web_mapper::embedded(file).len() + web_mapper::referenced(file).len()
         });
+        web_mapper::angular_classes("/p/a.ts", source);
         let markup = web_syntax::angular::inline(source).markup(source);
         assert_eq!(markup.len(), source.len(), "{source}");
     };
