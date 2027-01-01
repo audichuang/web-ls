@@ -678,6 +678,11 @@ fn classes_imported_under_the_name_of_another() {
     let page = "import { Component } from '@angular/core'\nimport { NewCard as Card } from './cards'\n@Component({ imports: [Card], template: '<app-card [size]=\"2\"/>' })\nexport class Page {}\n";
     let refused = rename(&angular(&[("cards.ts", &cards), ("page.ts", page)]), "width");
     assert!(refused.unwrap_err().contains("under the name of another class"));
+    for odd in ["as", "New·Card"] {
+        let (cards, page) = (cards.replace("NewCard", odd), page.replace("NewCard", odd));
+        let refused = rename(&angular(&[("cards.ts", &cards), ("page.ts", &page)]), "width");
+        assert!(refused.unwrap_err().contains("under the name of another class"), "{odd}");
+    }
     let (cards, page) = (cards.replace("/*|*/", ""), page.replace("size", "si/*|*/ze"));
     let refused = rename(&angular(&[("cards.ts", &cards), ("page.ts", &page)]), "width");
     assert!(refused.unwrap_err().contains("under the name of another class"));

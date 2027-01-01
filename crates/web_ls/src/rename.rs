@@ -60,7 +60,10 @@ pub fn dispatch(
         let name = new_name.as_deref().unwrap_or(target.name());
         let message = request(&member.uri, member.range.start, name);
         let is_prepared = new_name.is_none();
+        // `finish` needs the texts again.
+        let texts = workspace.clone();
         let restore = move |result: Value| {
+            drop(texts);
             if is_prepared && !matches!(result, Value::Null) {
                 placeholder(target.range, target.name()).to_json()
             } else {

@@ -43,7 +43,7 @@ use tsrs_lsproto::{
 };
 use tsrs_project::BuiltinContentMappers;
 use tsrs_vfs::FS;
-use web_index::{FileKind, Index, is_plain_script, is_relevant};
+use web_index::{FileKind, Index, Texts, is_plain_script, is_relevant};
 use web_syntax::PositionEncoding;
 use web_syntax::markup::Language;
 
@@ -75,9 +75,25 @@ pub(crate) struct Workspace {
     pub snippets: bool,
     /// That of the request, if work for it can take long.
     pub ctx: Context,
+    pub known: Arc<Known>,
+    /// Keeps the texts of files for a request that asks for them again and again.
+    _texts: Option<Arc<Texts>>,
+}
+
+/// What a request has found out.
+#[derive(Default)]
+pub(crate) struct Known {
+    names: declared::Known,
+    classes: angular::rename::Known,
 }
 
 impl Workspace {
+    /// For a rename, which asks about all files for each name.
+    fn for_rename(self, ctx: &Context) -> Workspace {
+        let texts = Some(self.index.keep_texts());
+        Workspace { ctx: ctx.clone(), _texts: texts, ..self }
+    }
+
     /// The items until the client cancels the request. What is made of a part of them never gets to it.
     fn until_cancelled<I: IntoIterator>(&self, items: I) -> impl Iterator<Item = I::Item> + use<I> {
         let ctx = self.ctx.clone();
@@ -106,6 +122,8 @@ impl WebExtension {
             encoding: self.encoding.get().copied().unwrap_or(PositionEncoding::Utf16),
             snippets: self.snippets.get().copied().unwrap_or_default(),
             ctx: Context::background(),
+            known: Arc::default(),
+            _texts: None,
         })
     }
 
@@ -833,7 +851,7 @@ impl Extension for WebExtension {
                     Method::TEXT_DOCUMENT_PREPARE_RENAME | Method::TEXT_DOCUMENT_RENAME
                 )
             {
-                let workspace = Workspace { ctx: ctx.clone(), ..workspace };
+                let workspace = workspace.for_rename(ctx);
                 let req = RequestMessage {
                     id: req.id.clone(),
                     method: req.method,
@@ -911,7 +929,7 @@ impl Extension for WebExtension {
         edit: &mut lsproto::WorkspaceEdit,
     ) -> Result<(), Error> {
         self.workspace().map_or(Ok(()), |workspace| {
-            let workspace = Workspace { ctx: ctx.clone(), ..workspace };
+            let workspace = workspace.for_rename(ctx);
             rename::finish(&workspace, &params.text_document.uri, edit).map_err(features::failed)
         })
     }

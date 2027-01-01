@@ -1,5 +1,6 @@
 //! What else the server does while it renames.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -343,6 +344,24 @@ fn a_cancelled_rename_stops() {
         drop(release);
         assert_eq!(error_of(&answer), Some(ErrorCode::REQUEST_CANCELLED.0));
         assert!(count.load(Ordering::SeqCst) < 5, "{from}: it read {count:?} more files");
+        server.close.close().unwrap();
+    }
+}
+
+/// The names of a project are looked up class by class, and most classes have an input with a common name.
+#[test]
+fn a_rename_reads_a_file_only_a_few_times() {
+    for from in ["card.ts", "page0.html"] {
+        let server = start(30);
+        let counts = Arc::new(Mutex::new(BTreeMap::<String, usize>::new()));
+        let reads = Arc::clone(&counts);
+        *server.on_read.lock().unwrap() = Arc::new(move |path| {
+            *reads.lock().unwrap().entry(path.to_string()).or_default() += 1;
+        });
+        assert_eq!(error_of(&server.rename(from)), None);
+        let counts = counts.lock().unwrap();
+        let most = counts.iter().max_by_key(|(_, count)| **count).unwrap();
+        assert!(*most.1 <= 3, "{from}: it read {} {} times", most.0, most.1);
         server.close.close().unwrap();
     }
 }

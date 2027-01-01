@@ -412,6 +412,24 @@ fn a_workspace_at_the_root() {
     assert_eq!(class_names(&index), ["card".into()]);
 }
 
+/// A rename keeps the texts that it reads, and of a directory nothing but the directory itself is reported.
+#[test]
+fn texts_that_are_kept_while_a_directory_changes() {
+    for directory in ["/p/parts", "/p/parts/", "/p/chart.js"] {
+        let path = format!("{}/a.css", directory.trim_end_matches('/'));
+        let files: Arc<dyn FS> =
+            Arc::new(vfstest::from_map([(&*path, ".old { color: red }\n")], true));
+        let index = Index::new(Arc::clone(&files), &["/p".to_string()]);
+        index.scan();
+        let _texts = index.keep_texts();
+        assert_eq!(index.text(&path).as_deref(), Some(".old { color: red }\n"));
+        files.write_file(&path, ".new { color: red }\n").expect("the file can change");
+        index.file_changed(directory);
+        assert_eq!(index.text(&path).as_deref(), Some(".new { color: red }\n"), "{directory}");
+        assert_eq!(class_names(&index), ["new".into()], "{directory}");
+    }
+}
+
 #[test]
 fn a_directory_that_is_deleted_during_the_scan() {
     let files: &'static dyn FS = Box::leak(Box::new(vfstest::from_map(
