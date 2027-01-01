@@ -2782,7 +2782,10 @@ impl Server {
                         if let Some(text_edit) = &edit.text_edit {
                             let key = (uri.clone(), text_edit.range);
                             let entry = seen_edits.entry(key);
-                            if matches!(&entry, Entry::Occupied(entry) if *entry.get() == text_edit.new_text) {
+                            // tsrs-only: projects with different `paths` can write the same import differently; the first one does.
+                            if matches!(&entry, Entry::Occupied(entry) if *entry.get() == text_edit.new_text
+                                || text_edit.range.start != text_edit.range.end)
+                            {
                                 return None;
                             }
                             entry.insert_entry(text_edit.new_text.clone());

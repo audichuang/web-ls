@@ -1179,7 +1179,10 @@ impl Session {
             ctx,
             ResourceRequest {
                 documents: uris.to_vec(),
-                project_tree: Some(ProjectTreeRequest::default()),
+                project_tree: Some(ProjectTreeRequest {
+                    solution_siblings: true,
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
             false, /*callerRef*/
@@ -1190,7 +1193,19 @@ impl Session {
             active_file = uris[0].file_name();
         }
 
-        let projects = snapshot.project_collection.language_service_projects();
+        let mut projects = snapshot.project_collection.language_service_projects();
+        // tsrs-only: the first edit of an import is the one that stays. A file belongs to the first project that has it, in
+        // the order of the references.
+        let mut order: FxHashMap<Path, usize> = FxHashMap::default();
+        for config in snapshot.project_collection.config_file_registry.configs.values() {
+            let Some(command_line) = &config.command_line else { continue };
+            for (index, name) in command_line.resolved_project_reference_paths().iter().enumerate()
+            {
+                let first = order.entry((self.to_path)(name)).or_insert(index);
+                *first = index.min(*first);
+            }
+        }
+        projects.sort_by_key(|project| order.get(&project.config_file_path).copied().unwrap_or(0));
         let mut services = Vec::with_capacity(projects.len());
         services.extend(projects.into_iter().filter_map(|project| {
             let program = project.get_program()?;
