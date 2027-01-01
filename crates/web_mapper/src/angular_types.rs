@@ -47,7 +47,9 @@ use crate::{Options, Output};
 /// Angular checks: the checker infers the type parameters. `__VLS_unset` has `any` for the inputs without a value. The
 /// class then has that instance, too, as `made`. Of several generic classes with one selector none is made. Its
 /// members that are `computed` from a type parameter are not known then. It takes `__VLS_Inputs`, what the inputs that the
-/// entry `E` knows have in its instance `I`. One that is only `listed` tells type parameters, but takes anything.
+/// entry `E` knows have in its instance `I`. One that is only `listed` tells type parameters, but takes anything. So do an
+/// input that is not known and an attribute that is no input: the checker writes the message of a problem in the call
+/// after every edit, though it is not shown, and infers again.
 ///
 /// `__VLS_Reference` is what `#name` stands for: the one of the classes `E`, which are the components of the element or
 /// those that export `K`, or `D` without one. Of several only some can be in scope, so that is `any`. A host directive
@@ -123,7 +125,7 @@ type __VLS_Passed<E, M extends string, S = never> = E extends { accepted: { [P i
 type __VLS_Kept<A, V> = __VLS_Any<A> extends true ? V : [A] extends [import(\"@angular/core\").InputSignalWithTransform<any, any>] ? __VLS_Accepted<V> : V;
 type __VLS_Names<E, S = never> = E extends { inputs: infer M; name: infer Q } ? keyof M | __VLS_Names<__VLS_Parent<E, S | Q>, S | Q> : never;
 type __VLS_Told<E, I, M, A> = E extends { listed: infer L } ? M extends L & keyof I & keyof A ? __VLS_Kept<A[M], I[M]> : __VLS_Taken<E, I, M, A> : __VLS_Taken<E, I, M, A>;
-type __VLS_Inputs<E, I> = { [P in __VLS_Names<E> & string]: __VLS_Told<E, I, __VLS_Of<E, \"inputs\", P>, __VLS_InstanceOf<E>> };
+type __VLS_Inputs<E, I> = { [P in __VLS_Names<E> & string]: [__VLS_Told<E, any, __VLS_Of<E, \"inputs\", P>, any>] extends [never] ? any : __VLS_Told<E, I, __VLS_Of<E, \"inputs\", P>, __VLS_InstanceOf<E>> } & { [name: string]: any };
 ";
 
 /// How a file with `Options::SHARED` gets those of the `@angular/core` that it imports. They are always written as

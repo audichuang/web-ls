@@ -41,7 +41,7 @@ declare function $any(value: any): any;
 declare function $safeNavigationMigration<T>(value: T): T;
 type __VLS_ClassOf<C> = C extends abstract new (...args: any) => infer I ? abstract new () => I : C;
 declare function __VLS_make<E>(): __VLS_Types.__VLS_One<E extends { make: infer F } ? F : never>;
-declare function __VLS_unset<E>(): E extends { make: any } ? { [P in __VLS_Types.__VLS_Names<E>]: any } : {};
+declare function __VLS_unset<E>(): __VLS_Types.__VLS_Or<E extends { make: any } ? { [P in __VLS_Types.__VLS_Names<E>]: any } : never, {}>;
 declare function __VLS_accept<T>(value: T): void;
 declare function __VLS_suggest<T>(value: T): void;
 declare function __VLS_suggest<T>(value: unknown): void;
