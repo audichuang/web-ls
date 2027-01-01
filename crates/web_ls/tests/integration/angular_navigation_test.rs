@@ -74,6 +74,18 @@ fn references_in_inline_templates() {
     }
 }
 
+#[test]
+fn references_with_a_decorator_in_a_template() {
+    let host = "import { Component } from '@angular/core'
+@Component({ template: `<!-- @Component({template: 'wide'}) -->` })
+class Host {}
+";
+    let template = "<app-keys [wi/*|*/de]=\"1\" />";
+    let project = project(&[("page.html", template), ("host.spec.ts", host)]);
+    assert_eq!(references(&project), ["page.html:1:wide", "page.ts:9:width"]);
+    project.close();
+}
+
 fn found(project: &Project, method: Method) -> Vec<String> {
     let response: lsproto::DefinitionResponse = project.typed(method, "");
     project.show(response.locations)

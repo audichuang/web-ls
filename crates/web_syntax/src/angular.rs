@@ -16,6 +16,9 @@ pub fn inline(source: &str) -> Inline {
     for start in memchr::memmem::find_iter(source.as_bytes(), DECORATOR) {
         decorator(source, start + DECORATOR.len(), &mut inline);
     }
+    // One that is written in a template is text there.
+    inline.templates.sort_by_key(|own| own.start);
+    inline.templates.dedup_by(|own, before| own.start < before.end);
     inline
 }
 
