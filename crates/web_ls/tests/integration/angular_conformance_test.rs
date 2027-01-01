@@ -191,112 +191,8 @@ type Known = (&'static str, &'static [&'static str]);
 /// Why cases are not like Angular yet, and what differs in each. This has to change with what is fixed.
 const KNOWN: &[(&str, &[Known])] = &[
     (
-        "Whether the element has what a host binding sets is not checked",
+        "An input or output that host directives give several names is not reported",
         &[
-            ("should validate host bidings against the schema", &["no 6:11-16 NG8002 [foo]"]),
-            (
-                "host bindings > should infer the element name from the selector",
-                &["no 7:11-16 NG8002 [foo]"],
-            ),
-            (
-                "host bindings > should report if one tag name supports a property, but another one does not",
-                &["no 7:11-18 NG8002 [value]"],
-            ),
-            ("should check @HostBinding decorator with no arguments", &["no 6:18-21 NG8002 foo"]),
-            (
-                "should check @HostBinding decorator with a string argument",
-                &["no 6:17-20 NG8002 foo"],
-            ),
-            ("should check host bindings on a directive", &["no 14:17-20 NG8002 foo"]),
-        ],
-    ),
-    (
-        "The inputs and outputs of host directives are not known",
-        &[
-            (
-                "should check component listening to output from host directive",
-                &["no 11:36-42 2345 $event"],
-            ),
-            (
-                "should check component listening to own output and from host directive",
-                &["no 11:42-48 2345 $event"],
-            ),
-            (
-                "should check directive listening to output from host directive",
-                &["no 10:36-42 2345 $event"],
-            ),
-            (
-                "should check directive listening to own output and from host directive",
-                &["no 10:42-48 2345 $event"],
-            ),
-            (
-                "input coercion > should type check inputs with a transform function coming from a host directive",
-                &["no 15:26-29 2322 val"],
-            ),
-            (
-                "host directives > should check bindings to host directive inputs",
-                &["no 19:24-29 2322 input", "no 19:46-51 2322 alias"],
-            ),
-            (
-                "host directives > should check bindings to host directive outputs",
-                &["no 24:40-46 2345 $event", "no 25:40-46 2345 $event"],
-            ),
-            (
-                "host directives > should not pick up host directive inputs/outputs that have not been exposed",
-                &["no 19:73-79 2345 $event"],
-            ),
-            (
-                "host directives > should check bindings to inherited host directive inputs",
-                &["no 22:24-29 2322 input", "no 22:46-51 2322 alias"],
-            ),
-            (
-                "host directives > should check bindings to inherited host directive outputs",
-                &["no 27:40-46 2345 $event", "no 28:40-46 2345 $event"],
-            ),
-            (
-                "host directives > should check bindings to aliased host directive inputs",
-                &["no 19:24-37 2322 ownInputAlias", "no 19:54-65 2322 customAlias"],
-            ),
-            (
-                "host directives > should check bindings to aliased host directive outputs",
-                &["no 24:46-52 2345 $event", "no 25:43-49 2345 $event"],
-            ),
-            (
-                "host directives > should check bindings to inherited host directive inputs 2",
-                &["no 24:24-29 2322 input", "no 24:46-51 2322 alias"],
-            ),
-            (
-                "host directives > should check bindings to inherited host directive outputs 2",
-                &["no 29:40-46 2345 $event", "no 30:40-46 2345 $event"],
-            ),
-            (
-                "host directives > generic host directive used by hosts that expose different inputs > should infer the type when the host exposing more inputs comes first",
-                &["no 30:64-70 2345 $event"],
-            ),
-            (
-                "ngtsc module scopes > diagnostics > ngtsc host directives compilation > de-duplication > should expose original inputs if a directive matches both as a host directive and through the template",
-                &["no 18:42-65 NG8002 [valueAlias]=\"greeting\""],
-            ),
-            (
-                "ngtsc module scopes > diagnostics > ngtsc host directives compilation > de-duplication > should expose original outputs if a directive matches both as a host directive and through the template",
-                &["no 18:84-90 2345 $event"],
-            ),
-            (
-                "ngtsc module scopes > diagnostics > ngtsc host directives compilation > de-duplication > should combine inputs configuration if host directive is exposed multiple times with non-conflicting configurations",
-                &["no 24:24-29 2322 value", "no 24:43-53 2322 otherAlias"],
-            ),
-            (
-                "ngtsc module scopes > diagnostics > ngtsc host directives compilation > de-duplication > should combine inputs configuration if host directive is exposed multiple times with identical configurations",
-                &["no 23:24-29 2322 value"],
-            ),
-            (
-                "ngtsc module scopes > diagnostics > ngtsc host directives compilation > de-duplication > should combine output configuration if host directive is exposed multiple times with non-conflicting configurations",
-                &["no 24:48-54 2345 $event", "no 24:85-91 2345 $event"],
-            ),
-            (
-                "ngtsc module scopes > diagnostics > ngtsc host directives compilation > de-duplication > should combine outputs configuration if host directive is exposed multiple times with identical configurations",
-                &["no 23:48-54 2345 $event"],
-            ),
             (
                 "ngtsc module scopes > diagnostics > ngtsc host directives compilation > validations > should produce a diagnostic if an input is exposed under multiple names in a chain of host directives",
                 &["no 22:15-18 NG8024 div"],
@@ -316,39 +212,30 @@ const KNOWN: &[(&str, &[Known])] = &[
         ],
     ),
     (
-        "Unknown properties of `<ng-template>` are not reported",
+        "Of outputs with one name, the one of the class hides that of its host directive",
         &[
             (
-                "legacy schema checking with the DOM schema > strictNgTemplateTypes > should check for unknown properties on an ng-template",
-                &["no 5:27-36 NG8002 [foo]=\"1\""],
+                "should check component listening to own output and from host directive",
+                &["no 11:42-48 2345 $event"],
             ),
             (
-                "legacy schema checking with the DOM schema > strictNgTemplateTypes > should report standard DOM properties on ng-template",
-                &["no 5:27-43 NG8002 [id]=\"\\'my-id\\'\""],
-            ),
-            (
-                "legacy schema checking with the DOM schema > strictNgTemplateTypes > should report unknown properties on ng-template even when CUSTOM_ELEMENTS_SCHEMA is present",
-                &["no 6:27-36 NG8002 [foo]=\"1\""],
-            ),
-            (
-                "legacy schema checking with the DOM schema > strictNgTemplateTypes > should check nested ng-template schema in template bodies with deep schema checks",
-                &["no 5:40-49 NG8002 [foo]=\"1\""],
-            ),
-            (
-                "legacy schema checking with the DOM schema > strictNgTemplateTypes > should check unclaimed inputs on nested ng-template matching a directive with deep schema checks",
-                &["no 8:46-55 NG8002 [foo]=\"1\""],
-            ),
-            (
-                "legacy schema checking with the DOM schema > strictNgTemplateTypes > should report unclaimed properties on an ng-template that matches a directive",
-                &["no 10:37-46 NG8002 [bar]=\"2\""],
+                "should check directive listening to own output and from host directive",
+                &["no 10:42-48 2345 $event"],
             ),
         ],
     ),
     (
-        "An unknown element that a directive matches is not reported",
+        "The parameters of a generic host directive are not known",
         &[(
-            "legacy schema checking with the DOM schema > should report unknown element error when matched only by an attribute directive",
-            &["no 14:14-48 NG8001 <tn-uploader [formControl]=\"ctrl\">"],
+            "host directives > generic host directive used by hosts that expose different inputs > should infer the type when the host exposing more inputs comes first",
+            &["no 30:64-70 2345 $event"],
+        )],
+    ),
+    (
+        "The names of a host directive are known where its own selector matches, too",
+        &[(
+            "ngtsc module scopes > diagnostics > ngtsc host directives compilation > de-duplication > should expose original inputs if a directive matches both as a host directive and through the template",
+            &["no 18:42-65 NG8002 [valueAlias]=\"greeting\""],
         )],
     ),
     (
@@ -357,59 +244,6 @@ const KNOWN: &[(&str, &[Known])] = &[
             "legacy schema checking with the DOM schema > should check for unknown elements inside an SVG foreignObject",
             &["no 8:9-20 NG8001 <xhtml:foo>"],
         )],
-    ),
-    (
-        "The type that the `transform` of an input takes is not known",
-        &[
-            (
-                "input coercion > should type check using the first parameter type of a simple transform function",
-                &["no 12:26-29 2322 val"],
-            ),
-            (
-                "input coercion > should type check using the transform function specified in the `inputs` array",
-                &["no 18:26-29 2322 val"],
-            ),
-            (
-                "input coercion > should type check using the first parameter type of a built-in function",
-                &["no 10:26-29 2322 val"],
-            ),
-            (
-                "input coercion > should type check an imported transform function with a complex type",
-                &["no 11:26-29 2322 val"],
-            ),
-            (
-                "input coercion > should type check an imported transform function with a complex type from an external library",
-                &["no 11:26-29 2322 val"],
-            ),
-            (
-                "input coercion > should type check an input with a generic transform type",
-                &["no 17:26-37 2322 importedVal", "no 17:54-62 2322 localVal"],
-            ),
-            (
-                "input coercion > should type check an input with a generic transform union type",
-                &["no 11:26-29 2322 val"],
-            ),
-            (
-                "input coercion > should type check an input with a generic transform type from an external library",
-                &["no 11:26-29 2322 val"],
-            ),
-            (
-                "input coercion > should type check static inputs against the transform function type",
-                &["no 12:25-28 2322 val"],
-            ),
-            (
-                "input coercion > should type check inputs with a transform inherited from a parent class",
-                &["no 9:26-29 2322 val"],
-            ),
-            (
-                "input coercion > should type check inputs with transforms referring to an ambient type",
-                &["no 20:24-36 2322 expectsInput"],
-            ),
-            (
-                "input coercion > should type check a two-way binding to an input with a transform",
-                &["no 13:27-30 2322 val"],
-            ),
-        ],
     ),
     (
         "`preserveWhitespaces`, with which a blank is one of the nodes of a `@placeholder`, is not known",
@@ -460,67 +294,12 @@ const KNOWN: &[(&str, &[Known])] = &[
         ],
     ),
     (
-        "Unknown events are not reported",
-        &[
-            (
-                "strictUnclaimedEventNames > should report events matching neither an output nor a native DOM event",
-                &["no 20:27-37 NG8030 someOutptu"],
-            ),
-            (
-                "strictUnclaimedEventNames > should report unclaimed camelCase events on elements with matched directives",
-                &["no 20:29-36 NG8030 myEvent"],
-            ),
-            (
-                "strictUnclaimedEventNames > should report output typos on components even when using CUSTOM_ELEMENTS_SCHEMA",
-                &["no 20:27-37 NG8030 someOutptu"],
-            ),
-            (
-                "strictUnclaimedEventNames > should report the internal property name of an aliased output",
-                &["no 20:27-39 NG8030 internalProp"],
-            ),
-            (
-                "strictUnclaimedEventNames > should report camelCase bubbling custom events listened to via event delegation",
-                &["no 20:29-38 NG8030 cardSwipe"],
-            ),
-        ],
-    ),
-    (
-        "Inputs that are private, protected or `readonly` are not checked like Angular does",
-        &[
-            (
-                "restricted inputs > with strictInputAccessModifiers > should report invalid type assignment when field name is not a valid JS identifier",
-                &["no 6:24-40 2322 private-input.xs"],
-            ),
-            (
-                "restricted inputs > with strict inputs > should produce diagnostics when assigning incorrect type to readonly, private, or protected fields",
-                &["no 6:48-62 2322 protectedField", "no 6:73-85 2322 privateField"],
-            ),
-        ],
-    ),
-    (
-        "Parameters without a type are an error in the arrow functions of templates",
-        &[
-            (
-                "arrow functions > should not report implicit any errors on arrow functions defined in @let",
-                &["6:20-21 7006"],
-            ),
-            (
-                "arrow functions > should report arrow functions with more parameters than the callback receives",
-                &["no 5:38-45 2345 attempt", "5:37-63 2345", "5:38-45 7006"],
-            ),
-            (
-                "arrow functions > should map errors at an unparenthesized parameter in an interpolation",
-                &["no 2:9-16 2345 attempt", "2:9-16 7006", "2:9-33 2345"],
-            ),
-            (
-                "arrow functions > should not report implicit any errors on arrow functions without a contextual type",
-                &["5:39-40 7006", "5:42-43 7006"],
-            ),
-        ],
-    ),
-    (
         "An attribute that HTML has, too, is not taken for that of a directive, which may not be in scope",
         &[
+            (
+                "input coercion > should type check static inputs against the transform function type",
+                &["no 12:25-28 2322 val"],
+            ),
             ("should check regular attributes that are directive inputs", &["no 6:23-26 2322 foo"]),
             (
                 "strictAttributeTypes > should produce an error for text attributes when enabled",
@@ -529,26 +308,6 @@ const KNOWN: &[(&str, &[Known])] = &[
             (
                 "strictAttributeTypes > should produce an error for text attributes when overall strictness is enabled",
                 &["no 6:28-36 2322 disabled", "no 6:37-41 2322 cols"],
-            ),
-        ],
-    ),
-    (
-        "A two-way binding whose input and output are of different directives is not reported",
-        &[
-            ("should check split two way binding", &["no 6:27-32 NG8007 value"]),
-            ("when input and output go to different directives", &["no 6:27-32 NG8007 value"]),
-        ],
-    ),
-    (
-        "The events of animations have no type",
-        &[
-            (
-                "strictOutputEventTypes and animation event bindings > should check expressions and let $event be of type AnimationEvent when enabled",
-                &["no 6:54-60 2345 $event"],
-            ),
-            (
-                "strictOutputEventTypes and animation event bindings > should check expressions and let $event be of type AnimationEvent when overall strictness is enabled",
-                &["no 6:54-60 2345 $event"],
             ),
         ],
     ),
@@ -574,13 +333,6 @@ const KNOWN: &[(&str, &[Known])] = &[
         )],
     ),
     (
-        "Inputs whose names are not identifiers are not checked",
-        &[(
-            "should support inputs and outputs with names that are not JavaScript identifiers",
-            &["no 6:24-37 2322 some-input.xs"],
-        )],
-    ),
-    (
         "`trackBy` of `*ngFor` is not checked",
         &[(
             "should reject NgFor iteration when trackBy is incompatible with item type",
@@ -600,18 +352,30 @@ const KNOWN: &[(&str, &[Known])] = &[
         )],
     ),
     (
-        "An input that is `readonly` has the type of its first value, `false` and not `boolean`",
-        &[(
-            "restricted inputs > with strict inputs > should widen the inferred literal type of readonly fields",
-            &["6:36-40 2345"],
-        )],
+        "What is in views is not looked at with `annotateForClosureCompiler` alone",
+        &[
+            (
+                "legacy schema checking with the DOM schema > strictNgTemplateTypes > should check nested ng-template schema in template bodies with deep schema checks",
+                &["no 5:40-49 NG8002 [foo]=\"1\""],
+            ),
+            (
+                "legacy schema checking with the DOM schema > strictNgTemplateTypes > should check unclaimed inputs on nested ng-template matching a directive with deep schema checks",
+                &["no 8:46-55 NG8002 [foo]=\"1\""],
+            ),
+        ],
     ),
     (
         "A template with escapes in its string is not checked",
-        &[(
-            "template literals > should check template literals with escaped characters",
-            &["no 5:33-37 2345 k(na"],
-        )],
+        &[
+            (
+                "template literals > should check template literals with escaped characters",
+                &["no 5:33-37 2345 k(na"],
+            ),
+            (
+                "legacy schema checking with the DOM schema > strictNgTemplateTypes > should report standard DOM properties on ng-template",
+                &["no 5:27-43 NG8002 [id]=\"\\'my-id\\'\""],
+            ),
+        ],
     ),
     (
         "A template that is not written in the decorator is not checked",
@@ -643,6 +407,14 @@ const KNOWN: &[(&str, &[Known])] = &[
     (
         "More or less of an expression is marked than Angular marks",
         &[
+            (
+                "arrow functions > should report arrow functions with more parameters than the callback receives",
+                &["no 5:38-45 2345 attempt", "5:37-63 2345"],
+            ),
+            (
+                "arrow functions > should map errors at an unparenthesized parameter in an interpolation",
+                &["no 2:9-16 2345 attempt", "2:9-33 2345"],
+            ),
             (
                 "should ignore @HostListener parameters that are not static",
                 &["no 8:32-35 2554 two", "8:32-39 2554"],

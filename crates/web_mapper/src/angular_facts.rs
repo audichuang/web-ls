@@ -6,8 +6,9 @@ use tsrs_core::P;
 
 use crate::angular_selector::{Selector, parse};
 use crate::angular_types::{
-    bare, classes, compiled_arguments, compiled_exports, compiled_members, decorator, export_names,
-    list_members, members, name_text, option, property, string_type, templates_of, text_of,
+    bare, classes, compiled_arguments, compiled_exports, compiled_members, constant, decorator,
+    export_names, list_members, members, name_text, option, property, string_option, string_type,
+    templates_of, text_of, value,
 };
 
 /// Lists of lists beyond this are not read: one can have itself.
@@ -40,6 +41,8 @@ pub struct AngularClass {
     /// The names in templates, and those of the members.
     pub inputs: Vec<(String, String)>,
     pub outputs: Vec<String>,
+    /// Whether it can have outputs that are not known here.
+    pub has_open_outputs: bool,
     /// Those of the inputs that every element needs.
     pub required: Vec<String>,
     pub is_pipe: bool,
@@ -67,11 +70,12 @@ pub struct AngularClass {
     pub constant: Option<AngularItem>,
 }
 
-/// A host directive with the names that elements have for its inputs, and its own.
+/// A host directive with the names that elements have for its inputs and outputs, and its own.
 #[derive(PartialEq, Eq)]
 pub struct AngularHost {
     pub class: AngularItem,
     pub inputs: Vec<(String, String)>,
+    pub outputs: Vec<(String, String)>,
 }
 
 /// The names that are allowed although nothing declares them.
@@ -310,7 +314,7 @@ fn is_type_import(file: P<SourceFile>, local: &str) -> bool {
 }
 
 /// The variables at the top of a file.
-fn variables(file: P<SourceFile>) -> impl Iterator<Item = P<SyntaxNode>> {
+pub fn variables(file: P<SourceFile>) -> impl Iterator<Item = P<SyntaxNode>> {
     let statements = file.statements().nodes().iter();
     statements.filter(|statement| statement.kind() == SyntaxKind::VariableStatement).flat_map(
         |statement| {
@@ -540,8 +544,9 @@ fn public(members: Vec<(String, &'static str)>) -> Vec<(String, String)> {
 }
 
 /// The names in `["name", "name: alias"]`, each after its alias. None if there is something else in the list.
-fn strings(list: P<SyntaxNode>) -> Option<Vec<(String, String)>> {
-    let list = Some(bare(list)).filter(|list| list.kind() == SyntaxKind::ArrayLiteralExpression)?;
+pub fn strings(list: P<SyntaxNode>) -> Option<Vec<(String, String)>> {
+    let list =
+        Some(constant(list)).filter(|list| list.kind() == SyntaxKind::ArrayLiteralExpression)?;
     let names = list.elements().iter().map(|&item| {
         let text = Some(bare(item)).filter(|&item| ast::is_string_literal_like(item))?.text();
         let (name, alias) = text.split_once(':').unwrap_or((text, text));
@@ -555,7 +560,7 @@ fn hosts(file: P<SourceFile>, options: P<SyntaxNode>) -> Option<Vec<AngularHost>
     if property(options, "hostDirectives").is_none() {
         return Some(Vec::new());
     }
-    let list = option(options, "hostDirectives").map(bare)?;
+    let list = value(options, "hostDirectives")?;
     if list.kind() != SyntaxKind::ArrayLiteralExpression {
         return None;
     }
@@ -567,11 +572,15 @@ fn hosts(file: P<SourceFile>, options: P<SyntaxNode>) -> Option<Vec<AngularHost>
             return None;
         };
         let is_written = !is_object || is_plain(item);
-        let inputs = match property(item, "inputs") {
-            Some(_) => strings(option(item, "inputs")?)?,
-            None => is_written.then(Vec::new)?,
+        let names = |name| match property(item, name) {
+            Some(_) => strings(option(item, name)?),
+            None => is_written.then(Vec::new),
         };
-        Some(AngularHost { class: class.clone(), inputs })
+        Some(AngularHost {
+            class: class.clone(),
+            inputs: names("inputs")?,
+            outputs: names("outputs")?,
+        })
     });
     hosts.collect()
 }
@@ -598,9 +607,10 @@ fn add_decorated(file: P<SourceFile>, class: P<SyntaxNode>, facts: &mut AngularF
             let Some(own) = options.and_then(|options| property(options, name)) else {
                 return (None, (!is_known).then_some(AngularItem::Unknown));
             };
-            let value = option(options.unwrap_or(own), name).map(bare);
-            match value.filter(|&value| ast::is_string_literal_like(value)) {
-                Some(value) => (Some(value.text()), None),
+            let options = options.unwrap_or(own);
+            let value = option(options, name).map(bare);
+            match string_option(options, name) {
+                Some(text) => (Some(text), None),
                 None => (None, Some(value.map_or(AngularItem::Unknown, |v| entity(file, v)))),
             }
         };
@@ -634,6 +644,7 @@ fn add_decorated(file: P<SourceFile>, class: P<SyntaxNode>, facts: &mut AngularF
                     is_open: members.is_open || !is_known || hosts.is_none(),
                     exported,
                     inputs: public(members.inputs),
+                    has_open_outputs: members.has_open_outputs || hosts.is_none(),
                     outputs: members.outputs.into_iter().map(|own| own.0).collect(),
                     required: members.required,
                     is_component,
@@ -730,9 +741,13 @@ fn compiled_host(file: P<SourceFile>, item: P<SyntaxNode>) -> AngularHost {
         let member = members.iter().find(|own| own.name().and_then(name_text) == Some(name));
         member?.type_node()
     };
-    let inputs = find("inputs").map_or_else(Vec::new, compiled_members);
+    let names = |name| {
+        let members = find(name).map_or_else(Vec::new, compiled_members).into_iter();
+        members.map(|own| (own.public, own.member.to_string())).collect()
+    };
     AngularHost {
         class: items(file, find("directive")).pop().unwrap_or(AngularItem::Unknown),
-        inputs: inputs.into_iter().map(|own| (own.public, own.member.to_string())).collect(),
+        inputs: names("inputs"),
+        outputs: names("outputs"),
     }
 }

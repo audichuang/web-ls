@@ -173,7 +173,7 @@ fn types_without_strict_templates() {
         // The rest is checked.
         ("'(a)': 'text(1)'", ""),
         ("'(a)': 'take({ id: text(1) })'", ""),
-        ("'[a]': 'missing'", ""),
+        ("'[title]': 'missing'", ""),
     ] {
         let found = |options| errors(project(&source(binding), "22.4.0", options));
         let loose = found(r#"{"strictTemplates":false}"#);
@@ -193,7 +193,7 @@ fn type_parameters_of_the_class() {
             "{IMPORT}/*|*/@Directive({{ host: {{ {bindings} }} }})\nexport class Menu<T extends {{ a: 1 }}> {{\n  item!: T\n  same(value: T) {{ return value }}\n  text(value: string) {{}}\n}}\n"
         )
     };
-    let bindings = source("'[a]': 'item.nope + missing', '(b)': 'text(same(item)); text()'");
+    let bindings = source("'[title]': 'item.nope + missing', '(b)': 'text(same(item)); text()'");
     let found = |options| {
         let mut found = errors(project(&bindings, "22.4.0", options));
         found.sort();
@@ -201,7 +201,7 @@ fn type_parameters_of_the_class() {
     };
     assert_eq!(found(STRICT), ["2339 missing", "2339 nope", "2345 same(item)", "2554 text"]);
     // They are `any`, what has another type is not.
-    let source = source("'[a]': 'text(item)', '(b)': 'text(1)'");
+    let source = source("'[title]': 'text(item)', '(b)': 'text(1)'");
     let loose = r#"{"strictTemplates":true,"strictContextGenerics":false}"#;
     assert_eq!(errors(project(&source, "22.4.0", loose)), ["2345 1"]);
     assert_eq!(found(r#"{"strictTemplates":false}"#), ["2339 missing", "2554 text"]);
@@ -351,7 +351,7 @@ fn syntax_without_the_check() {
     // Angular reads the strings of `host` in any case.
     let members = "@HostListener('click', ['1 + ']) half(value: any) {}";
     let off = r#"{"typeCheckHostBindings":false}"#;
-    assert_eq!(problems("'[id]': '1 +', '[a]': ''", members, "22.4.0", off), ["1109 "]);
+    assert_eq!(problems("'[id]': '1 +', '[title]': ''", members, "22.4.0", off), ["1109 "]);
 }
 
 #[test]
@@ -491,4 +491,134 @@ fn definition_completion_and_rename() {
         assert_eq!(project.apply(edit), [("menu.ts".to_string(), expected)], "{marked}");
         project.close();
     }
+}
+
+/// All of it is what `ngc` reports.
+#[test]
+fn properties_that_the_element_does_not_have() {
+    let module = |text: &str| {
+        format!(
+            "import {{ Component, Directive, HostBinding }} from '@angular/core'\n/*|*/{text}\n"
+        )
+    };
+    for (class, expected) in [
+        (
+            "@Directive({ selector: 'button[a], input[a]', host: { '[disabled]': '1', '[valu]': '1', '[attr.x]': '1', '[class.x]': '1', '[readonly]': '1', '[tabindex]': '1', '[aria-label]': '1', '[style]': '1' } })
+export class A { @HostBinding('checked') c = 1; @HostBinding() hidden = true; @HostBinding() nope = 1; @HostBinding('class.y') y = 1 }",
+            &["8002 [readonly]", "8002 [valu]", "8002 checked", "8002 nope"][..],
+        ),
+        (
+            "@Component({ selector: 'x-b', template: '', host: { '[id]': '1', '[foo]': '1' } }) export class B {}",
+            &["8002 [foo]"],
+        ),
+        (
+            "@Directive({ host: { '[innerHtml]': '1', '[value]': '1' } }) export class C {}",
+            &["8002 [value]"],
+        ),
+        (
+            "@Directive({ selector: ':not(a)[z]', host: { '[href]': '1' } }) export class D {}",
+            &["8002 [href]"],
+        ),
+        ("@Directive({ selector: 'p' }) export class S { @HostBinding('nope') static s = 1 }", &[]),
+        ("@Directive({ selector: 'p' }) export class U { @HostBinding('中\n) u = 1 }", &[]),
+        // It can be on any element.
+        ("@Directive({ selector: name(), host: { '[value]': '1' } }) export class E {}", &[]),
+        (
+            "@Directive({ selector: 'p', standalone: false, host: { '[value]': '1' } }) export class F {}",
+            &[],
+        ),
+    ] {
+        let mut found = errors(project(&module(class), "22.4.0", STRICT));
+        found.retain(|error| error.starts_with("8002"));
+        found.sort();
+        assert_eq!(found, expected, "{class}");
+    }
+    let old = "@Directive({ host: { '[value]': '1' } }) export class A {}";
+    assert_eq!(errors(project(&module(old), "20.3.0", STRICT)), [""; 0]);
+}
+
+#[test]
+fn names_that_angular_takes_with_every_option_on() {
+    let source = |template: &str| {
+        format!(
+            "import {{ Component, Directive, EventEmitter, Input, Output }} from '@angular/core'
+const OUT = ['sent']; const NAMES = OUT.concat()
+@Directive() export class Sends {{ @Output() sent = new EventEmitter<number>() }}
+@Component({{ selector: 'app-host', template: '', hostDirectives: [{{ directive: Sends, outputs: OUT }}] }}) export class Host {{}}
+@Component({{ selector: 'app-open', template: '', hostDirectives: [{{ directive: Sends, outputs: NAMES }}] }}) export class Open {{}}
+@Directive({{ selector: '[mark], [kind=wide]' }}) export class Mark {{}}
+@Directive({{ selector: 'myWidget, [wide]' }}) export class Wide {{}}
+@Component({{ selector: 'app-kid', template: '' }}) export class Kid {{ @Input() value = 0 }}
+@Component({{ imports: [Host, Open, Mark, Wide, Kid], template: `/*|*/{template}` }}) export class Page {{ n = 1 }}
+"
+        )
+    };
+    let options = |more: &str| {
+        format!(
+            r#"{{"strictTemplates":true,"strictNgTemplateTypes":true,"strictUnknownElements":true,"strictUnclaimedEventNames":true{more}}}"#
+        )
+    };
+    for (template, more, expected) in [
+        ("<app-host (sent)='n = 1' /><app-open (sent)='n = 1' />", "", vec![]),
+        ("<app-host (noPe)='n = 1' />", "", vec!["8030 noPe"]),
+        ("<ng-template mark [kind]='1' />", "", vec![]),
+        ("<ng-template mark [kin]='1' />", "", vec!["8002 kin"]),
+        ("<b mark (mouseWheel)='n = 1' (beforeCopy)='n = 1'></b>", "", vec![]),
+        ("<body (hashchange)='$event.newURL'></body>", "", vec![]),
+        ("<mywidget wide></mywidget>", "", vec![]),
+        ("<app-kid [(value)]='n' />", "", vec!["8007 value"]),
+        ("<app-kid [(value)]='n' />", r#","strictOutputEventTypes":false"#, vec![]),
+    ] {
+        let found = errors(project(&source(template), "22.4.0", &options(more)));
+        assert_eq!(found, expected, "{template}");
+    }
+}
+
+#[test]
+fn declarations_that_angular_reads_further() {
+    let source = |template: &str| {
+        // Which elements it is on is not known, so others can be on any.
+        let more = if template.contains("picker") { ", Picker" } else { "" };
+        format!(
+            "import {{ Component, Directive, EventEmitter, Input, Output }} from '@angular/core'
+export type Text = string
+@Directive() export class Sends {{ @Output() change = new EventEmitter<number>() }}
+const HOSTS = [{{ directive: Sends, outputs: ['change'] }}]; const outputs = ['valueChange']
+@Component({{ selector: 'app-box', template: '', hostDirectives: HOSTS }}) export class Box {{}}
+@Component({{ selector: 'app-step', template: '', outputs }})
+export class Step {{ @Input() value = 0; valueChange = new EventEmitter<number>() }}
+@Directive() export class Base {{ @Input() get off(): boolean {{ return false }} set off(v: boolean) {{}} }}
+@Component({{ selector: 'app-heir', template: '' }}) export class Heir extends Base {{ static ngAcceptInputType_off: boolean | '' }}
+@Directive({{ selector: '[pick' + 'er]' }}) export class Picker {{ @Output() picked = new EventEmitter<number>() }}
+@Component({{ selector: 'app-kid', template: '' }}) export class Kid {{
+  @Input() protected get amount(): number {{ return 1 }}
+  protected set amount(v: Text) {{}}
+  @Output() resize = new EventEmitter<number>()
+}}
+@Directive({{ selector: 'map-pin[own]' }}) export class Pin {{}}
+@Directive({{ selector: '[act]', hostDirectives: [Pin] }}) export class Act {{}}
+@Directive({{ selector: 'marquee[pace]', host: {{ '[scrollAmount]': '1' }} }}) export class Pace {{}}
+@Component({{ imports: [Box, Step, Heir, Kid, Act, Pace{more}], template: `/*|*/{template}` }})
+export class Page {{ n = 1; text = ''; num(n: number) {{}}; flag(b: boolean) {{}} }}
+"
+        )
+    };
+    let options =
+        r#"{"strictTemplates":true,"strictUnknownElements":true,"strictUnclaimedEventNames":true}"#;
+    let with = |template: &str, version| errors(project(&source(template), version, options));
+    for (template, expected) in [
+        ("<app-box (change)='num($event)' /><app-step [(value)]='n' /><app-heir off />", vec![]),
+        ("<app-box (change)='text = $event' />", vec!["2322 text"]),
+        ("<button picker (picked)='num($event)'></button>", vec![]),
+        ("<app-kid [amount]='1' (window:resize)='num($event)' />", vec![]),
+        ("<app-kid [amount]='text' />", vec!["2345 text"]),
+        ("<input (document:visibilitychange)='flag($event.target.hidden)'>", vec![]),
+        ("<map-pin act></map-pin>", vec![]),
+        ("<map-pin></map-pin>", vec!["8001 map-pin"]),
+    ] {
+        assert_eq!(with(template, "22.4.0"), expected, "{template}");
+    }
+    let event = "<app-box (noOne)='n = 1' />";
+    assert_eq!(with(event, "22.1.0"), [""; 0]);
+    assert_eq!(with(event, "22.2.0"), ["8030 noOne"]);
 }

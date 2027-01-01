@@ -9,7 +9,7 @@
 //! the declaration or other uses at the second.
 
 pub mod events;
-mod markup;
+pub mod markup;
 mod script;
 mod template;
 

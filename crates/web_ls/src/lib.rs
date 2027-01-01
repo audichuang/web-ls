@@ -937,6 +937,8 @@ impl Extension for WebExtension {
         {
             let text = ls.get_program_and_file(uri).1.original_text();
             document = workspace.templates_in(&path, text).map(Arc::new);
+            let script = || workspace.document_with_text(&path, text.into());
+            diagnostics.extend(workspace.unknown_host_names(ls, uri, script));
             if let Some(document) = &document {
                 diagnostics.extend(workspace.unknown_names(ls, uri, document));
                 if workspace.is_angular(document) {
