@@ -673,3 +673,20 @@ fn components_that_are_functions() {
         assert_eq!(problems(&[("App.vue", &source), ("Child.vue", CHILD)]), expected, "{template}");
     }
 }
+
+#[test]
+fn classes_before_an_object_with_others() {
+    for (template, expected) in [
+        (
+            "<p class=\"x\" v-bind=\"all\" /><Child title=\"a\" :class=\"1\" style=\"top: 0\" v-bind=\"all\" />",
+            vec![],
+        ),
+        ("<p id=\"x\" v-bind=\"all\" />", vec!["2783 id=\"x"]),
+        ("<p :class=\"nope\" v-bind=\"all\" />", vec!["2339 nope"]),
+    ] {
+        let script =
+            "import Child from './Child.vue'\nconst all = { class: 'a', style: 'b', id: 'c' }";
+        let source = in_template(script, template);
+        assert_eq!(problems(&[("App.vue", &source), ("Child.vue", CHILD)]), expected, "{template}");
+    }
+}

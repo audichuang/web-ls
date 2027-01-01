@@ -717,8 +717,11 @@ impl<'a> Generator<'a> {
                 continue;
             };
             // Of several with one name, such as `class` and `:class`, the last is the property.
+            // Vue joins the classes and the styles, so an object with more of them replaces none.
+            let is_joined = matches!(name.as_str(), "class" | "style");
             let is_repeated = element.attributes[index + 1..].iter().any(|later| {
                 property_of(source, later, form).is_some_and(|(other, _)| other == name)
+                    || is_joined && matches!(self::directive(source, later), Directive::Bind(None))
             });
             self.code.push(if is_repeated { " ...{ " } else { " " });
             self.property_name(&name, span);
