@@ -6,8 +6,10 @@ use crate::angular_test::DECLARATIONS;
 use crate::harness::Project;
 use crate::vue_test::{CONFIG, current_errors, errors};
 
-const KID: &str = "import { Component, EventEmitter, Input, Output } from '@angular/core'
+const KID: &str = "import { Component, EventEmitter, Input, Output, Pipe } from '@angular/core'
 export interface User { id: number; name: string }
+@Pipe({ name: 'own' })
+export class Own { transform(value: User | null, size: number): User { return value! } }
 @Component({ selector: 'app-kid', template: '' })
 export class Kid {
   @Input() num = 1
@@ -43,13 +45,18 @@ fn package(version: &str) -> String {
 }
 
 fn project(version: &str, config: &str, template: &str) -> Project {
+    project_at(version, config, &format!("/*|*/{template}"))
+}
+
+/// The cursor is in the template.
+fn project_at(version: &str, config: &str, template: &str) -> Project {
     Project::new(&[
         ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
         ("node_modules/@angular/core/package.json", &package(version)),
         ("tsconfig.json", config),
         ("kid.ts", KID),
         ("page.ts", PAGE),
-        ("page.html", &format!("/*|*/{template}\n")),
+        ("page.html", &format!("{template}\n")),
     ])
 }
 
@@ -465,5 +472,44 @@ fn a_change_of_the_configuration_or_of_angular() {
         project.change_on_disk("node_modules/@angular/core/package.json", Some(&package("22.0.0")));
         assert_eq!(current_errors(&project), ["2345 name"]);
         project.close();
+    }
+}
+
+/// The names that completion gives, without the keywords and globals of a place that is not after a `.`.
+fn completed(project: &Project) -> Vec<String> {
+    let response: lsproto::CompletionResponse = project.typed(Method::TEXT_DOCUMENT_COMPLETION, "");
+    let items = response.list.map(|list| list.items).or(response.items).unwrap_or_default();
+    items.into_iter().map(|item| item.label.trim_end_matches('?').to_string()).collect()
+}
+
+/// `?.` is something else in the code that is checked, which the cursor after it has nothing to do with.
+#[test]
+fn completion_after_a_question_mark() {
+    for (version, options) in [
+        ("21.2.0", "\"strictTemplates\": false"),
+        ("21.2.0", "\"fullTemplateTypeCheck\": true"),
+        ("21.2.0", "\"strictTemplates\": true"),
+        ("22.3.0", "\"strictTemplates\": false"),
+        ("22.3.0", "\"strictTemplates\": true"),
+    ] {
+        for template in [
+            "{{ user?./*|*/ }}",
+            "{{ user?./*|*/}}",
+            "{{ user?./*|*/name }}",
+            "{{ user?.na/*|*/ }}",
+            "{{ user?./*|*/ | json }}",
+            "{{ user\n  ?./*|*/name }}",
+            "<app-kid [num]=\"user?./*|*/\" />",
+            "<p (click)=\"user?./*|*/\"></p>",
+            "<p *ngIf=\"user?./*|*/\"></p>",
+            "@if (user?./*|*/) {}",
+        ] {
+            let project = project_at(version, &config(options), template);
+            assert_eq!(completed(&project), ["id", "name"], "{version} {options} {template}");
+            if template.starts_with("{{ user?./*|*/}}") {
+                assert_eq!(current_errors(&project), ["1003 "], "{version} {options}");
+            }
+            project.close();
+        }
     }
 }
