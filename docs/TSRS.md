@@ -13,7 +13,8 @@ They add:
 1. more public items in `tsrs_ls` and `tsrs_lsproto`
 2. `tsrs_ls::importable`: a query of the auto-import index
 3. `tsrs_lint::engine::lint_program_file`
-4. `tsrs_contentmapper::BuiltinContentMappers`: mappers that run inside the process
+4. `tsrs_contentmapper::BuiltinContentMappers`: mappers that run inside the process, and may depend on the configuration of
+   the project (`SourceFileParseOptions::mapper_options`, which is in the keys of the parse caches)
 5. `tsrs_lsp::extension`: the seam `web_ls` plugs into
 6. code embedded in source files, and files they refer to without importing them: these are checked, but not emitted, and need
    not be in a list of the project
