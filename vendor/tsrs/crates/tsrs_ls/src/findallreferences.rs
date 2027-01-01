@@ -60,10 +60,28 @@ pub enum ReferenceUse {
 
 // findallreferences.go:38 (Go's findInStrings and findInComments fields are never read)
 #[derive(Clone, Copy, Default)]
-pub struct RefOptions {
+pub struct RefOptions<'a> {
     pub(crate) use_: ReferenceUse, // other, references, rename
     pub(crate) implementations: bool,
     pub(crate) use_aliases_for_rename: bool, // renamed from providePrefixAndSuffixTextForRename. default: true
+    // tsrs-only: set if the results are added to those of the request's other searches.
+    pub(crate) request: Option<&'a RequestSearches>,
+}
+
+// tsrs-only: what the searches for one request share. Dropped with the request, like the symbols in it.
+#[derive(Default)]
+pub(crate) struct RequestSearches {
+    made: RefCell<FxHashSet<SearchKey>>,
+}
+
+// tsrs-only: all that a search for a symbol depends on, besides the program and the options.
+#[derive(PartialEq, Eq, Hash)]
+pub(crate) struct SearchKey {
+    symbol: P<Symbol>,
+    all_search_symbols: Vec<P<Symbol>>,
+    parents: Vec<P<Symbol>>,
+    meaning: SemanticMeaning,
+    special_search_kind: &'static str,
 }
 
 // === types for results ===
@@ -951,8 +969,10 @@ impl LanguageService {
             return None;
         }
 
-        let entries =
-            self.get_symbol_and_entries(ctx, position, node, program, is_rename, implementations);
+        // tsrs-only: each entry below is searched for in turn, and most have the symbol of an earlier one.
+        let request = RequestSearches::default();
+        let request = implementations.then_some(&request);
+        let entries = self.get_symbol_and_entries(ctx, position, node, program, is_rename, request);
         if !implementations {
             return Some(SymbolAndEntriesData {
                 original_node: Some(node),
@@ -1001,7 +1021,7 @@ impl LanguageService {
                     entry_node,
                     program,
                     is_rename,
-                    implementations,
+                    request,
                 );
                 add_to_queue(entries, &mut queue);
             }
@@ -1021,16 +1041,17 @@ impl LanguageService {
         node: P<Node>,
         program: &'static Program,
         is_rename: bool,
-        implementations: bool,
+        // Set if implementations are wanted (Go: a bool).
+        request: Option<&RequestSearches>,
     ) -> Vec<SymbolAndEntries> {
-        let mut options = RefOptions::default();
+        let mut options = RefOptions { request, ..Default::default() };
         if is_rename {
             options.use_ = ReferenceUse::Rename;
             options.use_aliases_for_rename =
                 self.user_preferences().use_aliases_for_rename.is_true_or_unknown();
         } else {
             options.use_ = ReferenceUse::References;
-            if implementations {
+            if request.is_some() {
                 options.implementations = true;
             }
         }
@@ -2706,6 +2727,18 @@ pub fn get_referenced_symbols_for_symbol(
             "",
             all_search_symbols,
         );
+        // tsrs-only: the same search again finds nothing new.
+        if let Some(request) = options.request
+            && !request.made.borrow_mut().insert(SearchKey {
+                symbol,
+                all_search_symbols: search.all_search_symbols.clone(),
+                parents: search.parents.clone(),
+                meaning: search_meaning,
+                special_search_kind: state.special_search_kind,
+            })
+        {
+            return Vec::new();
+        }
         state.get_references_in_container_or_files(symbol, &search);
     }
 
@@ -2754,7 +2787,7 @@ pub struct RefState<'a> {
     ctx: &'a Context,
     program: &'static Program,
     search_meaning: SemanticMeaning,
-    options: RefOptions,
+    options: RefOptions<'a>,
     result: Vec<SymbolAndEntries>,
     inherits_from_cache: FxHashMap<InheritKey, bool>,
     seen_containing_type_references: FxHashSet<P<Node>>, // node seen tracker
@@ -2774,7 +2807,7 @@ pub fn new_state<'a>(
     node: Option<P<Node>>,
     checker: &'a mut Checker,
     search_meaning: SemanticMeaning,
-    options: RefOptions,
+    options: RefOptions<'a>,
 ) -> RefState<'a> {
     RefState {
         source_files,
