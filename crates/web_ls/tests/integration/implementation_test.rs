@@ -47,3 +47,12 @@ fn answers_with_the_same_symbol_are_searched_once() {
     ];
     assert_few_searches(&files, USES + 3);
 }
+
+#[test]
+fn searches_share_the_imports_of_the_project() {
+    let shapes = lines(|i| format!("export class Shape{i} implements Shape {{ size = {i}; }}"));
+    let shapes = format!("export interface Sha/*|*/pe {{ size: number }}\n{shapes}");
+    let imports = "import './other';\n".repeat(20_000);
+    let files = [("shapes.ts", &*shapes), ("other.ts", "export {};\n"), ("imports.ts", &*imports)];
+    assert_few_searches(&files, USES + 1);
+}
