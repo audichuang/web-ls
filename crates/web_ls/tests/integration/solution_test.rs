@@ -241,8 +241,9 @@ fn the_project_of_an_opened_file_stays() {
     // For the editor, the name is the one of the mock. The second search finds that project loaded.
     for _ in 0..2 {
         let found = references(&project);
-        assert!(found.contains(&"src/other.ts:1:value".to_string()), "{found:?}");
-        assert!(!found.contains(&"src/mock.ts:1:value".to_string()), "{found:?}");
+        for name in ["real", "mock", "other"] {
+            assert!(found.contains(&format!("src/{name}.ts:1:value")), "{name}: {found:?}");
+        }
     }
     // A request for another file comes with the change, so that nothing looks for the project of this one.
     project.change_on_disk("unrelated.ts", Some("export {};\n"));
@@ -358,6 +359,31 @@ fn a_module_is_not_mistaken_for_its_first_name() {
         }
         project.close();
     }
+}
+
+/// The name is a type and a value, and the configs list the files of both the other way round.
+#[test]
+fn a_name_that_several_files_declare() {
+    let config =
+        |files: &str| format!(r#"{{"files":[{files}],"compilerOptions":{{"noLib":true}}}}"#);
+    let app = config(r#""src/types.d.ts","src/values.d.ts","src/main.ts""#);
+    let editor = config(r#""src/values.d.ts","src/types.d.ts","src/main.ts","src/extra.ts""#);
+    let listed = solution(r#"{"path":"./tsconfig.app.json"},{"path":"./tsconfig.editor.json"}"#);
+    let project = Project::new(&[
+        ("tsconfig.json", &listed),
+        ("tsconfig.app.json", &app),
+        ("tsconfig.editor.json", &editor),
+        ("src/types.d.ts", "interface Token {}\n"),
+        ("src/values.d.ts", "declare var Token: number;\n"),
+        ("src/main.ts", "export const x = /*|*/Token;\n"),
+        ("src/extra.ts", "export const y = Token;\nexport type T = Token;\n"),
+    ]);
+    for _ in 0..2 {
+        let found = references(&project);
+        assert!(found.contains(&"src/extra.ts:1:Token".to_string()), "{found:?}");
+        assert!(!found.contains(&"src/extra.ts:2:Token".to_string()), "{found:?}");
+    }
+    project.close();
 }
 
 /// The library is asked as the owner of the module, which the application has from a reference.
