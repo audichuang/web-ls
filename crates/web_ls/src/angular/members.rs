@@ -360,13 +360,19 @@ impl Workspace {
                 |name: &&str| memchr::memmem::find(text.as_bytes(), name.as_bytes()).is_some();
             written.iter().any(has)
         };
+        let tests = self.scripts_that(|path| {
+            super::is_test(path) && self.index.text(path).is_some_and(|text| is_used(&text))
+        });
+        let with_tests = [&*scripts, &*tests].concat();
         let mut found = Vec::new();
         let templates = self.index.files_with_extension(".html");
         let templates = templates.iter().filter_map(|path| {
             let text = self.index.text(path).filter(|text| is_used(text))?;
             self.document_with_text(path, text).filter(|document| self.is_angular(document))
         });
-        let inline = all()
+        let inline = with_tests
+            .iter()
+            .flat_map(|facts| &facts.declarations)
             .filter(|own| own.is_component)
             .map(|own| &*own.file)
             .collect::<std::collections::BTreeSet<&str>>()
@@ -380,7 +386,7 @@ impl Workspace {
             documents.map(|document| (self.installed(&document.path), document)).collect();
         // What there is to look in is the same for all templates of a package.
         for group in documents.chunk_by(|(a, _), (b, _)| Arc::ptr_eq(a, b)) {
-            let all = All::new(&scripts, &group[0].0);
+            let all = All::new(&with_tests, &group[0].0);
             for (_, document) in group {
                 let uses = self.uses(&all, document, target, &names);
                 found.extend(uses.into_iter().map(|span| document.location(span)));
