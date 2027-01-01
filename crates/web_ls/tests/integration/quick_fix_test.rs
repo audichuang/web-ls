@@ -25,6 +25,13 @@ fn problems_of_an_older_text() {
         "code":6196,"severity":1,"source":"ts","message":"'K' is declared but never used."}]"#;
     assert_eq!(project.code_actions("quickfix", problem).len(), 1);
     project.close();
+    // Nothing follows the comment at the top of the file.
+    let project =
+        Project::new(&[("a.ts", "/** {@link /*|*/a}. @param "), ("b.ts", "export const a = 1;\n")]);
+    let problem = r#"[{"range":{"start":{"line":0,"character":11},"end":{"line":0,"character":12}},
+        "code":2304,"severity":1,"source":"ts","message":"Cannot find name 'a'."}]"#;
+    assert_eq!(project.code_actions("quickfix", problem).len(), 2);
+    project.close();
 }
 
 #[test]
