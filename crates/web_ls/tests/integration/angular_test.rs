@@ -216,13 +216,24 @@ fn definition_and_completion() {
     let response: lsproto::DefinitionResponse = project.typed(Method::TEXT_DOCUMENT_DEFINITION, "");
     assert_eq!(project.show(response.locations), ["user-list.component.ts:6:users"]);
     project.close();
-    for template in ["{{ /*|*/ }}", "{{ us/*|*/ }}", "<p [id]=\"/*|*/\"></p>", "@if (/*|*/) { }"] {
+    for template in [
+        "{{ /*|*/ }}",
+        "{{ us/*|*/ }}",
+        "<p [id]=\"/*|*/\"></p>",
+        "@if (/*|*/) { }",
+        "@for (a of /*|*/; track a) { }",
+        "@for (a of users; track /*|*/) { }",
+        "@for (a of users; track us/*|*/) { }",
+        "@switch (/*|*/) { }",
+        "@let a = /*|*/;",
+        "@defer (when /*|*/) { }",
+    ] {
         let project = self::project(&[(TEMPLATE, template), COMPONENT]);
         let response: lsproto::CompletionResponse =
             project.typed(Method::TEXT_DOCUMENT_COMPLETION, "");
         project.close();
-        let labels: Vec<String> =
-            response.list.unwrap().items.into_iter().map(|item| item.label).collect();
+        let items = response.list.map_or_default(|list| list.items);
+        let labels: Vec<String> = items.into_iter().map(|item| item.label).collect();
         assert!(labels.iter().any(|label| label == "users"), "{template}: {labels:?}");
     }
 }

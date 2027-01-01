@@ -1043,7 +1043,11 @@ impl<'a> Writer<'a> {
                     self.code.push(&format!("const {name} = false as boolean;\n"));
                     self.declared.push(name);
                 }
-                let parts = || parts.iter().skip(1).map(|part| part.trimmed(self.source));
+                // With the space at the end: after `track ` completion asks for what is still to be written.
+                let parts = || {
+                    let rest = parts.iter().skip(1);
+                    rest.map(|part| Span { start: part.trimmed(self.source).start, ..*part })
+                };
                 // `track` can use a name for `$index`, also one that is after it.
                 let is_index = |span: &Span| span.text(self.source).trim_end().ends_with("$index");
                 let (indexes, others): (Vec<Span>, Vec<Span>) = parts()
@@ -1097,7 +1101,7 @@ impl<'a> Writer<'a> {
             _ => {
                 // `@defer (when condition)`
                 for part in self.statements_of(parameters) {
-                    let part = part.trimmed(self.source);
+                    let part = Span { start: part.trimmed(self.source).start, ..part };
                     if part.text(self.source).starts_with("when ") {
                         self.statement(Span::new(part.start as usize + 5, part.end as usize));
                     }
