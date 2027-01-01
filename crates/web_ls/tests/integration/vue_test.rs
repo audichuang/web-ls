@@ -151,6 +151,13 @@ fn component_types() {
                          /></template>\n",
             vec!["2339 nope", "2345 Child"],
         ),
+        (
+            "Computed.vue",
+            "/*|*/<script lang=\"ts\">\nimport Child from './Child.vue'\nconst key = 'name'\nexport default {\n  \
+                         [key]: 'a',\n  components: { Child },\n  data() { return { n: 1 } },\n}\n</script>\n\
+                         <template>{{ n.nope }}<Child /></template>\n",
+            vec!["2339 nope", "2345 Child"],
+        ),
         // The other script comes first, wherever it is written.
         (
             "Two.vue",

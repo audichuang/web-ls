@@ -849,9 +849,11 @@ fn members_in_the_bindings_of_the_host() {
         let refused = run(&format!("host: {{ '[id]': {value} }}"), "op/*|*/en = 1").unwrap_err();
         assert!(refused.contains("host"), "{refused}");
     }
-    let refused = run("host: { ...{ '[id]': 'open' } }", "op/*|*/en = 1").unwrap_err();
-    assert!(refused.contains("host"), "{refused}");
-    let changed = run("host: { ...base, '[id]': 'open' }", "op/*|*/en = import('./a')");
+    for host in ["...{ '[id]': 'open' }", "[key]: 'open'"] {
+        let refused = run(&format!("host: {{ {host} }}"), "op/*|*/en = 1").unwrap_err();
+        assert!(refused.contains("host"), "{refused}");
+    }
+    let changed = run("host: { ...base, [key]: 'x', '[id]': 'open' }", "op/*|*/en = import('./a')");
     assert!(changed.unwrap()[0].contains("'[id]': 'other'"));
     let listed = run("inputs: ['open']", "op/*|*/en = 1").unwrap_err();
     assert!(listed.contains("listed in the decorator"), "{listed}");

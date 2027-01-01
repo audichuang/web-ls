@@ -103,7 +103,7 @@ fn host(file: P<SourceFile>, options: P<SyntaxNode>, found: &mut Vec<Expression>
         return;
     }
     for &property in host.properties() {
-        match property.name().map(|key| key.text()) {
+        match property.name().and_then(ast::try_get_text_of_property_name) {
             // `...base` and `[key]: value`: it is not known what they bind.
             None => found.push(expression(file, property)),
             Some(key)

@@ -537,7 +537,8 @@ fn context_inputs(
         class.members().iter().any(|&member| {
             let is_input = member
                 .name()
-                .is_some_and(|name| inputs.iter().any(|&(_, input)| input == name.text()));
+                .and_then(ast::try_get_text_of_property_name)
+                .is_some_and(|name| inputs.iter().any(|&(_, input)| input == name));
             is_input
                 && ast::get_source_file_of_node(member).is_some_and(|file| {
                     let start = get_token_pos_of_node(member, file, false) as usize;

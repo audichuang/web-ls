@@ -11,13 +11,17 @@ fn check(file_name: &str, source: &str) {
 }
 
 /// Checks the source cut off at each place, from both sides, and without each of its characters.
-fn check_parts(file_name: &str, source: &str) {
-    check(file_name, source);
+fn each_part(source: &str, check: impl Fn(&str)) {
+    check(source);
     for (i, c) in source.char_indices() {
-        check(file_name, &source[..i]);
-        check(file_name, &source[i..]);
-        check(file_name, &format!("{}{}", &source[..i], &source[i + c.len_utf8()..]));
+        check(&source[..i]);
+        check(&source[i..]);
+        check(&format!("{}{}", &source[..i], &source[i + c.len_utf8()..]));
     }
+}
+
+fn check_parts(file_name: &str, source: &str) {
+    each_part(source, |source| check(file_name, source));
 }
 
 #[test]
@@ -29,6 +33,26 @@ fn vue() {
         @click=\"c = $event; del({ a })\" v-model:my-title.trim=\"b\"><template #x=\"{ y = a }\">{{ y | }}</template>\
         </A>\n  <p v-else :class=\"[a, `${c}`]\" class='k\"' :b>{{ x => x + a }}</p>\n</template>\n<style>\na { color: \
         v-bind(c); b: v-bind('a.b') }\n</style>\n",
+    );
+}
+
+#[test]
+fn vue_options() {
+    check_parts(
+        "/p/Test.vue",
+        "<script>\nexport default { [a]: 1, ['b']: 2, components: { [c]: 1, D }, filters: { [e]: 1 } }\n</script>\n\
+        <template><D>{{ f | g }}</D></template>\n",
+    );
+}
+
+#[test]
+fn vue_events() {
+    each_part(
+        "<script setup lang=\"ts\">\nimport { A, type B as C } from './a'\ninterface D extends C { [e]: [] }\n\
+        defineEmits<A & D>()\ndefineEmits({ [f]: null, 'g': null })\n</script>\n",
+        |source| {
+            web_mapper::events(source, true);
+        },
     );
 }
 
@@ -84,7 +108,7 @@ fn angular_components() {
         export class A { a = /`/ }\n\
         @Component({ templateUrl: './中.html', styles: `.文 {}` })\nexport class B {}\n\
         @Component({ template: '<p title=\"表\"></p>文' })\nexport default class C {}\n\
-        @Directive({ host: { '(c)': 'd', ...h, i() {} }, inputs: [e] })\nclass D { [f] = 1; @Input() ['g'] = 2; j = import('./k') }";
+        @Directive({ host: { [a]: 'b', '(c)': 'd', ...h, i() {} }, inputs: [e] })\nclass D { [f] = 1; @Input() ['g'] = 2; j = import('./k') }";
     let check = |source: &str| {
         web_mapper::with_syntax_tree("/p/a", source, ".ts", ScriptKind::TS, |file| {
             web_mapper::embedded(file).len() + web_mapper::referenced(file).len()
