@@ -31,6 +31,8 @@ They add:
    not look at its context
 17. `baseUrl`, which TypeScript 7 removed, still takes part in resolving modules, as `paths`; with it and
    `moduleResolution: node`, an import also finds what the `exports` of a package do not list; its error 5102 stays
+18. renaming: the extension can refuse a rename, preparing one tries it, names that only a mapper wrote are refused, and
+    so is what the check of the first project refuses
 
 ## Change a patch
 

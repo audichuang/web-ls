@@ -2588,10 +2588,11 @@ impl Server {
         reason = "Registered LSP handlers share a Server receiver so the dispatcher can call them uniformly."
     )]
     fn handle_prepare_rename(
-        self: &Arc<Self>,
+        &self,
         ctx: &Context,
-        language_service: &Arc<LanguageService>,
+        language_service: &LanguageService,
         params: &lsproto::PrepareRenameParams,
+        orchestrator: &dyn tsrs_ls::CrossProjectOrchestrator,
     ) -> Result<lsproto::PrepareRenameResponse, Error> {
         let info = language_service.get_rename_info(
             ctx,
@@ -2601,6 +2602,23 @@ impl Server {
         );
         if !info.can_rename {
             return Err(user_facing_request_failed_error(info.localized_error_message));
+        }
+        // tsrs-only: whether the name can change is known once all of its occurrences are, so this finds them, too.
+        if let Some(extension) = &self.extension
+            && info.file_to_rename.is_empty()
+        {
+            let mut rename = lsproto::RenameParams::default();
+            rename.text_document = params.text_document.clone();
+            rename.position = params.position;
+            rename.new_name.clone_from(&info.display_name);
+            let response = language_service.provide_rename(ctx, &rename, Some(orchestrator))?;
+            let mut edit = response.workspace_edit.unwrap_or_default();
+            extension.renamed(&rename, &mut edit)?;
+            if edit.changes.is_none_or(|changes| changes.is_empty()) {
+                return Err(user_facing_request_failed_error(
+                    "You cannot rename this element.",
+                ));
+            }
         }
         Ok(lsproto::PrepareRenameResponse {
             prepare_rename_placeholder: Some(lsproto::PrepareRenamePlaceholder {
@@ -2623,7 +2641,7 @@ impl Server {
         if let Some(extension) = &self.extension
             && let Some(edit) = &mut response.workspace_edit
         {
-            extension.renamed(edit);
+            extension.renamed(params, edit)?;
         }
         Ok(response)
     }
@@ -2646,7 +2664,11 @@ impl Server {
             &params.text_document.uri,
             params.position,
         );
-        if info.can_rename && !info.file_to_rename.is_empty() {
+        // tsrs-only: another project can have the declaration in one of its own files, and would rename it there.
+        if !info.can_rename {
+            return Err(user_facing_request_failed_error(info.localized_error_message));
+        }
+        if !info.file_to_rename.is_empty() {
             // We send a `willRenameFiles` request if the client allows;
             // otherwise we directly compute the edits for renaming the file.
             if tsrs_ls::client_supports_will_rename_files(ctx) {
@@ -4122,9 +4144,11 @@ fn handlers() -> &'static HandlerMap {
             lsproto::TEXT_DOCUMENT_FOLDING_RANGE_INFO,
             Server::handle_folding_range,
         );
-        handlers.register_language_service_document_request_handler(
+        handlers.register_multi_project_reference_request_handler(
             lsproto::TEXT_DOCUMENT_PREPARE_RENAME_INFO,
-            Server::handle_prepare_rename,
+            |s, ls, ctx, params, orchestrator| {
+                s.handle_prepare_rename(ctx, ls, &params, &*orchestrator)
+            },
         );
         handlers.register_language_service_document_request_handler(
             lsproto::TEXT_DOCUMENT_LINKED_EDITING_RANGE_INFO,
@@ -4147,13 +4171,13 @@ fn handlers() -> &'static HandlerMap {
 
         handlers.register_multi_project_reference_request_handler(
             lsproto::TEXT_DOCUMENT_REFERENCES_INFO,
-            |ls, ctx, params, orchestrator| {
+            |_, ls, ctx, params, orchestrator| {
                 ls.provide_references(ctx, &params, Some(&*orchestrator))
             },
         );
         handlers.register_multi_project_reference_request_handler(
             lsproto::TEXT_DOCUMENT_VS_REFERENCES_INFO,
-            |ls, ctx, params, orchestrator| {
+            |_, ls, ctx, params, orchestrator| {
                 ls.provide_vs_references(ctx, &params, Some(&*orchestrator))
             },
         );
@@ -4163,7 +4187,7 @@ fn handlers() -> &'static HandlerMap {
             });
         handlers.register_multi_project_reference_request_handler(
             lsproto::TEXT_DOCUMENT_IMPLEMENTATION_INFO,
-            |ls, ctx, params, orchestrator| {
+            |_, ls, ctx, params, orchestrator| {
                 ls.provide_implementations(ctx, &params, Some(&*orchestrator))
             },
         );
@@ -4385,6 +4409,7 @@ impl HandlerMap {
         &mut self,
         info: lsproto::RequestInfo<Req, Resp>,
         f: fn(
+            &Server,
             &LanguageService,
             &Context,
             Req,
@@ -4413,7 +4438,7 @@ impl HandlerMap {
                 let (s, ctx, req) = (Arc::clone(s), ctx.clone(), Arc::clone(req));
                 Ok(Some(Box::new(move || {
                     s.with_recover(&req, || {
-                        let resp = f(&default_ls, &ctx, params, orchestrator)?;
+                        let resp = f(&s, &default_ls, &ctx, params, orchestrator)?;
                         if let Some(err) = ctx.err() {
                             return Err(err.into());
                         }

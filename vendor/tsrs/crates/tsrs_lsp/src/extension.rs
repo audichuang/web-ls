@@ -69,8 +69,13 @@ pub trait Extension: Send + Sync {
         actions: &mut Vec<lsproto::CommandOrCodeAction>,
     ) -> Result<(), Error>;
 
-    /// Adjusts the edits of a rename to the syntax of the files they are in.
-    fn renamed(&self, edit: &mut lsproto::WorkspaceEdit);
+    /// Adjusts the edits of a rename to the syntax of the files they are in, and adds what the language service does not
+    /// know about. An error if the rename would leave something broken: it is not done then.
+    fn renamed(
+        &self,
+        params: &lsproto::RenameParams,
+        edit: &mut lsproto::WorkspaceEdit,
+    ) -> Result<(), Error>;
 
     /// Appends diagnostics to the language service's.
     fn diagnostics(

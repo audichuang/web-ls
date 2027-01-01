@@ -4,6 +4,7 @@
 //! send. A project that configures a mapper for a file extension gets that one instead.
 
 mod angular;
+pub mod angular_names;
 mod angular_types;
 mod astro;
 pub mod binding;
@@ -31,6 +32,9 @@ use tsrs_spanmap::{Feature, Kind};
 pub use angular::{is_of_context, is_pipe, pipe_names, uses_of_context};
 use code::Piece;
 pub use code::{Code, Span};
+pub use expression::{camelize, capitalize};
+pub use vue::events::{Events, Outside, events};
+pub use vue::is_native;
 
 /// A translated component.
 pub struct Output {
@@ -181,6 +185,13 @@ pub fn referenced(file: P<SourceFile>) -> Vec<String> {
 pub fn templates(path: &str, text: &str) -> Vec<String> {
     path.strip_suffix(".ts").map_or_else(Vec::new, |stem| {
         with_syntax_tree(stem, text, ".ts", ScriptKind::TS, referenced)
+    })
+}
+
+/// The classes of a script with the names that Angular's templates use.
+pub fn angular_classes(path: &str, text: &str) -> Vec<angular_names::Class> {
+    path.strip_suffix(".ts").map_or_else(Vec::new, |stem| {
+        with_syntax_tree(stem, text, ".ts", ScriptKind::TS, angular_names::classes)
     })
 }
 
