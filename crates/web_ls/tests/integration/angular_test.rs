@@ -2477,6 +2477,26 @@ fn outline_of_control_flow() {
     );
 }
 
+/// To simplify `Exclude<T, U>`, the checker compares `T` with `U`. If `T` is the type that is being compared, that did not
+/// end, and the stack overflow ended the server.
+#[test]
+fn types_that_refer_to_themselves_can_be_compared() {
+    let code = "import type { __VLS_Types } from '@angular/core';
+/*|*/export function f<E, F, K extends string, L extends string>(
+    input: [__VLS_Types.__VLS_InputOf<E, K>, __VLS_Types.__VLS_InputOf<F, L>],
+    output: [__VLS_Types.__VLS_OutputOf<E, K>, __VLS_Types.__VLS_OutputOf<F, L>],
+) { input[0] = input[1]; output[0] = output[1]; }
+";
+    let found = errors(Project::new(&[
+        ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
+        ("tsconfig.json", CONFIG),
+        COMPONENT,
+        ("generated.ts", code),
+    ]));
+    // The checker gives up, like TypeScript.
+    assert_eq!(found, ["2322 input[0]", "2589 input[0] = input[1]", "2322 output[0]"]);
+}
+
 /// The template has the helper types then, which are in `@angular/core` otherwise.
 #[test]
 fn templates_without_installed_packages() {

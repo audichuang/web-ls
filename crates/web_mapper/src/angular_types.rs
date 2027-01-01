@@ -35,7 +35,8 @@ use crate::{Options, Output};
 /// `__VLS_Held` is what has the input `K` as a member, if a value is assigned to that and it has the same name.
 /// `__VLS_Of` has the member that a class, or the nearest of those it extends, has for the public name `K`. A class is
 /// found by its name and type, so one that adds nothing to what it extends finds itself, too: `S` has the classes that
-/// were seen.
+/// were seen. It does not use `Exclude`: if `T` or `never` is the result, the checker first compares `T` with `U` to
+/// simplify the type, which for a type that refers to itself does not end if the class is a type parameter.
 ///
 /// `__VLS_With` adds what the host directives of the classes give the element. `inputs` and `outputs` of such an entry lead
 /// to the public names of the class `via`, which is `never` if it is not found. One that is on the element by its own
@@ -113,7 +114,8 @@ type __VLS_Accepted<V> = __VLS_Any<V> extends true ? any : V extends import(\"@a
 type __VLS_Same<E, S> = E extends { statics: infer T } ? __VLS_Any<T> extends true ? never : [T, S] extends [S, T] ? E : never : never;
 type __VLS_Parent<E, S> = E extends { parent: infer P } ? P extends { named: infer N; statics: infer T } ? __VLS_Any<T> extends true ? never : Exclude<__VLS_Same<__VLS_Each<N>, T>, { name: S }> : P : never;
 type __VLS_Named<M, K> = K extends string ? M extends { [Q in K]: infer N extends string } ? N : never : never;
-type __VLS_Of<E, L extends string, K, S = never> = E extends { [P in L]: infer M } & { name: infer Q } ? __VLS_Or<__VLS_Named<M, K>, Exclude<__VLS_Of<__VLS_Parent<E, S | Q>, L, K, S | Q>, M[keyof M]>> : never;
+type __VLS_Of<E, L extends string, K, S = never> = E extends { [P in L]: infer M } & { name: infer Q } ? __VLS_Or<__VLS_Named<M, K>, __VLS_Less<__VLS_Of<__VLS_Parent<E, S | Q>, L, K, S | Q>, M[keyof M]>> : never;
+type __VLS_Less<T, U> = T extends U ? never : T & string;
 type __VLS_Unclear<E, S = never> = E extends { unclear: infer U; inputs: infer M; name: infer Q } ? U | Exclude<__VLS_Unclear<__VLS_Parent<E, S | Q>, S | Q>, M[keyof M]> : never;
 type __VLS_Taken<E, I, M, A> = M extends string ? E extends { accepted: { [P in M]: infer A } } ? A : E extends { statics: { [P in `ngAcceptInputType_${M}`]: infer A } } ? A : M extends __VLS_Unclear<E> ? __VLS_Passed<E, M> : M extends keyof I & keyof A ? __VLS_Kept<A[M], I[M]> : __VLS_Accepted<__VLS_Hidden<I, M>> : never;
 type __VLS_Hidden<I, M> = unknown extends I[M] ? any : I[M];
