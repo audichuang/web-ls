@@ -7,9 +7,11 @@ mod conversions;
 mod extract_function;
 mod extract_variable;
 mod inline_variable;
+mod members;
 mod modules;
 mod move_to_file;
 mod narrowing;
+mod properties;
 mod quick_fixes;
 mod signature;
 mod types;
@@ -45,6 +47,8 @@ pub(crate) struct Refactoring {
     pub other_files: Vec<(P<SourceFile>, Vec<Edit>)>,
     /// The name and text of a new file.
     pub created: Option<(String, String)>,
+    /// Edits of the file that the language service made.
+    pub declarations: Vec<lsproto::TextEdit>,
     /// The problem a quick fix solves.
     pub diagnostic: Option<lsproto::Diagnostic>,
 }
@@ -57,8 +61,22 @@ impl Refactoring {
             edits,
             other_files: Vec::new(),
             created: None,
+            declarations: Vec::new(),
             diagnostic: None,
         }
+    }
+
+    /// One whose edits are of more files than `own`.
+    pub fn across_files(
+        title: impl Into<String>,
+        kind: CodeActionKind,
+        own: P<SourceFile>,
+        mut edits: OrderedMap<P<SourceFile>, Vec<Edit>>,
+    ) -> Refactoring {
+        let own = edits.shift_remove(&own).unwrap_or_default();
+        let mut refactoring = Refactoring::new(title, kind, own);
+        refactoring.other_files = edits.into_iter().collect();
+        refactoring
     }
 }
 
@@ -143,7 +161,7 @@ pub fn code_actions(
         found.extend(move_to_file::move_to_file(&selection));
     }
     if wants_fixes {
-        found.extend(quick_fixes::quick_fixes(&selection, &params.context.diagnostics));
+        found.extend(quick_fixes::quick_fixes(&selection, &params.context.diagnostics)?);
     }
     if let Some(err) = ctx.err() {
         return Err(err.into());
@@ -168,13 +186,18 @@ fn to_action(
             })
             .collect()
     };
-    let mut changes = OrderedMap::default();
+    let mut changes: OrderedMap<lsproto::DocumentUri, Vec<lsproto::TextEdit>> =
+        OrderedMap::default();
     if !refactoring.edits.is_empty() {
         changes.insert(uri.clone(), convert(selection.file, refactoring.edits)?);
     }
+    if !refactoring.declarations.is_empty() {
+        changes.insert(uri.clone(), refactoring.declarations);
+    }
     for (file, edits) in refactoring.other_files {
         let uri = file_name_to_document_uri(file.original_file_name());
-        changes.insert(uri, convert(file, edits)?);
+        // An inline template is a file of its own, but part of the component's text.
+        changes.entry(uri).or_default().extend(convert(file, edits)?);
     }
     let edit = match refactoring.created {
         None => lsproto::WorkspaceEdit { changes: Some(changes), ..Default::default() },
@@ -347,11 +370,12 @@ pub(crate) fn list_element_range(
     if let Some(&next) = elements.get(index + 1) {
         return TextRange::new(start_of(element, file), start_of(next, file));
     }
-    let start = match index.checked_sub(1) {
-        Some(previous) => end_of(elements[previous]),
-        None => start_of(element, file),
-    };
-    TextRange::new(start, end_of(element))
+    if let Some(previous) = index.checked_sub(1) {
+        return TextRange::new(end_of(elements[previous]), end_of(element));
+    }
+    let next = tsrs_scanner::skip_trivia(file.text(), end_of(element));
+    let has_comma = file.text()[next as usize..].starts_with(',');
+    TextRange::new(start_of(element, file), if has_comma { next + 1 } else { end_of(element) })
 }
 
 /// Where the declaration's own keyword or name starts, after `export`, `static` and the like.
@@ -360,6 +384,19 @@ pub(crate) fn after_modifiers(node: P<Node>, file: P<SourceFile>) -> u32 {
         Some(last) => tsrs_scanner::skip_trivia(file.text(), end_of(last)),
         None => start_of(node, file),
     }
+}
+
+/// The range between the braces of a node. None while one is missing.
+pub(crate) fn inside_braces(node: P<Node>, file: P<SourceFile>) -> Option<(u32, u32)> {
+    let (start, end) = (start_of(node, file), end_of(node));
+    let is_complete = file.text()[start as usize..end as usize].strip_prefix('{')?.ends_with('}');
+    // It could be the brace of the last child.
+    let mut is_inner = false;
+    node.for_each_child(&mut |child| {
+        is_inner |= end_of(child) >= end;
+        is_inner
+    });
+    (is_complete && !is_inner).then_some((start + 1, end - 1))
 }
 
 /// The file's indentation step: that of its first indented line, or two spaces.

@@ -30,6 +30,8 @@ They add:
 16. `baseUrl`, which TypeScript 7 removed, still takes part in resolving modules, as `paths`; its error 5102 stays
 17. an end of `tsrs_lsp`'s server within seconds of the end of its input, a signal or `exit`, also if work goes on that does
    not look at its context
+18. `LanguageService::declare_members`, which declares members in a class and imports their types, and
+   `Checker::get_base_constructors`; a setter with a pattern as its parameter can be declared
 
 ## Change a patch
 

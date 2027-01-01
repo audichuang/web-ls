@@ -38,6 +38,7 @@ mod linkedediting;
 pub mod lsconv;
 mod lsformat;
 pub mod lsutil;
+mod missing_members;
 mod organizeimports;
 mod rename;
 pub use tsrs_sourcemap as sourcemap;
