@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::SystemTime;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -148,7 +148,7 @@ pub struct SnapshotFS {
     pub(crate) fs: Arc<dyn LayeredFileSystem>,
     pub cache_files: SharedMap<Path, CachedFile>,
     pub(crate) cache_directories: CacheDirectories,
-    read_files: SyncMap<Path, MemoizedCachedFile>,
+    read_files: Arc<SyncMap<Path, MemoizedCachedFile>>,
     // nodeModulesRealpathAliases maps realpath-based keys to sets of symlink-based keys,
     // for files inside node_modules that are accessed through directory symlinks.
     // This allows watch events (which use realpaths) to invalidate files cached under symlink paths.
@@ -164,8 +164,31 @@ pub(crate) fn new_snapshot_fs(to_path: ToPath, fs: Arc<dyn LayeredFileSystem>) -
         fs,
         cache_files: Arc::default(),
         cache_directories: Arc::default(),
-        read_files: SyncMap::default(),
+        read_files: Arc::default(),
         node_modules_realpath_aliases: Arc::default(),
+    }
+}
+
+/// File systems of older snapshots by address, each with the one that replaces it: programs that were built in the same
+/// snapshot share it. The older one is kept so that no other gets its address. Not in Go.
+pub(crate) type ReplacedFileSystems = FxHashMap<*const SnapshotFS, (Arc<SnapshotFS>, Arc<SnapshotFS>)>;
+
+impl SnapshotFS {
+    /// This file system without the cached files that `cleaned` does not have, if there are any.
+    fn without_removed_files(&self, cleaned: &SnapshotFS) -> Option<SnapshotFS> {
+        let stays = |path: &Path| cleaned.cache_files.contains_key(path);
+        if self.cache_files.keys().all(stays) {
+            return None;
+        }
+        let files = self.cache_files.iter().filter(|(path, _)| stays(path));
+        Some(SnapshotFS {
+            to_path: Arc::clone(&self.to_path),
+            fs: Arc::clone(&self.fs),
+            cache_files: Arc::new(files.map(|(path, file)| (path.clone(), file.clone())).collect()),
+            cache_directories: Arc::clone(&self.cache_directories),
+            read_files: Arc::clone(&self.read_files),
+            node_modules_realpath_aliases: Arc::clone(&self.node_modules_realpath_aliases),
+        })
     }
 }
 
@@ -407,7 +430,7 @@ impl SnapshotFSBuilder {
                 fs: Arc::clone(&self.fs),
                 cache_files,
                 cache_directories: self.cache_directories.finalize().0,
-                read_files: SyncMap::default(),
+                read_files: Arc::default(),
                 node_modules_realpath_aliases,
                 to_path: Arc::clone(&self.to_path),
             },
@@ -1137,10 +1160,13 @@ pub struct SourceFS {
     seen_files: Option<Arc<SyncMap<Path, String>>>,
     // A cloned program's host takes over the previous host's seen files (`set_seen_files`).
     inherited_seen_files: OnceLock<Option<Arc<SyncMap<Path, String>>>>,
+    // The file system that the first of the cloned programs was built with. What they share, such as the module
+    // resolver, keeps using it. Not in Go.
+    first: OnceLock<Arc<SourceFS>>,
     source: Arc<dyn FileSource>,
     // `freeze` replaces the builder with the finished snapshot's file system. The builder stays referenced, emptied
     // by `SnapshotFSBuilder::release`.
-    frozen_source: OnceLock<Arc<dyn FileSource>>,
+    frozen_source: OnceLock<RwLock<Arc<SnapshotFS>>>,
 }
 
 // snapshotfs.go:777
@@ -1160,6 +1186,7 @@ pub(crate) fn new_source_fs(
         missing_directories,
         seen_files,
         inherited_seen_files: OnceLock::new(),
+        first: OnceLock::new(),
         source,
         frozen_source: OnceLock::new(),
     }
@@ -1170,16 +1197,46 @@ impl SourceFS {
         (self.to_path)(file_name)
     }
 
-    fn source_ref(&self) -> &dyn FileSource {
-        self.frozen_source.get().unwrap_or(&self.source).as_ref()
+    fn with_source<R>(&self, f: impl FnOnce(&dyn FileSource) -> R) -> R {
+        match self.frozen_source.get() {
+            None => f(&*self.source),
+            Some(frozen) => {
+                let source = Arc::clone(&frozen.read().unwrap());
+                f(&*source)
+            }
+        }
     }
 
     pub(crate) fn source(&self) -> Arc<dyn FileSource> {
-        Arc::clone(self.frozen_source.get().unwrap_or(&self.source))
+        match self.frozen_source.get() {
+            None => Arc::clone(&self.source),
+            Some(frozen) => Arc::<SnapshotFS>::clone(&frozen.read().unwrap()),
+        }
     }
 
-    pub(crate) fn set_source(&self, source: Arc<dyn FileSource>) {
-        assert!(self.frozen_source.set(source).is_ok(), "set_source can only be called once");
+    pub(crate) fn set_source(&self, source: Arc<SnapshotFS>) {
+        let set = self.frozen_source.set(RwLock::new(source));
+        assert!(set.is_ok(), "set_source can only be called once");
+    }
+
+    /// Drops the files that the cache of `cleaned`, a later snapshot's, no longer has: their text is most of what the
+    /// snapshot has that the program was built in. Everything else stays as the program was built with it. Not in Go.
+    pub(crate) fn release_removed_files(
+        &self,
+        cleaned: &SnapshotFS,
+        replaced: &mut ReplacedFileSystems,
+    ) {
+        if let Some(frozen) = self.frozen_source.get() {
+            let mut frozen = frozen.write().unwrap();
+            let (_, rest) = replaced.entry(Arc::as_ptr(&frozen)).or_insert_with(|| {
+                let rest = frozen.without_removed_files(cleaned);
+                (Arc::clone(&frozen), rest.map_or_else(|| Arc::clone(&frozen), Arc::new))
+            });
+            *frozen = Arc::clone(rest);
+        }
+        if let Some(first) = self.first.get() {
+            first.release_removed_files(cleaned, replaced);
+        }
     }
 
     fn seen_files_ref(&self) -> Option<&Arc<SyncMap<Path, String>>> {
@@ -1190,7 +1247,13 @@ impl SourceFS {
         self.seen_files_ref().cloned()
     }
 
-    pub(crate) fn set_seen_files(&self, seen_files: Option<Arc<SyncMap<Path, String>>>) {
+    /// Takes over what the program that this one is a clone of has seen.
+    pub(crate) fn inherit(&self, older: &Arc<SourceFS>) {
+        self.set_seen_files(older.seen_files());
+        let _ = self.first.set(Arc::clone(older.first.get().unwrap_or(older)));
+    }
+
+    fn set_seen_files(&self, seen_files: Option<Arc<SyncMap<Path, String>>>) {
         assert!(
             self.inherited_seen_files.set(seen_files).is_ok(),
             "set_seen_files can only be called once"
@@ -1265,27 +1328,27 @@ impl FileHandleSource for SourceFS {
     // snapshotfs.go:830
     fn get_file(&self, file_name: &str) -> Option<Arc<dyn FileHandle>> {
         self.track(file_name);
-        self.source_ref().get_file(file_name)
+        self.with_source(|source| source.get_file(file_name))
     }
 
     // snapshotfs.go:903
     fn get_file_by_path(&self, file_name: &str, path: &Path) -> Option<Arc<dyn FileHandle>> {
         self.track_path(file_name, path);
-        self.source_ref().get_file_by_path(file_name, path)
+        self.with_source(|source| source.get_file_by_path(file_name, path))
     }
 }
 
 impl FS for SourceFS {
     // snapshotfs.go:879
     fn use_case_sensitive_file_names(&self) -> bool {
-        self.source_ref().fs().use_case_sensitive_file_names()
+        self.with_source(|source| source.fs().use_case_sensitive_file_names())
     }
 
     // snapshotfs.go:918
     fn file_exists(&self, path: &str) -> bool {
         let path_key = (self.to_path)(path);
         self.track_path(path, &path_key);
-        self.source_ref().file_exists(path, &path_key)
+        self.with_source(|source| source.file_exists(path, &path_key))
     }
 
     // snapshotfs.go:861
@@ -1315,7 +1378,7 @@ impl FS for SourceFS {
 
     // snapshotfs.go:841
     fn directory_exists(&self, path: &str) -> bool {
-        let exists = self.source_ref().fs().directory_exists(path);
+        let exists = self.with_source(|source| source.fs().directory_exists(path));
         if !exists
             && self.is_tracking()
             && let Some(missing_directories) = &self.missing_directories
@@ -1327,16 +1390,16 @@ impl FS for SourceFS {
 
     // snapshotfs.go:856
     fn get_accessible_entries(&self, path: &str) -> Entries {
-        self.source_ref().get_accessible_entries(path)
+        self.with_source(|source| source.get_accessible_entries(path))
     }
 
     // snapshotfs.go:874
     fn stat(&self, path: &str) -> Option<FileInfo> {
-        self.source_ref().fs().stat(path)
+        self.with_source(|source| source.fs().stat(path))
     }
 
     // snapshotfs.go:869
     fn realpath(&self, path: &str) -> String {
-        self.source_ref().fs().realpath(path)
+        self.with_source(|source| source.fs().realpath(path))
     }
 }

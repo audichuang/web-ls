@@ -2343,7 +2343,7 @@ impl ProjectCollectionBuilder {
                             .as_ref()
                             .unwrap()
                             .source_fs
-                            .set_seen_files(old_host.as_ref().unwrap().source_fs.seen_files());
+                            .inherit(&old_host.as_ref().unwrap().source_fs);
                     }
                     if result.update_kind == ProgramUpdateKind::NewFiles {
                         files_changed = true;

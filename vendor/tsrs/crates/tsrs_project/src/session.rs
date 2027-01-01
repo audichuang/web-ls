@@ -863,7 +863,17 @@ impl Session {
                     ..Default::default()
                 },
             );
-            // (Go also starts a GC here.)
+            // Go also starts a GC here. A block that another thread frees stays with the thread that allocated it until
+            // that one collects, so each thread has to, and only after the last snapshots are gone: background tasks
+            // still hold some.
+            let client = s.client.clone();
+            s.background_queue.when_done(move || {
+                tsrs_compiler::return_freed_memory();
+                crate::background::return_freed_memory();
+                if let Some(client) = &client {
+                    client.return_freed_memory();
+                }
+            });
         }));
     }
 

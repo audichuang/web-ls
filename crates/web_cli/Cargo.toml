@@ -24,3 +24,7 @@ mimalloc-safe.workspace = true
 name = "web-ls"
 path = "src/main.rs"
 test = false
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"

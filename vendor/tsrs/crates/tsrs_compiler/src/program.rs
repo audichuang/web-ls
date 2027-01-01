@@ -574,14 +574,24 @@ const LOAD_FILES_PER_THREAD: usize = 16;
 /// few files can still hold the large lib files), rounded up to a power of two, and the whole worker pool once that
 /// reaches its size.
 pub fn load_pool(files: usize) -> &'static rayon::ThreadPool {
-    // Pools of 2, 4, 8 and 16 threads, each built when a step first needs it.
-    static POOLS: [OnceLock<rayon::ThreadPool>; 4] = [const { OnceLock::new() }; 4];
     let full = worker_pool();
     let threads = files.div_ceil(LOAD_FILES_PER_THREAD).next_power_of_two().max(2);
     if threads >= full.current_num_threads().min(PARSE_THREAD_CAP) {
         return full;
     }
-    POOLS[threads.trailing_zeros() as usize - 1].get_or_init(|| build_worker_pool(threads))
+    LOAD_POOLS[threads.trailing_zeros() as usize - 1].get_or_init(|| build_worker_pool(threads))
+}
+
+// Pools of 2, 4, 8 and 16 threads, each built when a step first needs it.
+static LOAD_POOLS: [OnceLock<rayon::ThreadPool>; 4] = [const { OnceLock::new() }; 4];
+
+/// Each thread of `worker_pool` and of the pools of `load_pool` returns its freed memory to the system
+/// (`heap_collect`) once it has no work. Waits for a pool before the next one starts: mimalloc lets one thread at a time
+/// return memory, and the others that try leave theirs.
+pub fn return_freed_memory() {
+    for pool in LOAD_POOLS.iter().filter_map(OnceLock::get).chain([worker_pool()]) {
+        pool.broadcast(|_| tsrs_core::memsplit::heap_collect(true));
+    }
 }
 
 // program.go:317

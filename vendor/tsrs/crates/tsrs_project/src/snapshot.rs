@@ -37,7 +37,7 @@ use crate::projectcollection::{ProjectCollection, new_project_collection, open_f
 use crate::projectcollectionbuilder::new_project_collection_builder;
 use crate::session::{ContentMapperContributions, UpdateReason};
 use crate::snapshotfs::{
-    FileHandleSource, SnapshotFS, SnapshotFSBuilder, new_snapshot_fs_builder_from_source,
+    FileHandleSource, ReplacedFileSystems, SnapshotFS, SnapshotFSBuilder, new_snapshot_fs_builder_from_source,
     new_source_fs,
 };
 use crate::snapshothost::SnapshotHost;
@@ -958,6 +958,7 @@ impl Snapshot {
         new_snapshot.file_system_override = change.file_system_override;
         new_snapshot.created_programs = project_collection_builder.take_created_programs();
 
+        let mut replaced_file_systems = ReplacedFileSystems::default();
         for project in new_snapshot.project_collection.projects() {
             if let Some(program) = project.program {
                 store.program_counter.ref_(program);
@@ -978,6 +979,8 @@ impl Snapshot {
                         Arc::clone(&snapshot_fs),
                         Arc::clone(&new_snapshot.config_file_registry),
                     );
+                } else if change.clean_file_cache {
+                    project.host.as_ref().unwrap().release_removed_files(&snapshot_fs, &mut replaced_file_systems);
                 }
             }
         }
