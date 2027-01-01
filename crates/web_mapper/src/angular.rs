@@ -7,6 +7,7 @@
 //! `user-list.component.ts`. Otherwise every expression has the type `any`.
 
 pub mod host;
+pub mod uses;
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -1450,7 +1451,7 @@ impl<'a> Writer<'a> {
     fn structural(&mut self, name: Span, value: Option<Span>) -> usize {
         let source = self.source;
         let directive = &name.text(source)[1..];
-        let Microsyntax { inputs, variables } = microsyntax(source, directive, value);
+        let Microsyntax { inputs, variables, .. } = microsyntax(source, directive, value);
         let is_written = |value: Span| !value.text(source).trim().is_empty();
         // `value as` still needs a name.
         for variable in variables.iter().filter(|variable| variable.name.start == variable.name.end)
@@ -2797,6 +2798,8 @@ impl Pipes<'_> {
 struct Microsyntax {
     /// Inputs of the directive and what they are bound to. The first can be blank.
     inputs: Vec<(String, Span)>,
+    /// The keys with the inputs that they stand for.
+    keys: Vec<(Span, String)>,
     variables: Vec<Variable>,
 }
 
@@ -2866,7 +2869,9 @@ fn microsyntax(source: &str, directive: &str, value: Option<Span>) -> Microsynta
                 whole,
             });
         } else {
-            scanner.binding(format!("{directive}{}", capitalize(text)), &mut result);
+            let input = format!("{directive}{}", capitalize(text));
+            result.keys.push((key, input.clone()));
+            scanner.binding(input, &mut result);
         }
     }
 }

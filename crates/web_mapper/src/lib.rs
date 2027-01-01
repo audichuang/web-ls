@@ -36,6 +36,7 @@ use tsrs_spanmap::{Feature, Kind};
 pub use angular::host::{
     expressions as host_expressions, properties as host_properties, shorthands as host_shorthands,
 };
+pub use angular::uses::{TemplateHost, TemplateName, UsedNames, used_names};
 pub use angular::{
     Problem, TemplateElement, TemplateNames, inline_templates, problems, template_names,
 };
@@ -200,10 +201,20 @@ pub fn referenced(file: P<SourceFile>) -> Vec<String> {
 
 /// What the text of a script or of the types of a package declares for Angular.
 pub fn angular_facts(path: &str, text: &str) -> AngularFacts {
+    with_script(path, text, angular_facts::facts)
+}
+
+/// Where a class of a script or of the types of a package has its name, or declares a member: a getter and a setter are
+/// two.
+pub fn angular_member(path: &str, text: &str, class: &str, member: Option<&str>) -> Vec<Span> {
+    with_script(path, text, |file| angular::uses::places(file, class, member))
+}
+
+fn with_script<T: Default>(path: &str, text: &str, action: impl FnOnce(P<SourceFile>) -> T) -> T {
     let mut extensions = [".ts", ".mts", ".cts"].into_iter();
     let stem = extensions.find_map(|extension| Some((path.strip_suffix(extension)?, extension)));
-    stem.map_or_else(AngularFacts::default, |(stem, extension)| {
-        with_syntax_tree(stem, text, extension, ScriptKind::TS, angular_facts::facts)
+    stem.map_or_else(T::default, |(stem, extension)| {
+        with_syntax_tree(stem, text, extension, ScriptKind::TS, action)
     })
 }
 
