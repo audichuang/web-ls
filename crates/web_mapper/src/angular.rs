@@ -19,10 +19,11 @@ use tsrs_core::{P, ScriptKind, tspath};
 use tsrs_scanner::get_token_pos_of_node;
 use tsrs_spanmap::{Feature, Kind};
 
+use crate::angular_facts::{AngularFacts, AngularItem, facts};
 use crate::angular_html::{
     self, Element, MAX_DEPTH, Node, Template, decoded, interpolations, is_void,
 };
-use crate::angular_selector;
+use crate::angular_selector::{self, Selector, is_element};
 use crate::angular_types::{self, HTML_ATTRIBUTES, any_element, interface, lookup, union};
 use crate::code::{Code, Edit, Piece, Span};
 use crate::expression::{camelize, capitalize, closers, is_identifier, quoted};
@@ -111,6 +112,7 @@ pub fn generate(file_name: &str, source: &str, options: Options) -> Output {
         Some(file_name),
         0,
         options,
+        Vec::new(),
     )
 }
 
@@ -126,9 +128,12 @@ pub fn inline(file: P<SourceFile>, options: Options) -> Vec<Output> {
     {
         return Vec::new();
     }
+    let is_test = angular_types::own_interface(file.file_name(), "").is_some();
+    let facts = is_test.then(|| facts(file));
     inline_templates(file)
         .into_iter()
         .map(|(class, parameters, template)| {
+            let own = facts.as_ref().map(|facts| own_classes(file, facts, class));
             translate(
                 file.file_name(),
                 &source[..template.end],
@@ -138,9 +143,81 @@ pub fn inline(file: P<SourceFile>, options: Options) -> Vec<Output> {
                 None,
                 if options.has(Options::GENERICS) { 0 } else { parameters },
                 options,
+                own.unwrap_or_default(),
             )
         })
         .collect()
+}
+
+/// A class that the file of a test declares and that a template in it can use.
+struct OwnClass {
+    interface: String,
+    selectors: Vec<Selector>,
+    is_component: bool,
+    /// The name of a pipe.
+    pipe: Option<String>,
+}
+
+impl OwnClass {
+    /// The alternatives of its selector that an element with these tokens has.
+    fn matches(&self, tokens: &[String]) -> impl Iterator<Item = &Selector> {
+        self.selectors.iter().filter(move |selector| selector.is_match(tokens))
+    }
+
+    /// Whether a name on the element leads to it.
+    fn has(&self, token: &str, tokens: &[String]) -> bool {
+        self.matches(tokens).any(|selector| selector.tokens.iter().any(|own| own == token))
+    }
+
+    /// Whether it is there instead of the class of the project that the name leads to: it asks for nothing else.
+    fn stands_in(&self, token: &str, tokens: &[String]) -> bool {
+        let is_same = |own: &String| own == token || is_element(own);
+        self.has(token, tokens)
+            && self.matches(tokens).any(|selector| selector.tokens.iter().all(is_same))
+    }
+}
+
+/// What the file of a test declares of what its class has in the template. If neither the class nor a module of the file
+/// says what that is, it is all of it, as the test bed can declare it then, unless the class is `standalone: true`.
+fn own_classes(file: P<SourceFile>, facts: &AngularFacts, class: &str) -> Vec<OwnClass> {
+    let is_default = |class: &P<SyntaxNode>| {
+        class.modifier_nodes().iter().any(|node| node.kind() == SyntaxKind::DefaultKeyword)
+    };
+    let class = match class {
+        "default" => angular_types::classes(file).find(is_default).and_then(|own| own.name()),
+        _ => None,
+    }
+    .map_or(class, |name| name.text());
+    let host = facts.classes.iter().find(|own| own.name == class);
+    let own = AngularItem::Own(class.to_string());
+    let module = facts.groups.iter().find(|group| group.declarations.contains(&own));
+    let mut queue: Vec<&AngularItem> = match module {
+        Some(module) => module.declarations.iter().chain(&module.imports).collect(),
+        None => host.map_or_else(Vec::new, |own| own.imports.iter().collect()),
+    };
+    let is_any = queue.is_empty() && host.is_none_or(|own| own.is_standalone != Some(true));
+    let mut names = vec![class];
+    while let Some(item) = queue.pop() {
+        match item {
+            AngularItem::Call(module, _) => queue.push(module),
+            AngularItem::Own(name) if !names.contains(&&**name) => {
+                names.push(name);
+                let groups = facts.groups.iter().filter(|group| group.name == *name);
+                queue.extend(groups.flat_map(|group| &group.exports));
+            }
+            _ => {}
+        }
+    }
+    let usable = facts.classes.iter().filter(|own| is_any || names.contains(&&*own.name));
+    let usable = usable.filter_map(|own| {
+        Some(OwnClass {
+            interface: angular_types::own_interface(file.file_name(), &own.name)?,
+            selectors: own.selectors.clone(),
+            is_component: own.is_component,
+            pipe: own.pipe.clone(),
+        })
+    });
+    usable.collect()
 }
 
 /// The names of the classes with a template string that is translated, how many type parameters they have, and where the
@@ -461,10 +538,11 @@ fn translate(
     template: Option<&str>,
     loose_parameters: usize,
     options: Options,
+    own: Vec<OwnClass>,
 ) -> Output {
     let parsed = angular_html::parse(source, start);
     let mut writer = Writer::new(&parsed.text, options);
-    writer.own = angular_types::own_token(file_name);
+    writer.own = own;
     for (name, pipe) in PIPES {
         let _ =
             writeln!(writer.code.text, "declare const __VLS_pipe_{name}: __VLS_Pipe<\"{pipe}\">;");
@@ -733,8 +811,8 @@ struct Writer<'a> {
     source: &'a str,
     options: Options,
     code: Code,
-    /// What only the elements of a test have, see `angular_types::own_token`.
-    own: Option<String>,
+    /// What the template can have of the classes that its file declares, if that is a test.
+    own: Vec<OwnClass>,
     /// Generated ranges to look for names of the component in.
     expressions: Vec<(u32, u32)>,
     /// The conditions around the position, as statements that leave a function if they do not hold, and how many names
@@ -768,7 +846,7 @@ impl<'a> Writer<'a> {
             source,
             options,
             code: Code::default(),
-            own: None,
+            own: Vec::new(),
             expressions: Vec::new(),
             guards: Vec::new(),
             declared: Vec::new(),
@@ -1525,10 +1603,10 @@ impl<'a> Writer<'a> {
             _ => inputs,
         };
         // What the values have no part in is the same for all uses of the directive with these inputs.
-        let classes: Vec<_> = names.iter().map(|name| interface("Directive", name)).collect();
         let mut host = vec!["ng-template".to_string()];
-        host.extend(self.own.clone());
         host.extend(names.iter().map(|name| angular_selector::attribute(name, "")));
+        let classes: Vec<_> =
+            names.iter().flat_map(|name| self.directives_of(name, &host)).collect();
         let names = names.join(" ");
         let name = interface("Directive", &names);
         let types = format!("{name}_class");
@@ -1672,7 +1750,11 @@ impl<'a> Writer<'a> {
             // There can be no types of the DOM.
             self.code.unchecked.push(start..self.code.len());
         } else if is_own_name(tag) {
-            self.code.push(&format!("({{}} as {}).", lookup("Component", tag)));
+            // `svg:rect` has none: there it is an element of the browser.
+            let own = (!self.own.is_empty()).then(|| self.classes(element).component);
+            let own = own.and_then(|own| own.into_iter().next());
+            let component = own.unwrap_or_else(|| interface("Component", tag));
+            self.code.push(&format!("({{}} as __VLS_Lookup<\"{component}\">)."));
             self.code.mapped("tag", element.tag, Kind::ATOM, LINK);
             self.code.push(";\n");
         }
@@ -1862,29 +1944,53 @@ impl<'a> Writer<'a> {
             .push(&format!("}});\ntype {name} = __VLS_Typed<{name}_of, typeof {name}_made>;\n"));
     }
 
+    /// The global interfaces that a name on an element leads to, where `known` has the classes of the project.
+    fn interfaces(&self, token: &str, known: String, tokens: &[String]) -> Vec<String> {
+        let own: Vec<&OwnClass> = self.own.iter().filter(|own| own.has(token, tokens)).collect();
+        // shortcut: a template that also imports the one of the project has less to check and to rename; if tests do that,
+        // the names of the imports have to lead to their classes here.
+        let is_known = !own.iter().any(|own| own.stands_in(token, tokens));
+        // The element's name only leads to what is its component. The others are on it, too.
+        let is_wanted = |own: &&OwnClass| {
+            !is_element(token) || own.is_component || own.stands_in(token, tokens)
+        };
+        let own = own.into_iter().filter(is_wanted).map(|own| own.interface.clone());
+        own.chain(is_known.then_some(known)).collect()
+    }
+
+    fn directives_of(&self, name: &str, tokens: &[String]) -> Vec<String> {
+        let token = angular_selector::attribute(name, "");
+        self.interfaces(&token, interface("Directive", name), tokens)
+    }
+
     fn classes(&self, element: &Element) -> Classes {
         let source = self.source;
         let selected = selected(source, element);
         let tag = local_name(element.tag.text(source));
         let mut directives = vec![any_element(), interface("Element", tag)];
         let mut component = Vec::new();
+        let tokens = tokens(source, element, &selected);
         let own = if is_own_name(tag) { &mut component } else { &mut directives };
-        own.push(interface("Component", tag));
+        own.extend(self.interfaces(tag, interface("Component", tag), &tokens));
         let mut native = Vec::new();
         for (name, _) in &selected {
-            let directive = interface("Directive", name);
+            let found = self.directives_of(name, &tokens);
             if is_native(source, element, name) {
-                native.push(directive.clone());
+                native.extend(found.iter().cloned());
             }
-            directives.push(directive);
+            directives.extend(found);
+        }
+        // Those that no name leads to: `.wide`, `:not(p)`.
+        for own in self.own.iter().filter(|own| own.matches(&tokens).next().is_some()) {
+            if !component.contains(&own.interface) && !directives.contains(&own.interface) {
+                directives.push(own.interface.clone());
+            }
         }
         // Of the attributes that lead to directives, those without brackets have strings, which tell little.
         let is_telling = selected.iter().any(|(name, _)| {
             let mut names = element.attributes.iter().map(|(name, _)| name.text(source));
             names.any(|text| bound(text).is_some_and(|(key, _)| key == *name))
         });
-        let mut tokens = tokens(source, element, &selected);
-        tokens.extend(self.own.clone());
         Classes {
             component,
             directives,
@@ -2040,7 +2146,13 @@ impl<'a> Writer<'a> {
         let classes = if is_own_name(tag) {
             "__VLS_Component".to_string()
         } else {
-            format!("__VLS_Found<{}, __VLS_Host>", quoted(&interface("Directive", inner)))
+            let found = if self.own.is_empty() {
+                vec![interface("Directive", inner)]
+            } else {
+                let selected = selected(self.source, element);
+                self.directives_of(inner, &tokens(self.source, element, &selected))
+            };
+            format!("__VLS_Found<{}, __VLS_Host>", union(&found))
         };
         self.member(&classes, name, brackets);
         self.access(Span { start: name.start + brackets, end: name.end - brackets });
@@ -2135,13 +2247,9 @@ impl<'a> Writer<'a> {
 
     /// The class of a pipe, which in a test can be one of the same file.
     fn pipe_type(&self, name: &str) -> String {
-        let all = lookup("Pipe", name);
-        match &self.own {
-            Some(own) => {
-                let own = quoted(&interface("Pipe", &format!("{name}{own}")));
-                format!("__VLS_Or<__VLS_On<{own}>, {all}>")
-            }
-            None => all,
+        match self.own.iter().find(|own| own.pipe.as_deref() == Some(name)) {
+            Some(own) => format!("__VLS_Lookup<{}>", quoted(&own.interface)),
+            None => lookup("Pipe", name),
         }
     }
 
