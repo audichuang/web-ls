@@ -36,7 +36,7 @@ fn in_templates<'e>(
 ) -> Vec<lsproto::TextEdit> {
     let Some(document) = crate::path_of(uri)
         .filter(|path| path.ends_with(".spec.ts"))
-        .and_then(|path| workspace.document(&path))
+        .and_then(|path| workspace.inline_document(&path, workspace.index.text(&path)?))
     else {
         return Vec::new();
     };

@@ -414,15 +414,15 @@ impl Workspace {
 
     /// Where the templates of a test have the input or output that is declared at the place, if it has its own name there.
     pub(crate) fn uses_in_test(&self, document: &Document, place: Span) -> Vec<Span> {
-        let (path, text) = (&*document.path, &*document.text);
-        let word = place.text(text);
-        // Few tests have the name in a template, and to read what the project declares takes long.
-        let Some(template) = self.inline_document(path, Arc::clone(&document.text)).filter(|own| {
-            let inline = own.inline.iter().flat_map(|(inline, _)| &inline.templates);
-            inline.into_iter().any(|part| part.text(text).contains(word))
-        }) else {
+        let Some((inline, text)) = &document.inline else {
             return Vec::new();
         };
+        let (path, text) = (&*document.path, &**text);
+        let word = place.text(text);
+        // Few tests have the name in a template, and to read what the project declares takes long.
+        if !inline.templates.iter().any(|part| part.text(text).contains(word)) {
+            return Vec::new();
+        }
         let target = self.script_target(path, text, word, place.start).filter(|target| {
             let mut members = target.declaration.members.iter();
             // `@Input('size') size` keeps its name in templates.
@@ -440,7 +440,7 @@ impl Workspace {
             return Vec::new();
         };
         let (scripts, installed) = (self.scripts_for(path), self.installed(path));
-        let uses = self.uses(&All::new(&scripts, &installed), &template, &target, &[word]);
+        let uses = self.uses(&All::new(&scripts, &installed), document, &target, &[word]);
         let names = uses.into_iter().filter_map(|own| {
             let start = own.start + own.text(text).find(word)? as u32;
             let name = Span { start, end: start + place.end - place.start };
