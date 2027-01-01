@@ -5,6 +5,7 @@
 //! that come from stylesheets.
 
 mod angular;
+mod angular_imports;
 mod angular_names;
 mod check;
 mod color;
@@ -436,6 +437,19 @@ fn uri_of(params: Option<&Value>) -> Option<DocumentUri> {
 }
 
 impl Workspace {
+    /// The markup of an HTML file, or that in the components of a script.
+    fn templates_in(&self, path: &str, text: &str) -> Option<Document> {
+        match FileKind::from_path(path) {
+            Some(FileKind::Markup) if matches!(path.rsplit_once('.'), Some((_, "html"))) => {
+                self.document_with_text(path, text.into())
+            }
+            _ if is_plain_script(path) && text.contains("@Component") => {
+                self.inline_document(path, text.into())
+            }
+            _ => None,
+        }
+    }
+
     /// Whether the markup is the template of an Angular component.
     pub(crate) fn is_angular(&self, document: &Document) -> bool {
         document.inline.is_some() || is_angular_template(self, &document.path)
@@ -879,6 +893,12 @@ impl Extension for WebExtension {
         {
             actions.extend(check::fixes(&document, params.range, params.context.only.as_deref()));
         }
+        let uri = &params.text_document.uri;
+        if let Some(workspace) = self.workspace()
+            && let Some(path) = path_of(uri)
+        {
+            workspace.import_fixes(&Project { ctx, ls, uri }, &path, params, actions)?;
+        }
         match self.index.get() {
             Some(index) => lint::code_actions(ctx, ls, index, params, actions),
             None => Ok(()),
@@ -916,16 +936,7 @@ impl Extension for WebExtension {
             && let Some(path) = path_of(uri)
         {
             let text = ls.get_program_and_file(uri).1.original_text();
-            document = match FileKind::from_path(&path) {
-                Some(FileKind::Markup) if matches!(path.rsplit_once('.'), Some((_, "html"))) => {
-                    workspace.document_with_text(&path, text.into())
-                }
-                _ if is_plain_script(&path) && text.contains("@Component") => {
-                    workspace.inline_document(&path, text.into())
-                }
-                _ => None,
-            }
-            .map(Arc::new);
+            document = workspace.templates_in(&path, text).map(Arc::new);
             if let Some(document) = &document {
                 diagnostics.extend(workspace.unknown_names(ls, uri, document));
                 if workspace.is_angular(document) {
