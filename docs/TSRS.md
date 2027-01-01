@@ -33,6 +33,8 @@ They add:
 18. a rename that the project of the file refuses is not asked for in other projects; a project that a search loads is asked
     at the position of the request if it has the file, as one that was loaded before is, and both at the definition, too,
     if they find another name there; the first name of a file is not taken for its module
+19. auto-imports offer the exports of files that only another config of 15 lists, if that one lists all that the project
+    starts from; the files are read when auto-imports are asked for, and not added to a program
 
 ## Change a patch
 

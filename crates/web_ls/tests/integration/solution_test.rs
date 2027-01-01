@@ -469,3 +469,151 @@ fn implementations_in_one_statement_are_all_kept() {
     assert_eq!(implementations(), alone);
     project.close();
 }
+
+/// Where the completion at the cursor would import `name` from.
+fn import_sources(project: &Project, name: &str) -> Vec<String> {
+    let response: lsproto::CompletionResponse = project.typed(Method::TEXT_DOCUMENT_COMPLETION, "");
+    let items = response.list.map(|list| list.items).or(response.items).unwrap_or_default();
+    let named = items.iter().filter(|item| item.label == name);
+    named
+        .map(|item| {
+            let edits = project.resolve(item).additional_text_edits.unwrap_or_default();
+            let text: String = edits.into_iter().map(|edit| edit.new_text).collect();
+            text.split(['"', '\'']).nth(1).unwrap_or_default().to_string()
+        })
+        .collect()
+}
+
+fn importer(references: &str) -> Project {
+    importer_with(references, EDITOR)
+}
+
+fn importer_with(references: &str, editor: &str) -> Project {
+    Project::new(&[
+        ("tsconfig.json", references),
+        ("tsconfig.app.json", APP),
+        ("tsconfig.spec.json", SPEC),
+        ("tsconfig.editor.json", editor),
+        ("src/main.ts", "export {};\nFresh/*|*/;\n"),
+        ("src/fresh.ts", "export class FreshButton {}\n"),
+        ("src/late.ts", "export class Unrelated {}\n"),
+        ("src/barrel.ts", "export { FreshButton as FreshAlias } from './fresh';\n"),
+        ("src/fresh.spec.ts", "export const FreshHelper = 1;\n"),
+        ("src/silent.spec.ts", "const FreshSecret = 1;\n"),
+        ("src/types.d.ts", "declare module 'virtual' {\n  class FreshVirtual {}\n}\n"),
+        ("src/far.ts", "export * from '../other/outside';\nexport * from 'virtual';\n"),
+        (
+            "src/equals.ts",
+            "import * as far from '../other/kind';\nexport import FreshEqual = far.Kind;\n",
+        ),
+        ("other/outside.ts", "export const FreshOutside = 1;\n"),
+        ("other/kind.ts", "export interface Kind {}\nexport const FreshPlain = 1;\n"),
+        ("src/shapes.d.ts", "import '../other/kind';\nconst FreshShape: number;\n"),
+    ])
+}
+
+#[test]
+fn a_file_that_nothing_imports_is_offered() {
+    let [nx, cli] = solutions();
+    let project = importer(&nx);
+    for (name, source) in [
+        ("FreshButton", "./fresh"),
+        ("FreshAlias", "./barrel"),
+        ("FreshHelper", "./fresh.spec"),
+        ("FreshShape", "./shapes"),
+    ] {
+        assert_eq!(import_sources(&project, name), [source], "{name}");
+    }
+    assert_eq!(import_sources(&project, "FreshOutside"), ["./far"]);
+    assert_eq!(import_sources(&project, "FreshSecret"), [""; 0]);
+    project.close();
+
+    // The tests are not for the application, and no other config has the files of both.
+    let project = importer(&cli);
+    assert_eq!(import_sources(&project, "FreshButton"), [""; 0]);
+    project.close();
+}
+
+#[test]
+fn files_that_nothing_imports_are_followed() {
+    let project = importer(&solutions()[0]);
+    assert_eq!(import_sources(&project, "FreshButton"), ["./fresh"]);
+    assert_eq!(import_sources(&project, "FreshLate"), [""; 0]);
+    project.change_on_disk("src/late.ts", Some("export class FreshLate {}\n"));
+    assert_eq!(import_sources(&project, "FreshLate"), ["./late"]);
+    project.change_on_disk("src/new.ts", Some("export class FreshNew {}\n"));
+    assert_eq!(import_sources(&project, "FreshNew"), ["./new"]);
+    project.edit_script("src/new.ts", "export class FreshTyped {}\n");
+    assert_eq!(import_sources(&project, "FreshTyped"), ["./new"]);
+    assert_eq!(import_sources(&project, "FreshNew"), [""; 0]);
+    project.change_on_disk("src/fresh.ts", None);
+    assert_eq!(import_sources(&project, "FreshButton"), [""; 0]);
+    assert_eq!(import_sources(&project, "FreshLate"), ["./late"]);
+    project.write_unnoticed("src/untold.ts", "export class FreshUntold {}\n");
+    project.edit_script("src/untold.ts", "export class FreshUntold {}\n");
+    assert_eq!(import_sources(&project, "FreshUntold"), ["./untold"]);
+    project.close();
+}
+
+#[test]
+fn what_files_that_nothing_imports_export_from_others_is_followed() {
+    let project = importer(&solutions()[0]);
+    let of_module = import_sources(&project, "FreshVirtual");
+    assert!(of_module.contains(&"virtual".to_string()), "{of_module:?}");
+    assert_eq!(import_sources(&project, "FreshEqual"), [""; 0]);
+    project.change_on_disk("other/outside.ts", Some("export const FreshInside = 1;\n"));
+    assert_eq!(import_sources(&project, "FreshInside"), ["./far"]);
+    assert_eq!(import_sources(&project, "FreshOutside"), [""; 0]);
+    assert_eq!(import_sources(&project, "FreshVirtual"), of_module);
+    project.change_on_disk("other/kind.ts", Some("export class Kind {}\n"));
+    assert_eq!(import_sources(&project, "FreshEqual"), ["./equals"]);
+    project.close();
+
+    // A file that only `equals.ts` exported from gets into the program.
+    let mut project = importer(&solutions()[0]);
+    assert_eq!(import_sources(&project, "FreshPlain"), [""; 0]);
+    project.type_text(";\nimport '../other/kind';\nFresh");
+    assert_eq!(import_sources(&project, "FreshPlain"), ["../other/kind"]);
+    project.close();
+}
+
+#[test]
+fn files_that_nothing_imports_follow_the_configs() {
+    let [nx, cli] = solutions();
+    let narrow = r#"{"extends":"./tsconfig.json","include":["src/late.ts"]}"#;
+    let project = importer_with(&nx, narrow);
+    assert_eq!(import_sources(&project, "FreshButton"), [""; 0]);
+    project.change_on_disk("tsconfig.editor.json", Some(EDITOR));
+    assert_eq!(import_sources(&project, "FreshButton"), ["./fresh"]);
+    project.change_on_disk("tsconfig.json", Some(&cli));
+    assert_eq!(import_sources(&project, "FreshButton"), [""; 0]);
+    project.change_on_disk("tsconfig.json", Some(&nx));
+    assert_eq!(import_sources(&project, "FreshButton"), ["./fresh"]);
+    let alone = APP.replacen('{', r#"{"compilerOptions":{"disableSolutionSearching":true},"#, 1);
+    project.change_on_disk("tsconfig.app.json", Some(&alone));
+    assert_eq!(import_sources(&project, "FreshButton"), [""; 0]);
+    project.change_on_disk("tsconfig.app.json", Some(APP));
+    assert_eq!(import_sources(&project, "FreshButton"), ["./fresh"]);
+    let apart =
+        nx.replace(r#""noLib":true"#, r#""noLib":true,"disableReferencedProjectLoad":true"#);
+    project.change_on_disk("tsconfig.json", Some(&apart));
+    assert_eq!(import_sources(&project, "FreshButton"), [""; 0]);
+    project.close();
+}
+
+#[test]
+fn a_missing_import_of_a_file_that_nothing_imports_is_added() {
+    let project = Project::new(&[
+        ("tsconfig.json", &solutions()[0]),
+        ("tsconfig.app.json", APP),
+        ("tsconfig.spec.json", SPEC),
+        ("tsconfig.editor.json", EDITOR),
+        ("src/main.ts", "export {};\nnew FreshButton/*|*/();\n"),
+        ("src/fresh.ts", "export class FreshButton {}\n"),
+    ]);
+    let actions = project.code_actions("source.addMissingImports.ts", "[]");
+    let edit = actions.into_iter().find_map(|action| action.edit).expect("no edit");
+    let text = project.apply(edit)[0].1.replace('"', "'");
+    assert!(text.contains("import { FreshButton } from './fresh';"), "{text}");
+    project.close();
+}
