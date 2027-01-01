@@ -24,8 +24,8 @@ use crate::{Options, Output};
 /// Types for the generated code of a template. They are once in a project, as `__VLS_Types` in the module `@angular/core`:
 /// every edit checks the template's own code again, but not these. Without that module, or if it is somewhere else
 /// (`Options::SHARED`), the code of each template has them. None uses `keyof __VLS_Angular`:
-/// with packages it has hundreds of names, and the checker would build that union again after every edit.
-/// `T` is one of the global interfaces, or `any` for an unknown selector. `C` and `D`
+/// with packages it has hundreds of names, and the checker would build that union again after every edit. So `__VLS_On`
+/// adds `never` for every other name. `T` is one of the global interfaces, or `any` for an unknown selector. `C` and `D`
 /// are the classes whose selectors match an element, of those that `__VLS_Found` gets the interfaces of, known or not: the
 /// component that its name leads to, and the others. `H` is what the element has, see `angular_selector`. Which directives
 /// are in scope is not known. So the type of a component's input decides, then those of the directives, each of which a
@@ -58,8 +58,8 @@ const HELPERS: &str = "\
 type __VLS_One<F> = [F] extends [never] ? (inputs: any) => any : (F extends unknown ? (f: F) => void : never) extends (f: infer G) => void ? [F] extends [G] ? F : (inputs: any) => any : never;
 type __VLS_Typed<E, I> = __VLS_Any<I> extends true ? E : E extends { make: any } ? E & { made: I } : E;
 type __VLS_Instance<E> = E extends { made: infer I } ? I : __VLS_InstanceOf<E>;
-type __VLS_On<N extends string> = N extends unknown ? __VLS_Angular extends { [P in N]: infer V } ? V : never : never;
-type __VLS_Lookup<K extends string> = __VLS_Angular extends { [P in K]: infer V } ? V : any;
+type __VLS_On<N extends string> = (__VLS_Angular & { [name: string]: never })[N];
+type __VLS_Lookup<K extends string> = __VLS_Or<__VLS_On<K>, any>;
 type __VLS_Entry<T> = __VLS_Any<T> extends true ? any : T[Exclude<keyof T, \"tag\">];
 type __VLS_Members<E> = __VLS_Public<__VLS_InstanceOf<__VLS_Or<E, any>>> & { [name: string]: any };
 type __VLS_Public<T> = { [P in keyof T]: T[P] };
