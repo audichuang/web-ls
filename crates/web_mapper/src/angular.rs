@@ -137,9 +137,9 @@ fn plain_text(file: P<SourceFile>, string: P<SyntaxNode>) -> Option<Span> {
     let source = file.text();
     let end = string.end().source_offset().unwrap_or_default() as usize - 1;
     let start = get_token_pos_of_node(string, file, false) as usize + 1;
-    let is_plain = start <= end
-        && !source[start..end].contains('\\')
-        && source.as_bytes()[start - 1] == source.as_bytes()[end];
+    // Without its quote, the last byte is a part of the text.
+    let text = source.get(start..end)?;
+    let is_plain = !text.contains('\\') && source.as_bytes()[start - 1] == source.as_bytes()[end];
     is_plain.then(|| Span::new(start, end))
 }
 
