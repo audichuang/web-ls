@@ -16,13 +16,17 @@ use crate::configfileregistry::{
     collect_configured_content_mappers, new_config_file_entry, new_extended_config_file_entry,
 };
 use crate::dirty::{self, Shared, SyncMapEntry};
-use crate::extendedconfigcache::{ExtendedConfigCache, ExtendedConfigParseArgs};
+use crate::extendedconfigcache::{
+    ExtendedConfigCache, ExtendedConfigParseArgs, expire_extending,
+};
 use crate::filechange::FileChangeSummary;
 use crate::logging::LogTree;
 use crate::project::{ID, PendingReload};
 use crate::projectcollectionbuilder::ProjectLoadKind;
 use crate::session::SessionOptions;
-use crate::snapshotfs::{FileHandleSource, SnapshotFSBuilder, SourceFS, new_source_fs};
+use crate::snapshotfs::{
+    FileHandleSource, SnapshotFSBuilder, SourceFS, new_source_fs, replaced_package,
+};
 use crate::watch::{
     MIN_WATCH_LOCATION_DEPTH, PatternsAndIgnored, get_path_components_for_watching,
     get_recursive_glob_pattern,
@@ -628,7 +632,7 @@ impl ConfigFileRegistryBuilder {
         for uri in summary.changed.keys() {
             // configfileregistrybuilder.go:470: Go checks the decoded path, not the URI text (`%23` for `#`).
             let file_name = uri.file_name();
-            if tspath::contains_ignored_path(&file_name) {
+            if self.is_ignored(&file_name) {
                 continue;
             }
             let path = self.to_path(&file_name);
@@ -646,7 +650,7 @@ impl ConfigFileRegistryBuilder {
         )]
         for uri in summary.deleted.keys() {
             let file_name = uri.file_name();
-            if tspath::contains_ignored_path(&file_name) {
+            if self.is_ignored(&file_name) {
                 continue;
             }
             let path = self.to_path(&file_name);
@@ -665,7 +669,7 @@ impl ConfigFileRegistryBuilder {
         )]
         for uri in summary.created.keys() {
             let file_name = uri.file_name();
-            if tspath::contains_ignored_path(&file_name) {
+            if self.is_ignored(&file_name) {
                 continue;
             }
             let path = self.to_path(&file_name);
@@ -677,6 +681,49 @@ impl ConfigFileRegistryBuilder {
             if seen_changed.insert(path.clone()) {
                 created_or_changed_or_deleted_files.push(path);
             }
+        }
+
+        // tsrs-only: packages decide about configurations by what they have (`extends`), and `typescript` by its version.
+        let mut packages: FxHashSet<String> = FxHashSet::default();
+        // The directories whose configurations can find another `typescript`.
+        let mut typescript: FxHashSet<String> = FxHashSet::default();
+        for uris in [&summary.changed, &summary.created, &summary.deleted] {
+            for uri in uris.keys().iter() {
+                let path = self.to_path(&uri.file_name());
+                packages.extend(replaced_package(&path).map(str::to_string));
+                if let Some((directory, _)) = path.split_once("/node_modules")
+                    && (path.ends_with("/node_modules")
+                        || path.ends_with("/node_modules/typescript")
+                        || path.ends_with("/node_modules/typescript/package.json"))
+                {
+                    typescript.insert(format!("{directory}/"));
+                }
+            }
+        }
+        if !packages.is_empty() || !typescript.is_empty() {
+            expire_extending(&self.extended_config_cache);
+            // A link can lead out of `node_modules`, so only the text of a configuration tells which packages it needs.
+            let names_package = |file_name: &str| {
+                self.fs.get_file(file_name).is_some_and(|file| {
+                    let text = file.content();
+                    packages.iter().any(|package| text.contains(package.as_str()))
+                })
+            };
+            self.configs.range(|entry| {
+                let is_affected =
+                    typescript.iter().any(|directory| entry.key().starts_with(directory.as_str()))
+                        || entry.value().and_then(|value| value.command_line).is_some_and(|config| {
+                            names_package(&config.config_name())
+                                || config.extended_source_files().iter().any(|file| names_package(file))
+                        });
+                if is_affected {
+                    affected_projects = Some(copy_set_into(
+                        affected_projects.take(),
+                        Self::handle_config_change(entry, logger).as_ref(),
+                    ));
+                }
+                true
+            });
         }
 
         // Handle closed files - this ranges over config entries and could be combined
@@ -870,6 +917,12 @@ impl ConfigFileRegistryBuilder {
         }
 
         ChangeFileResult { affected_projects, affected_files }
+    }
+
+    // tsrs-only: not if it is a known configuration. With pnpm that of a package is in `node_modules/.pnpm`.
+    fn is_ignored(&self, file_name: &str) -> bool {
+        tspath::contains_ignored_path(file_name)
+            && self.configs.load(&self.to_path(file_name)).is_none()
     }
 
     // configfileregistrybuilder.go:642

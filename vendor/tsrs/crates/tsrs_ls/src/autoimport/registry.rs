@@ -574,6 +574,16 @@ impl Registry {
                 builder.specifier_cache.clear();
             }
         }
+        // tsrs-only: configurations, manifests and other files (`./a` for `./a/index`) decide how a file is imported.
+        if !change.created.is_empty()
+            || !change.deleted.is_empty()
+            || change.changed.keys().iter().any(|uri| {
+                let path = (builder.base.to_path)(&uri.file_name());
+                path.ends_with(".json") || path.contains("/node_modules/")
+            })
+        {
+            builder.specifier_cache.clear();
+        }
         builder.update_bucket_and_directory_existence(change, &logger);
         builder.mark_buckets_dirty(change, &logger);
         if !change.requested_file.is_empty() {

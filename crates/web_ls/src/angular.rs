@@ -11,7 +11,7 @@ use tsrs_core::json::{self, Value};
 use tsrs_core::tspath;
 use tsrs_ls::lsconv::file_name_to_document_uri;
 use tsrs_lsproto as lsproto;
-use web_index::is_plain_script;
+use web_index::{FileKind, Index, is_plain_script};
 use web_mapper::{AngularItem, AngularSelector, UsedNames, used_names};
 use web_syntax::markup::{self, Language};
 use web_syntax::{Span, script};
@@ -199,6 +199,27 @@ impl Cache {
             self.scripts.lock().unwrap().remove(path);
             *self.templates.lock().unwrap() = None;
         }
+    }
+
+    /// Files changed on disk, or directories: what is in one of those is not reported when it is deleted or moved.
+    pub fn disk_changed(&self, index: &Index, paths: &FxHashSet<String>) {
+        let can_have_scripts = |path: &String| {
+            (is_plain_script(path) || FileKind::from_path(path).is_none())
+                && !path.contains("/node_modules/")
+                && !index.is_hidden(path)
+        };
+        if !paths.iter().any(can_have_scripts) {
+            return;
+        }
+        self.scripts.lock().unwrap().retain(|script, _| {
+            !paths.contains(&**script)
+                && !script.rmatch_indices('/').any(|(at, _)| paths.contains(&script[..at]))
+        });
+        *self.templates.lock().unwrap() = None;
+    }
+
+    pub fn packages_changed(&self) {
+        self.installed.lock().unwrap().clear();
     }
 }
 

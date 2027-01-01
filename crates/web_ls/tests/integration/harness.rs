@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use tsrs_lsproto::{self as lsproto, DocumentUri, Json, Method, ResponseMessage, Value};
 use tsrs_vfs::FS;
+use tsrs_vfs::vfstest::{MapFile, from_map, symlink};
 use web_ls::WebExtension;
 
 use crate::lsptestutil::{
@@ -75,7 +76,7 @@ pub fn changed_files(edit: &lsproto::WorkspaceEdit) -> Vec<String> {
 }
 
 impl Project {
-    /// Opens the file with the markers.
+    /// Opens the file with the markers. The text `link:/p/a` makes a symbolic link.
     pub fn new(files: &[(&str, &str)]) -> Project {
         let mut opened = None;
         let mut project_files = Vec::new();
@@ -102,7 +103,11 @@ impl Project {
         let borrowed: Vec<(&str, &str)> =
             project_files.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect();
         let mut options = test_server_options("/p", &borrowed);
-        let fs = options.fs.clone().expect("the options have files");
+        let entries = borrowed.iter().map(|&(path, text)| {
+            (path, text.strip_prefix("link:").map_or_else(|| MapFile::from(text), symlink))
+        });
+        let fs: Arc<dyn FS> = Arc::new(tsrs_vfs::bundled::wrap_fs(from_map(entries, false)));
+        options.fs = Some(Arc::clone(&fs));
         let extension = WebExtension::new();
         options.extension = Some(Arc::<WebExtension>::clone(&extension));
         let applied = Arc::<Mutex<Vec<lsproto::WorkspaceEdit>>>::default();
@@ -203,6 +208,11 @@ impl Project {
 
     /// Writes or removes a file on disk, as another program does.
     pub fn change_on_disk(&self, name: &str, text: Option<&str>) {
+        self.change_among(name, text, 0);
+    }
+
+    /// Does so together with `others` files that nothing uses.
+    pub fn change_among(&self, name: &str, text: Option<&str>, others: usize) {
         let path = format!("/p/{name}");
         let type_ = match text {
             Some(_) if self.fs.file_exists(&path) => lsproto::FileChangeType::CHANGED,
@@ -214,12 +224,56 @@ impl Project {
             None => self.fs.remove(&path),
         }
         .expect("the file can change");
-        let uri = DocumentUri(format!("file://{path}"));
+        self.report(&[(&path, type_)], others);
+    }
+
+    /// Moves a directory. As editors do, this reports the directory and not the files in it.
+    pub fn move_directory(&mut self, old: &str, new: &str) {
+        let [old, new] = [old, new].map(|name| format!("/p/{name}"));
+        for (path, _) in &mut self.files {
+            if let Some(rest) = path.strip_prefix(&old).filter(|rest| rest.starts_with('/')) {
+                let moved = format!("{new}{rest}");
+                let text = self.fs.read_file(path).expect("no such file");
+                self.fs.write_file(&moved, &text).expect("the file can change");
+                *path = moved;
+            }
+        }
+        self.fs.remove(&old).expect("the directory can change");
+        self.report(
+            &[(&old, lsproto::FileChangeType::DELETED), (&new, lsproto::FileChangeType::CREATED)],
+            0,
+        );
+    }
+
+    /// Replaces a directory by one with these files, or deletes it if there are none. Only the directory is reported, after
+    /// `others` files that nothing uses.
+    pub fn replace_directory(&self, directory: &str, files: &[(&str, &str)], others: usize) {
+        let directory = format!("/p/{directory}");
+        self.fs.remove(&directory).expect("the directory can change");
+        for (name, text) in files {
+            self.fs.write_file(&format!("{directory}/{name}"), text).expect("the file can change");
+        }
+        let type_ = if files.is_empty() {
+            lsproto::FileChangeType::DELETED
+        } else {
+            lsproto::FileChangeType::CHANGED
+        };
+        self.report(&[(&directory, type_)], others);
+    }
+
+    fn report(&self, changes: &[(&str, lsproto::FileChangeType)], others: usize) {
+        let others =
+            (0..others).map(|n| (format!("/p/logs/{n}.txt"), lsproto::FileChangeType::CREATED));
+        let changes = others
+            .chain(changes.iter().map(|&(path, type_)| (path.to_string(), type_)))
+            .map(|(path, type_)| {
+                let uri = DocumentUri(format!("file://{path}"));
+                lsproto::FileEvent { uri, type_ }
+            })
+            .collect();
         self.client.send_notification(
             lsproto::WORKSPACE_DID_CHANGE_WATCHED_FILES_INFO,
-            lsproto::DidChangeWatchedFilesParams {
-                changes: vec![lsproto::FileEvent { uri, type_ }],
-            },
+            lsproto::DidChangeWatchedFilesParams { changes },
         );
     }
 

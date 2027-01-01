@@ -373,7 +373,9 @@ impl Snapshot {
         }
         let previous_open_files = overlay_file_handles(previous_overlays);
         let open_files = overlay_file_handles(overlays);
-        if file_changes.has_excessive_watch_events() {
+        let is_excessive = file_changes.has_excessive_watch_events();
+        fs.expand_directories(&mut file_changes, &previous_open_files, &open_files);
+        if is_excessive {
             file_changes = fs.expand_created_cache_entries(file_changes);
             file_changes = self.fs.expand_realpath_aliases(file_changes);
             let invalidate_start = Instant::now();
