@@ -19,7 +19,7 @@ const INITIALIZE_PARAMS: &str = r#"{
     "processId": null,
     "rootUri": "file:///p",
     "capabilities": {
-        "textDocument": { "completion": { "completionItem": { "snippetSupport": true } } },
+        "textDocument": { "completion": { "completionItem": { "snippetSupport": true } }, "implementation": { "linkSupport": true } },
         "workspace": { "workspaceEdit": { "documentChanges": true, "resourceOperations": ["create"] } }
     }
 }"#;

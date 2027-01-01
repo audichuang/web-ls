@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use tsrs_ast::SourceFile;
+use tsrs_ast::{Kind, SourceFile};
 use tsrs_compiler::Program;
 use tsrs_core::arena::Region;
 use tsrs_core::collections::{Set, SyncMap, new_set_from_items};
@@ -320,6 +320,17 @@ pub struct RegistryBucket {
     // Index is considered immutable after the bucket is finalized.
     // It should be cloned and replaced rather than mutated while changing a bucket.
     pub(crate) index: Option<Arc<Index<Arc<Export>>>>,
+    // tsrs-only: what was read for files that only other configs list. Only for configured projects.
+    siblings: Option<Arc<Siblings>>,
+}
+
+// tsrs-only
+#[derive(Clone, Default)]
+struct Siblings {
+    /// Of the files that do not export from others: a bucket that is built again takes them over.
+    exports: FxHashMap<Path, Vec<Arc<Export>>>,
+    /// The files that the others export from.
+    sources: FxHashSet<Path>,
 }
 
 // registry.go:277
@@ -697,6 +708,15 @@ pub trait RegistryCloneHost: ResolutionHost {
     fn get_program_for_project(&self, project_id: &ProjectID) -> Option<&'static Program>;
     fn get_package_json(&self, file_name: &str) -> P<InfoCacheEntry>;
     fn get_source_file(&self, file_name: &str, path: &Path) -> Option<P<SourceFile>>;
+    // tsrs-only: files that the other configs of a solution list, whose exports are offered in the project, too. Known only
+    // for the project of the requested file.
+    fn sibling_files(&self, _project_id: &ProjectID) -> Option<&[String]> {
+        None
+    }
+    // tsrs-only: whether a config was changed since the last snapshot, or can list new files.
+    fn configs_changed(&self, _has_new_files: bool) -> bool {
+        false
+    }
     fn dispose(&self);
 }
 
@@ -1019,6 +1039,8 @@ impl RegistryBuilder<'_> {
             }
         }
 
+        self.mark_siblings_dirty(change);
+
         // Mark files dirty, bailing out if all buckets already have multiple files dirty
         let mut clean_node_modules_buckets: FxHashSet<Path> = FxHashSet::default();
         let mut clean_project_buckets: FxHashSet<ProjectID> = FxHashSet::default();
@@ -1103,6 +1125,39 @@ impl RegistryBuilder<'_> {
         mark_files_dirty(self, change.created.keys().iter().collect());
         mark_files_dirty(self, change.deleted.keys().iter().collect());
         mark_files_dirty(self, change.changed.keys().iter().collect());
+    }
+
+    // tsrs-only: has a bucket built again if a config changed or can have new files, and forgets what was read of files that
+    // changed.
+    fn mark_siblings_dirty(&mut self, change: &RegistryChange) {
+        let to_path = |uri: &lsproto::DocumentUri| (self.base.to_path)(&uri.file_name());
+        let (was_open, is_open) = (&self.base.specifier_cache, &change.open_files);
+        let uris = [&change.changed, &change.created, &change.deleted];
+        let mut changed: Vec<Path> =
+            uris.iter().flat_map(|uris| uris.keys().iter()).map(to_path).collect();
+        // The text of a file that is open is not always the one on the disk.
+        changed.extend(is_open.keys().filter(|path| !was_open.contains_key(*path)).cloned());
+        changed.extend(was_open.keys().filter(|path| !is_open.contains_key(*path)).cloned());
+        let has_new_files =
+            change.created.keys().iter().any(|uri| !uri.0.contains("/node_modules/"));
+        let mut configs_changed = None;
+        self.projects.range(|entry| {
+            let Some(siblings) = entry.value().and_then(|bucket| bucket.siblings.clone()) else {
+                return true;
+            };
+            let is_old = *configs_changed.get_or_insert_with(|| self.host.configs_changed(has_new_files))
+                || changed.iter().any(|path| siblings.sources.contains(path));
+            let stale: Vec<&Path> =
+                changed.iter().filter(|path| siblings.exports.contains_key(*path)).collect();
+            if is_old || !stale.is_empty() {
+                entry.change(|bucket| {
+                    bucket.state.multiple_files_dirty |= is_old;
+                    let siblings = Arc::make_mut(bucket.siblings.as_mut().unwrap());
+                    siblings.exports.retain(|path, _| !stale.contains(&path));
+                });
+            }
+            true
+        });
     }
 
     // registry.go:781
@@ -1736,10 +1791,41 @@ impl RegistryBuilder<'_> {
             }
         }
 
+        let siblings = self.host.sibling_files(project_id).map(|file_names| {
+            let known = self.projects.get(project_id).and_then(|entry| entry.value()?.siblings.clone());
+            let mut names: FxHashMap<Path, &String> = FxHashMap::default();
+            names.extend(file_names.iter().filter_map(|name| {
+                let path = (self.base.to_path)(name);
+                let is_wanted = !exports.contains_key(&path)
+                    && !name.contains("/node_modules/")
+                    && !file_exclude_patterns.as_ref().is_some_and(|p| p.match_string(name));
+                is_wanted.then_some((path, name))
+            }));
+            let mut siblings = known.map_or_default(Arc::unwrap_or_clone);
+            siblings.exports.retain(|path, _| names.contains_key(path));
+            names.retain(|path, _| !siblings.exports.contains_key(path));
+            self.extract_siblings(ctx, program, &names, &mut siblings, &mut exports);
+            siblings
+        });
+        if let Some(err) = ctx.err() {
+            result.err = Some(err.to_string());
+            return;
+        }
+
         let index_start = Instant::now();
         let mut idx: Index<Arc<Export>> = Index::default();
         let mut paths: FxHashMap<Path, String> =
             FxHashMap::with_capacity_and_hasher(exports.len(), rustc_hash::FxBuildHasher);
+        #[expect(
+            clippy::iter_over_hash_type,
+            reason = "order-independent: fills the paths map and the export index, as below"
+        )]
+        for (path, file_exports) in siblings.iter().flat_map(|siblings| siblings.exports.iter()) {
+            paths.insert(path.clone(), String::new());
+            for exp in file_exports {
+                idx.insert_as_words(Arc::clone(exp));
+            }
+        }
         #[expect(
             clippy::iter_over_hash_type,
             reason = "order-independent: fills the paths map and the export index, whose searches are sorted by fix preference; Go ranges the map too"
@@ -1755,6 +1841,7 @@ impl RegistryBuilder<'_> {
         bucket.paths = Arc::new(paths);
         bucket.index = Some(Arc::new(idx));
         bucket.resolved_package_names = resolved_package_names;
+        bucket.siblings = siblings.map(Arc::new);
         bucket.state.build_preferences =
             bucket_build_preferences_from_user_preferences(&self.user_preferences);
 
@@ -1774,6 +1861,86 @@ impl RegistryBuilder<'_> {
             logger.logf(format_args!("Built index: {:?}", index_start.elapsed()));
             logger.logf(format_args!("Bucket total: {:?}", start.elapsed()));
         }
+    }
+
+    // tsrs-only: reads the exports of files that are not in the program, as `extract_package` does.
+    fn extract_siblings(
+        &self,
+        ctx: &Context,
+        program: &'static Program,
+        names: &FxHashMap<Path, &String>,
+        siblings: &mut Siblings,
+        exports: &mut FxHashMap<Path, Vec<Arc<Export>>>,
+    ) {
+        let host = self.host;
+        siblings.sources.clear();
+        // Most tests export nothing, and need not be parsed. Declarations can be exported without the word.
+        let (files, without): (Vec<_>, Vec<_>) = tsrs_compiler::worker_pool().install(|| {
+            names.par_iter().partition_map(|(path, name)| {
+                let has_exports = ctx.err().is_none()
+                    && host.fs().read_file(name).is_some_and(|text| {
+                        text.contains("export")
+                            || text.contains("declare")
+                            || tspath::is_declaration_file_name(name)
+                    });
+                match has_exports.then(|| host.get_source_file(name, path)).flatten() {
+                    Some(file) => {
+                        tsrs_binder::bind_source_file(file);
+                        rayon::iter::Either::Left(file)
+                    }
+                    None => rayon::iter::Either::Right(path.clone()),
+                }
+            })
+        });
+        siblings.exports.extend(without.into_iter().map(|path| (path, Vec::new())));
+        if files.is_empty() {
+            return;
+        }
+        let resolver: &'static DefaultResolver = tsrs_core::alloc(module::new_resolver(
+            ResolverOptions::new(host, program.options()),
+        ));
+        let alias_resolver: &'static super::aliasresolver::AliasResolver =
+            tsrs_core::alloc(new_alias_resolver(
+                files,
+                FxHashMap::default(),
+                host,
+                resolver,
+                Arc::clone(&self.base.to_path),
+                Box::new(|_, _| {}),
+            ));
+        let mut checker = tsrs_checker::new_checker(alias_resolver);
+        let mut extractor = new_export_extractor(
+            "",
+            &mut checker,
+            resolver,
+            Arc::clone(&self.base.to_path),
+            None,
+        );
+        for &file in &alias_resolver.root_files {
+            if ctx.err().is_some() {
+                return;
+            }
+            let found = extractor.extract_from_file(file);
+            // JavaScript can assign what it requires to an export.
+            let is_own = tspath::has_ts_file_extension(file.file_name())
+                && !file.statements().nodes().iter().any(|statement| {
+                    matches!(
+                        statement.kind(),
+                        Kind::ExportDeclaration
+                            | Kind::ExportAssignment
+                            | Kind::ImportEqualsDeclaration
+                            | Kind::ModuleDeclaration
+                    )
+                });
+            if is_own { &mut siblings.exports } else { &mut *exports }
+                .insert(file.path().clone(), found);
+        }
+        // The others are in the `paths` of the bucket.
+        siblings.sources.extend(
+            alias_resolver.resolved_files().into_iter().map(|name| (self.base.to_path)(name)).filter(
+                |path| !exports.contains_key(path) && !siblings.exports.contains_key(path),
+            ),
+        );
     }
 
     // registry.go:1318
@@ -2312,6 +2479,7 @@ impl RegistryBuilder<'_> {
             }
         }
         result.bucket = Some(RegistryBucket {
+            siblings: None,
             index: Some(Arc::new(index)),
             dependency_names: dependencies,
             package_files: Some(Arc::new(all_package_files)),
@@ -2517,6 +2685,7 @@ impl RegistryBuilder<'_> {
         }
 
         result.bucket = Some(RegistryBucket {
+            siblings: None,
             index: new_index.map(Arc::new),
             dependency_names: existing_bucket.dependency_names.clone(),
             package_files: Some(Arc::new(new_package_files)),

@@ -10,9 +10,10 @@ use tsrs_module::ResolutionHost;
 use tsrs_module::packagejson::{self, InfoCacheEntry, PackageJson};
 use tsrs_vfs::{Entries, FS};
 
+use crate::configfileregistry::ConfigFileRegistry;
 use crate::overlayfs::{FileHandle, ToPath};
 use crate::parsecache::{ParseCache, ParseCacheKey, new_parse_cache_key};
-use crate::project::ID;
+use crate::project::{ID, PendingReload};
 use crate::projectcollection::ProjectCollection;
 use crate::snapshotfs::{FileHandleSource, FileSource, SnapshotFSBuilder, SourceFS, new_source_fs};
 
@@ -72,6 +73,11 @@ pub struct AutoImportRegistryCloneHost {
 
     // Go: filesMu + files.
     files: Mutex<Vec<ParseCacheKey>>,
+
+    // tsrs-only: see `ProjectCollectionBuilder::auto_import_siblings`.
+    pub(crate) siblings: Option<(ProjectID, Vec<String>)>,
+    // tsrs-only: the last configs and those of this snapshot.
+    config_file_registries: [Arc<ConfigFileRegistry>; 2],
 }
 
 // autoimport.go:73
@@ -81,6 +87,7 @@ pub fn new_auto_import_registry_clone_host(
     snapshot_fs_builder: Arc<SnapshotFSBuilder>,
     current_directory: &str,
     to_path: ToPath,
+    config_file_registries: [Arc<ConfigFileRegistry>; 2],
 ) -> AutoImportRegistryCloneHost {
     AutoImportRegistryCloneHost {
         project_collection,
@@ -95,6 +102,8 @@ pub fn new_auto_import_registry_clone_host(
         ),
         current_directory: current_directory.to_string(),
         files: Mutex::new(Vec::new()),
+        siblings: None,
+        config_file_registries,
     }
 }
 
@@ -124,6 +133,27 @@ impl RegistryCloneHost for AutoImportRegistryCloneHost {
         let id = ID(project_id.0.clone());
         let project = self.project_collection.get_project(&id)?;
         project.get_program()
+    }
+
+    fn sibling_files(&self, project_id: &ProjectID) -> Option<&[String]> {
+        self.siblings.as_ref().filter(|(id, _)| id == project_id).map(|(_, files)| files.as_slice())
+    }
+
+    fn configs_changed(&self, has_new_files: bool) -> bool {
+        let [old, new] = &self.config_file_registries;
+        // A config that waits for its files to be listed again does not change with the next file.
+        has_new_files
+            && new.configs.values().any(|config| {
+                // One that others only extend is never read on its own.
+                config.command_line.is_some() && config.pending_reload != PendingReload::None
+            })
+            || !Arc::ptr_eq(old, new)
+            && old.configs.iter().any(|(path, old)| {
+                new.configs.get(path).is_some_and(|new| {
+                    new.pending_reload > old.pending_reload
+                        || new.command_line.map(P::addr) != old.command_line.map(P::addr)
+                })
+            })
     }
 
     // autoimport.go:108

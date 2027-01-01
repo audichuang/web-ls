@@ -685,6 +685,8 @@ pub struct NonLocalDefinition {
     pub(crate) position: Position,
     file_name: String,
     start_pos: TextPos,
+    // tsrs-only: at the start of a module is the first name of the file, not the module.
+    pub(crate) is_module: bool,
     source_position: OnceCell<Option<Position>>,
     generated_position: OnceCell<Option<Position>>,
 }
@@ -781,6 +783,7 @@ impl LanguageService {
                             },
                             file_name: file_name.to_string(),
                             start_pos,
+                            is_module: ast::is_source_file(d),
                             source_position: OnceCell::new(),
                             generated_position: OnceCell::new(),
                         }));
@@ -845,6 +848,20 @@ pub fn is_definition_visible(
 }
 
 impl LanguageService {
+    // tsrs-only: in the same form as `NonLocalDefinition::position`.
+    pub(crate) fn declarations_of(&self, entry: &SymbolAndEntries) -> Vec<Position> {
+        if !entry.can_use_definition_symbol() {
+            return Vec::new();
+        }
+        let declarations = entry.definition.as_ref().unwrap().symbol.unwrap().declarations();
+        let position = |&d: &P<Node>| {
+            let (file, start_pos) = get_file_and_start_pos_from_declaration(d);
+            let (pos, _) = self.converters.to_lsp_position(&file, start_pos);
+            Position { uri: lsconv::file_name_to_document_uri(file.file_name()), pos }
+        };
+        declarations.iter().map(position).collect()
+    }
+
     // findallreferences.go:600
     pub(crate) fn for_each_original_definition_location(
         &self,
@@ -858,6 +875,10 @@ impl LanguageService {
 
         let program = self.get_program();
         for &d in entry.definition.as_ref().unwrap().symbol.unwrap().declarations() {
+            // tsrs-only: see `is_module`.
+            if ast::is_source_file(d) {
+                continue;
+            }
             let (file, start_pos) = get_file_and_start_pos_from_declaration(d);
             let file_name = file.file_name();
             if tspath::is_declaration_file_name(file_name) {

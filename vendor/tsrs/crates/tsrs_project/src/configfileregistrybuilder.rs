@@ -173,6 +173,24 @@ impl ConfigFileRegistryBuilder {
         }
     }
 
+    // tsrs-only: a config that was read, and did not change since. Files can have been added or deleted.
+    pub(crate) fn read(&self, path: &Path) -> Option<P<ParsedCommandLine>> {
+        let entry = self.configs.load(path)?.value()?;
+        entry.command_line.filter(|_| entry.pending_reload != PendingReload::Full)
+    }
+
+    // tsrs-only: the files of a config as they are now. The config is not replaced, as no old one is freed.
+    pub(crate) fn file_names(&self, path: &Path, config: P<ParsedCommandLine>) -> Vec<String> {
+        let entry = self.configs.load(path).and_then(|entry| entry.value());
+        if entry.is_some_and(|entry| entry.pending_reload == PendingReload::FileNames) {
+            return config
+                .reload_file_names_of_parsed_command_line(&*self.fs)
+                .parsed_config
+                .file_names;
+        }
+        config.file_names().to_vec()
+    }
+
     // configfileregistrybuilder.go:148
     // reloadIfNeeded updates the command line of the config file entry based on its
     // pending reload state. This function should only be called from within the
@@ -307,9 +325,12 @@ impl ConfigFileRegistryBuilder {
 
     // configfileregistrybuilder.go:217
     fn update_root_files_watch(&self, file_name: &str, entry: &mut ConfigFileEntry) {
-        let Some(root_files_watch) = &entry.root_files_watch else {
-            return;
-        };
+        // tsrs-only: a config that another one extends can also be read on its own, and then has files to follow.
+        let root_files_watch = entry.root_files_watch.take().unwrap_or_else(|| {
+            new_config_file_entry(self.has_relative_pattern_capability, file_name)
+                .root_files_watch
+                .unwrap()
+        });
 
         let mut ignored = FxHashSet::default();
         let mut globs: Vec<String> = Vec::new();

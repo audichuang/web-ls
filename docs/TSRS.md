@@ -47,6 +47,13 @@ They add:
     can have errors that the editor does not show
 25. the text of files that only closed projects had is released 30 seconds after the last change
 26. after that, the threads return the memory that was freed to the system
+27. a project that is behind by several changed files follows them one by one instead of being built again
+28. implementations that several projects find are the same if their names are at the same place, not the code around them
+29. a rename that the project of the file refuses is not asked for in other projects; a project that a search loads is asked
+    at the position of the request if it has the file, as one that was loaded before is, and both at the definition, too,
+    if they find another name there; the first name of a file is not taken for its module
+30. auto-imports offer the exports of files that only another config of 15 lists, if that one lists all that the project
+    starts from; the files are read when auto-imports are asked for, and not added to a program
 
 ## Change a patch
 

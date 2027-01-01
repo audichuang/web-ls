@@ -735,6 +735,7 @@ impl Snapshot {
         // moduleResolution`, which the API turns into an error). The parse-cache references the clone's programs took
         // would then never reach a snapshot to release them: roll them back before unwinding further. The clone's
         // projects (and their program owners) are dropped with the builder as the unwind continues.
+        let mut auto_import_siblings = None;
         let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if !change.ata_changes.is_empty() {
                 project_collection_builder
@@ -817,6 +818,12 @@ impl Snapshot {
                     &logger.fork("DidRequestProjectTrees"),
                 );
             }
+            if !change.resource_request.auto_imports.0.is_empty() {
+                auto_import_siblings = project_collection_builder.auto_import_siblings(
+                    &change.resource_request.auto_imports.file_name(),
+                    &logger.fork("AutoImportSiblings"),
+                );
+            }
             let (project_collection, config_file_registry) =
                 project_collection_builder.finalize(&logger);
             (api_error, project_collection, config_file_registry)
@@ -891,13 +898,15 @@ impl Snapshot {
         }
 
         let project_collection = Arc::new(project_collection);
-        let auto_import_host = new_auto_import_registry_clone_host(
+        let mut auto_import_host = new_auto_import_registry_clone_host(
             Arc::clone(&project_collection),
             Arc::clone(&store.parse_cache),
             Arc::clone(&fs),
             &store.options.current_directory,
             Arc::clone(&store.to_path),
+            [Arc::clone(&self.config_file_registry), Arc::clone(&config_file_registry)],
         );
+        auto_import_host.siblings = auto_import_siblings;
         let mut open_files: FxHashMap<Path, String> = FxHashMap::default();
         // pure map inserts; Go ranges the map too
         open_files.extend(

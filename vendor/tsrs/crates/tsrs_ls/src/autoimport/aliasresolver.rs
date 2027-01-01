@@ -70,6 +70,17 @@ pub fn new_alias_resolver(
 }
 
 impl AliasResolver {
+    /// tsrs-only: the files outside of packages that modules were found in.
+    pub(crate) fn resolved_files(&self) -> Vec<&'static str> {
+        let modules = self.resolved_modules.lock().unwrap();
+        #[expect(clippy::iter_over_hash_type, reason = "the caller puts them into a set")]
+        let found = modules.values().flat_map(|cache| {
+            let cache = cache.lock().unwrap();
+            cache.values().map(|module| module.resolved_file_name).collect::<Vec<_>>()
+        });
+        found.filter(|name| !name.is_empty() && !name.contains("/node_modules/")).collect()
+    }
+
     // aliasresolver.go:76
     pub(crate) fn get_source_file(&self, file_name: &str) -> Option<P<SourceFile>> {
         let file = self.host.get_source_file(file_name, &(self.to_path)(file_name));
