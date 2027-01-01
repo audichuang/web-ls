@@ -419,10 +419,10 @@ fn adapted(
         after.push(insert(at, Piece::Text(mark.to_string())));
         let (start, end) = question_of(node).map_or((at, at), range);
         let text = text.to_string();
-        // Completion starts after it.
+        // The cursor after it is in what follows.
         let piece = match code.source_of(start, end).filter(|_| start < end) {
             Some((span, _)) => {
-                Piece::Source { text, span, kind: Kind::ATOM, features: Feature::All }
+                Piece::Source { text, span, kind: Kind::ATOM, features: Feature::None }
             }
             None => Piece::Text(text),
         };
@@ -440,6 +440,12 @@ fn adapted(
 /// The `?.` right before the name, key or arguments of the expression.
 fn question_of(node: P<SyntaxNode>) -> Option<P<SyntaxNode>> {
     match node.kind() {
+        // One that still needs its name stays as it is, for completion. It is a mistake anyway.
+        SyntaxKind::PropertyAccessExpression
+            if node.name().is_none_or(|name| name.text().is_empty()) =>
+        {
+            None
+        }
         SyntaxKind::PropertyAccessExpression
         | SyntaxKind::ElementAccessExpression
         | SyntaxKind::CallExpression => node.question_dot_token(),
