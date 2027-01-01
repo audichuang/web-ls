@@ -27,6 +27,7 @@ They add:
 14. auto-imports of `export { a as b }`, where the file has another `b`, and in JavaScript of what a file exports both by
    name and as the default
 15. `tsrs_project`: a configuration that does not set `strict` gets `false` if a version of TypeScript before 6 is installed
+16. `baseUrl`, which TypeScript 7 removed, still takes part in resolving modules, as `paths`; its error 5102 stays
 
 ## Change a patch
 
