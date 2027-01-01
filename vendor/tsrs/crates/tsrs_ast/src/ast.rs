@@ -2627,11 +2627,14 @@ impl SourceFile {
         match token_cache.entry(key) {
             Entry::Occupied(entry) => {
                 let token = *entry.get();
+                // The scanner tells the two apart, but `create_token` makes the same kind of node of them.
+                let node_kind =
+                    if kind == Kind::JsxTextAllWhiteSpaces { Kind::JsxText } else { kind };
                 assert!(
-                    token.kind() == kind,
+                    token.kind() == node_kind,
                     "Token cache mismatch: {:?} != {:?}",
                     token.kind(),
-                    kind
+                    node_kind
                 );
                 token
             }
