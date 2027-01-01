@@ -732,6 +732,23 @@ fn unfinished_code() {
     }
 }
 
+/// The tokens of a file are kept: the second request finds the one that the first made.
+#[test]
+fn unfinished_jsx() {
+    for source in [
+        "const x = <div>\n  {a}\n  /*|*/<</div>;\n",
+        "const x = <div>\n  {a}\n  </*|*/</div>;\n",
+        "const x = <div>\n  {a}\n  <</*|*//div>;\n",
+        "const x = <div>\n  {a}\n/*|*/  <</div>;\n",
+    ] {
+        let project = Project::new(&[("a.tsx", source)]);
+        for _ in 0..2 {
+            project.code_actions("refactor", "[]");
+        }
+        project.close();
+    }
+}
+
 /// Statements that are not declarations stay where they are.
 #[test]
 fn move_next_to_statements() {
@@ -814,5 +831,21 @@ fn missing_imports() {
         )
         .unwrap(),
         [("a.ts".to_string(), "import { B, a } from \"./lib\";\n\na; new B();\n".to_string())]
+    );
+    // Both names can be the default import, which has one name.
+    assert_eq!(
+        refactor_files(
+            &[
+                ("b.ts", "export default function () {}\n"),
+                ("a.tsx", "/*|*/export const x = <B />;\nexport const y = b;\n")
+            ],
+            "source.addMissingImports",
+            "Add all",
+        )
+        .unwrap(),
+        [(
+            "a.tsx".to_string(),
+            "import B from \"./b\";\n\nexport const x = <B />;\nexport const y = b;\n".to_string()
+        )]
     );
 }
