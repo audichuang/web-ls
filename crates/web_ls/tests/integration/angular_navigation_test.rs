@@ -4,6 +4,7 @@ use tsrs_lsproto::{self as lsproto, Method};
 
 use crate::angular_test::{DECLARATIONS, PACKAGE};
 use crate::harness::Project;
+use crate::vue_test::errors;
 
 const CONFIG: &str = r#"{"compilerOptions":{"lib":["es2020"],"strict":true,"module":"esnext","moduleResolution":"bundler"},"angularCompilerOptions":{"strictTemplates":true}}"#;
 const PAGE: &str =
@@ -147,6 +148,17 @@ fn events_of_the_browser() {
 }
 
 #[test]
+fn names_that_lead_nowhere_are_no_problem() {
+    for template in [
+        "/*|*/<p (area²)=\"pick(1)\" (none)=\"pick(1)\" (toString)=\"pick(1)\"></p>",
+        "/*|*/@let HTMLElement = 1; {{ HTMLElement }}<ng-container></ng-container>",
+    ] {
+        let found = errors(project(&[("page.html", template)]));
+        assert!(found.is_empty(), "{template} {found:?}");
+    }
+}
+
+#[test]
 fn stubs_are_not_what_they_stand_in_for() {
     let host = "import { Component, Input } from '@angular/core'
 @Component({ selector: 'app-keys', template: '' })
@@ -159,4 +171,21 @@ class Host {}
     let project = project(&[("page.html", template), ("host.spec.ts", host)]);
     assert_eq!(references(&project), ["page.html:1:wide", "page.ts:9:width"]);
     project.close();
+}
+
+#[test]
+fn elements_of_angular() {
+    for (template, expected) in [
+        (
+            "<ng-con/*|*/tainer *ngIf=\"1\"></ng-container>",
+            vec!["dom.d.ts:7:HTMLElement", "dom.d.ts:8:HTMLElement"],
+        ),
+        ("<ng-tem/*|*/plate></ng-template>", vec![]),
+        ("<ng-con/*|*/tent />", vec![]),
+    ] {
+        let project = project(&[("page.html", template)]);
+        assert_eq!(found(&project, Method::TEXT_DOCUMENT_DEFINITION), expected, "{template}");
+        assert_eq!(found(&project, Method::TEXT_DOCUMENT_TYPE_DEFINITION), expected, "{template}");
+        project.close();
+    }
 }

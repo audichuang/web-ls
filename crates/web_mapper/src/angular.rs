@@ -1661,7 +1661,17 @@ impl<'a> Writer<'a> {
         } else if structural.is_some() {
             self.declarations(Some(element), element.bound_children());
         }
-        if is_own_name(tag) {
+        if tag == "ng-container" {
+            // As in Angular's language server: it is no element, and has the type of those without one of their own.
+            let start = self.code.len();
+            self.code.push("globalThis.");
+            self.code.mapped("HTMLElement", element.tag, Kind::ATOM, Feature::Definition);
+            self.code.push(".");
+            self.code.mapped("prototype", element.tag, Kind::ATOM, Feature::TypeDefinition);
+            self.code.push(";\n");
+            // There can be no types of the DOM.
+            self.code.unchecked.push(start..self.code.len());
+        } else if is_own_name(tag) {
             self.code.push(&format!("({{}} as {}).", lookup("Component", tag)));
             self.code.mapped("tag", element.tag, Kind::ATOM, LINK);
             self.code.push(";\n");
