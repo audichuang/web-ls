@@ -33,6 +33,8 @@ They add:
    `moduleResolution: node`, an import also finds what the `exports` of a package do not list; its error 5102 stays
 18. renaming: the extension can refuse a rename, preparing one tries it, names that only a mapper wrote are refused, and
     so is what the check of the first project refuses
+19. the text of files that only closed projects had is released 30 seconds after the last change
+20. after that, the threads return the memory that was freed to the system
 
 ## Change a patch
 
