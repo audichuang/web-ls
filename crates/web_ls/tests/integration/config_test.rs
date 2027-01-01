@@ -106,7 +106,12 @@ fn hover_and_definition() {
             "/p/tsconfig.json",
         ),
         // A value is explained as its key.
-        ("tsconfig.json", "{ \"compilerOptions\": { \"strict\": tr/*|*/ue } }", "strict", ""),
+        (
+            "tsconfig.json",
+            "{ \"compilerOptions\": { \"strict\": tr/*|*/ue } }",
+            "Default: `false` before TypeScript 6, then `true`",
+            "",
+        ),
         ("tsconfig.json", "{ \"extends\": \"./tsconfig.ba/*|*/se\" }", "", "/p/tsconfig.base.json"),
         (
             "tsconfig.json",
