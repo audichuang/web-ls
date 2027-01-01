@@ -73,6 +73,79 @@ fn references_in_inline_templates() {
     }
 }
 
+fn found(project: &Project, method: Method) -> Vec<String> {
+    let response: lsproto::DefinitionResponse = project.typed(method, "");
+    project.show(response.locations)
+}
+
+#[test]
+fn events_of_the_browser() {
+    for (template, definition, type_definition) in [
+        (
+            "<p (cl/*|*/ick)=\"pick($event)\"></p>",
+            vec!["dom.d.ts:4:'click'"],
+            vec!["dom.d.ts:2:PointerEvent"],
+        ),
+        (
+            "<p on-cl/*|*/ick=\"pick($event)\"></p>",
+            vec!["dom.d.ts:4:'click'"],
+            vec!["dom.d.ts:2:PointerEvent"],
+        ),
+        (
+            "<p (key/*|*/down.enter)=\"pick($event)\"></p>",
+            vec!["dom.d.ts:4:'keydown'"],
+            vec!["dom.d.ts:3:KeyboardEvent"],
+        ),
+        (
+            "<p (window:re/*|*/size)=\"pick($event)\"></p>",
+            vec!["dom.d.ts:6:'resize'"],
+            vec!["dom.d.ts:1:Event"],
+        ),
+        (
+            "<app-row (cl/*|*/ick)=\"pick($event)\" />",
+            vec!["dom.d.ts:4:'click'"],
+            vec!["dom.d.ts:2:PointerEvent"],
+        ),
+        // The output of the component, and not the event.
+        (
+            "<app-row (cha/*|*/nge)=\"pick($event)\" />",
+            vec!["page.ts:5:change"],
+            vec!["node_modules/@angular/core/index.d.ts:6:EventEmitter"],
+        ),
+        ("<p (no/*|*/ne)=\"pick($event)\"></p>", vec![], vec![]),
+        ("<p (toS/*|*/tring)=\"pick($event)\"></p>", vec![], vec![]),
+    ] {
+        let project = project(&[("page.html", template)]);
+        assert_eq!(found(&project, Method::TEXT_DOCUMENT_DEFINITION), definition, "{template}");
+        let types = found(&project, Method::TEXT_DOCUMENT_TYPE_DEFINITION);
+        assert_eq!(types, type_definition, "{template}");
+        project.close();
+    }
+    let project = project(&[
+        (
+            "page.html",
+            "<p (cl/*|*/ick)=\"pick(1)\"></p>\n<p (keydown)=\"pick(1)\"></p>\n<app-row (click)=\"pick(1)\" />",
+        ),
+        ("use.ts", "document.addEventListener('keydown', () => {})\nnew HTMLElement().click()\n"),
+    ]);
+    assert_eq!(
+        references(&project),
+        ["dom.d.ts:4:click", "page.html:1:click", "page.html:3:click"]
+    );
+    let renamed = project.request(Method::TEXT_DOCUMENT_RENAME, r#","newName":"other""#);
+    assert_eq!(renamed.unwrap(), tsrs_lsproto::Value::Null);
+    project.close();
+
+    // An output with a name that is no event of the DOM.
+    let template = "<p (key/*|*/down)=\"pick(1)\"></p>\n<app-keys (keydown.enter)=\"pick(1)\" />\n<p (keydown.tab)=\"pick(1)\"></p>";
+    let project = crate::angular_navigation_test::project(&[("page.html", template)]);
+    assert_eq!(
+        references(&project),
+        ["dom.d.ts:4:keydown", "page.html:1:keydown", "page.html:3:keydown"]
+    );
+    project.close();
+}
+
 #[test]
 fn stubs_are_not_what_they_stand_in_for() {
     let host = "import { Component, Input } from '@angular/core'

@@ -2149,14 +2149,7 @@ impl<'a> Writer<'a> {
             return "any".to_string();
         }
         let (target, name) = event.split_once(':').unwrap_or(("", event));
-        let events = match (target, tag) {
-            ("window", _) => "WindowEventMap",
-            ("document", _) => "DocumentEventMap",
-            (_, "video") => "HTMLVideoElementEventMap",
-            (_, "audio") => "HTMLMediaElementEventMap",
-            (_, "body") => "HTMLBodyElementEventMap",
-            _ => "HTMLElementEventMap",
-        };
+        let events = event_map(target, tag);
         // For Angular `keyup.enter` is no `keyup`, but an event that it does not know.
         let known = format!(
             "__VLS_Event<{}, {events}, __VLS_Component | __VLS_Directives, __VLS_Host>",
@@ -2167,6 +2160,32 @@ impl<'a> Writer<'a> {
             return format!("[__VLS_Component] extends [never] ? any : {known}");
         }
         known
+    }
+
+    /// Leads the name of an event to its type in the DOM, unless it is an output. Angular's language server goes to
+    /// `addEventListener`, whose references are all events and all calls of it.
+    fn event_name(&mut self, event: Span, tag: &str) {
+        let text = event.text(self.source);
+        let (target, name) = text.split_once(':').unwrap_or(("", text));
+        let start = event.end as usize - name.len();
+        // `keydown.enter`
+        let key = name.split_once('.').filter(|(name, _)| matches!(*name, "keydown" | "keyup"));
+        let listened = key.map_or(name, |(name, _)| name);
+        // Those of the DOM have no capitals, and most outputs do: a type for each of these has its cost.
+        if listened.is_empty() || !listened.bytes().all(|c| c.is_ascii_lowercase()) {
+            return;
+        }
+        let from = self.code.len();
+        self.code.push(&format!(
+            "({{}} as __VLS_Unclaimed<__VLS_Component | __VLS_Directives, {}, {}>).",
+            quoted(name),
+            event_map(target, tag)
+        ));
+        let features = Feature::Definition | Feature::TypeDefinition | Feature::References;
+        self.code.copy(self.source, Span::new(start, start + listened.len()), features);
+        self.code.push(";\n");
+        // The DOM does not know all events.
+        self.code.unchecked.push(from..self.code.len());
     }
 
     fn attribute(&mut self, element: &Element, name: Span, value: Span) {
@@ -2197,12 +2216,13 @@ impl<'a> Writer<'a> {
             let own = self.event(event, tag);
             let output_type =
                 if self.options.has(Options::OUTPUTS) { "__VLS_Output" } else { "__VLS_AnyOutput" };
+            // `(name)` or `on-name`
+            let (before, after) = if text.starts_with('(') { (1, 1) } else { ("on-".len(), 0) };
+            let name = Span::new(name.start as usize + before, name.end as usize - after);
             if is_custom {
-                // `(name)` or `on-name`
-                let (before, after) = if text.starts_with('(') { (1, 1) } else { ("on-".len(), 0) };
-                let name = Span::new(name.start as usize + before, name.end as usize - after);
                 self.member("__VLS_Component", name, 0);
             }
+            self.event_name(name, tag);
             let kind = format!("{output_type}<__VLS_Component, __VLS_Directives, {output}, {own}>");
             self.handler(&kind, has_target.then_some(&*target), value);
         } else if text.starts_with('[') || text.starts_with("bind-") {
@@ -2216,6 +2236,18 @@ impl<'a> Writer<'a> {
                 self.statement(expression);
             }
         }
+    }
+}
+
+/// The type with the events of what listens.
+fn event_map(target: &str, tag: &str) -> &'static str {
+    match (target, tag) {
+        ("window", _) => "WindowEventMap",
+        ("document", _) => "DocumentEventMap",
+        (_, "video") => "HTMLVideoElementEventMap",
+        (_, "audio") => "HTMLMediaElementEventMap",
+        (_, "body") => "HTMLBodyElementEventMap",
+        _ => "HTMLElementEventMap",
     }
 }
 
