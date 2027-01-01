@@ -485,7 +485,8 @@ fn unusual_declarations() {
         (
             "@Component({ template: '' }) export class A { @Input() b = 1 }",
             "<ng-component [b]=\"1\"></ng-component>",
-            vec![],
+            // The page has no selector either.
+            vec!["8023 ng-component"],
         ),
         (
             "const inputs = ['b: c']

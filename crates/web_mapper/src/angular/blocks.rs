@@ -10,8 +10,8 @@ use tsrs_ast as ast;
 use tsrs_core::ScriptKind;
 
 use super::{
-    Expression, KEYWORDS, Variable, Writer, is_word, keyword_names, pipes_of, split_top_level,
-    without_parentheses,
+    Expression, KEYWORDS, Variable, Writer, bound, exported_name, is_html_attribute, is_word,
+    keyword_names, pipes_of, reference_name, split_top_level, without_parentheses,
 };
 use crate::angular_html::{Element, Node};
 use crate::code::Span;
@@ -47,8 +47,9 @@ pub(super) const LOOP_VARIABLES: [&str; 6] =
 pub(super) enum Entity {
     /// And whether it is the item or the index of a loop.
     Variable { is_key: bool },
-    /// `#name`, and whether it is on an element, which can be a trigger of `@defer`.
-    Reference { is_element: bool },
+    /// `#name`, and whether it is on an element, which can be a trigger of `@defer`. Its type can be unknown here, unless
+    /// it `is_any` for Angular, too.
+    Reference { is_element: bool, is_any: bool },
     /// `@let name`, and whether the position is after it.
     Let { is_defined: bool },
 }
@@ -77,7 +78,7 @@ pub(super) struct Found<'a> {
 
 /// A `#name` or `@let name`, where the template has it.
 enum Declaration<'n> {
-    Reference { element: &'n Element, name: Span, has_value: bool, is_twice: bool },
+    Reference { element: &'n Element, name: Span, value: Option<Span>, is_twice: bool },
     Let { name: Span, value: Span, whole: Span },
 }
 
@@ -117,20 +118,84 @@ fn declarations<'n>(source: &str, nodes: &'n [Node], found: &mut Vec<Declaration
 fn references<'n>(source: &str, element: &'n Element, found: &mut Vec<Declaration<'n>>) {
     let mut names = Vec::new();
     for &(name, value) in &element.attributes {
-        let text = name.text(source);
-        let own = text.strip_prefix('#').or_else(|| text.strip_prefix("ref-"));
-        if let Some(own) = own.filter(|own| is_identifier(own)) {
+        if let Some(own) = reference_name(name.text(source)) {
             let is_twice = names.contains(&own);
             names.push(own);
             let name = Span { start: name.end - own.len() as u32, end: name.end };
-            found.push(Declaration::Reference {
-                element,
-                name,
-                has_value: value.is_some(),
-                is_twice,
-            });
+            found.push(Declaration::Reference { element, name, value, is_twice });
         }
     }
+}
+
+/// Where the values start of inputs that need the element they are of: `<app-rows #rows [items]="rows.data">`, also by way
+/// of others. `found` has the declarations that count, one for each name.
+fn circular(source: &str, found: &[&Declaration]) -> FxHashSet<u32> {
+    let mut places = FxHashMap::default();
+    for (index, declaration) in found.iter().enumerate() {
+        let (Declaration::Reference { name, .. } | Declaration::Let { name, .. }) = declaration;
+        places.insert(name.text(source), index);
+    }
+    // The values of each, with the declarations that they use.
+    let uses = found.iter().map(|declaration| {
+        let values = match declaration {
+            Declaration::Reference { element, .. } => {
+                let inputs = element.attributes.iter().filter(|(name, _)| {
+                    bound(name.text(source)).is_some_and(|(key, _)| !key.contains(['.', '@']))
+                });
+                let is_plain = !element.tag.text(source).contains('-');
+                let is_native = |name: Span| {
+                    is_plain
+                        && bound(name.text(source)).is_some_and(|(key, _)| is_html_attribute(key))
+                };
+                let inputs = inputs.filter_map(|&(name, value)| Some((value?, is_native(name))));
+                inputs.collect()
+            }
+            Declaration::Let { value, .. } => vec![(*value, false)],
+        };
+        let uses = values.into_iter().map(|(value, is_native)| {
+            let mut names = Vec::new();
+            // Whether they are names, and not those of parameters or members, takes a parser.
+            if value.text(source).split(|c| !is_word(c)).any(|word| places.contains_key(word)) {
+                used_names(source, &pipes_of(source, value), &mut names);
+            }
+            let used = names.iter().filter_map(|(name, ..)| places.get(name.text(source)).copied());
+            (value.start, is_native, used.collect())
+        });
+        uses.collect()
+    });
+    let mut uses: Vec<Vec<(u32, bool, Vec<usize>)>> = uses.collect();
+    let place = |index: usize| match found[index] {
+        Declaration::Reference { element, .. } => Some(element.tag.start),
+        Declaration::Let { .. } => None,
+    };
+    let mut result = FxHashSet::default();
+    // Those that are most likely only properties of an element end a circle first: its type does not need them.
+    for is_native in [true, false] {
+        for index in (0..found.len()).filter(|&index| place(index).is_some()) {
+            for at in 0..uses[index].len() {
+                let (start, is_own, used) = &uses[index][at];
+                if *is_own != is_native {
+                    continue;
+                }
+                let start = *start;
+                let mut seen = vec![false; found.len()];
+                let mut open = used.clone();
+                while let Some(next) = open.pop() {
+                    if place(next) == place(index) {
+                        result.insert(start);
+                        break;
+                    }
+                    if !std::mem::replace(&mut seen[next], true) {
+                        open.extend(uses[next].iter().flat_map(|(.., used)| used));
+                    }
+                }
+                if is_native && result.contains(&start) {
+                    uses[index][at].2.clear();
+                }
+            }
+        }
+    }
+    result
 }
 
 /// The blocks of one of these names that belong to the node before `nodes`.
@@ -295,23 +360,36 @@ impl<'a> Writer<'a> {
             references(self.source, element, &mut found);
         }
         declarations(self.source, nodes, &mut found);
+        // An input can use any of them for the type parameters of a `#name`, so all are known before the first is written.
+        let mut references = Vec::new();
         let mut lets = Vec::new();
-        for declaration in found {
-            match declaration {
-                Declaration::Reference { element, name, has_value, is_twice } => {
-                    let text = name.text(self.source);
+        let mut counting = Vec::new();
+        for declaration in &found {
+            match *declaration {
+                Declaration::Reference { element, name, value, is_twice } => {
                     let tag = element.tag.text(self.source);
                     let is_element = tag != "ng-template";
+                    let is_any = exported_name(self.source, value).is_none()
+                        && is_element
+                        && (!tag.contains('-') || tag == "ng-container")
+                        && !self.options.has(Options::ELEMENTS);
+                    let entity = Entity::Reference { is_element, is_any };
+                    let is_new = self.add(name.text(self.source), entity);
+                    counting.extend(is_new.then_some(declaration));
                     // Twice in one element is a mistake.
-                    if self.add(text, Entity::Reference { is_element }) || is_twice {
-                        self.write_name(name);
-                        self.reference(text, tag, has_value);
+                    if is_new || is_twice {
+                        self.reserve(name);
+                        references.push((element, name, value));
                     }
                 }
                 Declaration::Let { name, value, whole } => {
                     let text = name.text(self.source);
                     let is_new = self.add(text, Entity::Let { is_defined: false });
-                    lets.push((name, value, is_new));
+                    if is_new {
+                        self.reserve(name);
+                        counting.push(declaration);
+                    }
+                    lets.push((name, value, whole, is_new));
                     let (view, is_in_view) = self
                         .scopes
                         .last()
@@ -324,7 +402,27 @@ impl<'a> Writer<'a> {
                 }
             }
         }
-        for &(name, value, is_new) in &lets {
+        if !references.is_empty()
+            && self.options.has(Options::FULL)
+            && self.options.has(Options::INPUTS)
+        {
+            self.circular.extend(circular(self.source, &counting));
+        }
+        for (element, name, value) in references {
+            // The inputs of the element are read where it is.
+            for &(own, _, whole, is_new) in &lets {
+                if is_new {
+                    self.define(own, whole.start < element.tag.start);
+                }
+            }
+            self.reference(element, name, value);
+        }
+        for &(name, _, _, is_new) in &lets {
+            if is_new {
+                self.define(name, false);
+            }
+        }
+        for &(name, value, _, is_new) in &lets {
             if is_new {
                 self.write_name(name);
                 self.code.push(" = ");
@@ -334,7 +432,7 @@ impl<'a> Writer<'a> {
                 self.define(name, true);
             }
         }
-        for (name, _, is_new) in lets {
+        for (name, _, _, is_new) in lets {
             if is_new {
                 self.define(name, false);
             }
@@ -361,6 +459,11 @@ impl<'a> Writer<'a> {
     fn resolve(&self, name: &str) -> Option<(usize, Entity)> {
         let mut scopes = self.scopes.iter().enumerate().rev();
         scopes.find_map(|(index, scope)| Some((index, *scope.names.get(name)?)))
+    }
+
+    /// Whether a name in an expression at the position is a `#name` whose type can be unknown here.
+    pub(super) fn is_reference(&self, name: &str) -> bool {
+        matches!(self.resolve(name), Some((_, Entity::Reference { is_any: false, .. })))
     }
 
     /// Whether a `@let` that is not defined yet has the name, in the same view: those inside are updated later.
@@ -815,7 +918,7 @@ impl<'a> Writer<'a> {
             })
         };
         let around = match self.resolve(name) {
-            Some((_, Entity::Reference { is_element })) => Some(is_element),
+            Some((_, Entity::Reference { is_element, .. })) => Some(is_element),
             _ => None,
         };
         // What is in the block itself is not there yet.

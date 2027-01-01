@@ -246,10 +246,6 @@ const KNOWN: &[(&str, &[Known])] = &[
                 &["no 19:73-79 2345 $event"],
             ),
             (
-                "host directives > should check references to host directives",
-                &["no 18:52-59 2345 hostDir"],
-            ),
-            (
                 "host directives > should check bindings to inherited host directive inputs",
                 &["no 22:24-29 2322 input", "no 22:46-51 2322 alias"],
             ),
@@ -316,19 +312,6 @@ const KNOWN: &[(&str, &[Known])] = &[
             (
                 "ngtsc module scopes > diagnostics > ngtsc host directives compilation > validations > should produce a diagnostic if an aliased output is exposed under multiple names in a chain of host directives",
                 &["no 19:15-18 NG8024 div"],
-            ),
-        ],
-    ),
-    (
-        "A reference to an `exportAs` that nothing has is not reported",
-        &[
-            (
-                "should report an error with an unknown local ref target",
-                &["no 6:25-38 NG8003 unknownTarget"],
-            ),
-            (
-                "should treat an unknown local ref target as type any",
-                &["no 6:25-38 NG8003 unknownTarget"],
             ),
         ],
     ),
@@ -575,19 +558,6 @@ const KNOWN: &[(&str, &[Known])] = &[
             "for loop blocks > should report diagnostics when iterating over an un-narrowed async pipe result with empty array fallback",
             &["no 17:16-33 2488 (x | async) || []"],
         )],
-    ),
-    (
-        "Several components on one element are not reported",
-        &[
-            (
-                "multiple matching components > should report an error when multiple components match the same element",
-                &["no 20:15-22 NG8023 my-comp"],
-            ),
-            (
-                "multiple matching components > should report an error when multiple components with attribute selectors match the same element",
-                &["no 19:15-21 NG8023 button"],
-            ),
-        ],
     ),
     (
         "Mistakes in the syntax of a template are not all reported",
