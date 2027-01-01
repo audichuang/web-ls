@@ -1,6 +1,8 @@
 //! `@utility tab-*`: classes that a stylesheet defines for all values of some kind.
 
-use super::class::{Generated, Value, is_integer, is_quarter, theme_value, without_functions};
+use super::class::{
+    Generated, Value, color_of, is_integer, is_quarter, theme_value, without_functions,
+};
 use super::design::{Design, Own};
 use super::value;
 
@@ -166,7 +168,7 @@ pub fn generate(
     found.retain(|(_, uses_value, is_ratio)| !has_ratio || !uses_value || *is_ratio);
     let texts: Vec<String> = found.into_iter().map(|(text, ..)| text).collect();
     let declarations = texts.join("; ");
-    Some(Generated { declarations, source: None })
+    Some(Generated { color: color_of(&declarations, design), declarations, source: None })
 }
 
 /// The names that completion offers for `--value(` or `--modifier(`.

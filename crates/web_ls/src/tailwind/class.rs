@@ -1,4 +1,4 @@
-//! What one class is: its parts and the declarations it generates.
+//! What one class is: its parts, the declarations it generates and its color.
 
 use std::fmt::Write as _;
 
@@ -7,6 +7,7 @@ use super::family;
 use super::table::{Utility, table};
 use super::theme_path::with_theme;
 use super::value;
+use crate::color::{self, Rgba};
 
 /// `md:hover:p-4!` in its parts.
 pub struct Class<'a> {
@@ -20,6 +21,7 @@ pub struct Class<'a> {
 pub struct Generated {
     /// `padding: calc(var(--spacing) * 4)`
     pub declarations: String,
+    pub color: Option<Rgba>,
     /// The utility it comes from.
     pub source: Option<&'static Utility>,
 }
@@ -207,7 +209,11 @@ fn fill(
 /// What a class without its variants generates. None if it is not one of the utilities.
 pub fn generate(base: &str, design: &Design) -> Option<Generated> {
     if let Some(own) = design.utilities.get(base) {
-        return Some(Generated { declarations: own.declarations.to_string(), source: None });
+        return Some(Generated {
+            color: color_of(&own.declarations, design),
+            declarations: own.declarations.to_string(),
+            source: None,
+        });
     }
     if base == "container" {
         let mut declarations = "width: 100%".to_string();
@@ -220,10 +226,14 @@ pub fn generate(base: &str, design: &Design) -> Option<Generated> {
         for (_, width) in widths {
             let _ = write!(declarations, "; @media (width >= {width}) {{ max-width: {width};}}");
         }
-        return Some(Generated { declarations, source: None });
+        return Some(Generated { declarations, color: None, source: None });
     }
     if let Some(class) = table().classes.get(base) {
-        return Some(Generated { declarations: class.declarations.to_string(), source: None });
+        return Some(Generated {
+            declarations: class.declarations.to_string(),
+            color: None,
+            source: None,
+        });
     }
     let parts = value::segment(base, b'/');
     let (&name, modifier) = (parts.first()?, parts.get(1).copied());
@@ -243,7 +253,11 @@ pub fn generate(base: &str, design: &Design) -> Option<Generated> {
             }
         }
         let declarations = format!("{property}: {value}");
-        return Some(Generated { declarations, source: None });
+        return Some(Generated {
+            color: color_of(&declarations, design),
+            declarations,
+            source: None,
+        });
     }
     let last = name.chars().next_back()?;
     if let Some(open) = match last {
@@ -337,8 +351,13 @@ fn with_known_value(
             if utility.has_flag('o') && modifier.as_deref() == Some("100%") {
                 return with_known_value(root, written, None, design);
             }
+            let color = utility
+                .has_flag('c')
+                .then(|| color_value(&value, modifier.as_deref(), design))
+                .flatten();
             Some(Generated {
                 declarations: fill(utility, &value, line_height, modifier.as_deref(), root),
+                color,
                 source: Some(utility),
             })
         };
@@ -447,6 +466,89 @@ fn with_known_value(
             make(utility, (*name).to_string(), "", None)
         }
     }
+}
+
+/// How much text of variables is put into one value.
+const MAX_RESOLVED: usize = 100_000;
+
+/// The value with the variables of the theme in it replaced by their values.
+pub fn resolve(text: &str, design: &Design) -> String {
+    resolve_within(text, design, MAX_VARIABLES, &mut MAX_RESOLVED.clone())
+}
+
+fn resolve_within(text: &str, design: &Design, depth: u32, budget: &mut usize) -> String {
+    let mut result = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("var(") {
+        let inner = &rest[at + 4..];
+        let mut open = 1;
+        let end = inner.bytes().position(|b| {
+            open += i32::from(b == b'(') - i32::from(b == b')');
+            open == 0
+        });
+        let Some(end) = end else {
+            break;
+        };
+        result.push_str(&rest[..at]);
+        let (name, fallback) = inner[..end]
+            .split_once(',')
+            .map_or((&inner[..end], None), |(name, rest)| (name, Some(rest)));
+        let value = design.variable(&name.trim().replace('\\', "")).or(fallback.map(str::trim));
+        // A variable can have itself in its value, more than once.
+        let left = value.and_then(|value| budget.checked_sub(value.len() + 1));
+        match (value, left) {
+            (Some(value), Some(left)) if depth > 0 => {
+                *budget = left;
+                result.push_str(&resolve_within(value, design, depth - 1, budget));
+            }
+            _ => result.push_str(&rest[at..=at + 4 + end]),
+        }
+        rest = &inner[end + 1..];
+    }
+    result.push_str(rest);
+    result
+}
+
+/// How many variables can be in each other.
+const MAX_VARIABLES: u32 = 50;
+
+/// The only color in a value, with the opacity of a modifier.
+fn color_value(text: &str, modifier: Option<&str>, design: &Design) -> Option<Rgba> {
+    // The words of a path are not colors.
+    if text.contains("theme(") {
+        return None;
+    }
+    let [red, green, blue, alpha] = color::only(&resolve(text, design))?;
+    let alpha = match modifier {
+        Some(modifier) => {
+            (modifier.strip_suffix('%')?.parse::<f64>().ok()? / 100.0).clamp(0.0, 1.0)
+        }
+        None => alpha,
+    };
+    (alpha > 0.0).then_some([red, green, blue, alpha])
+}
+
+const COLOR_PROPERTIES: &str = "accent-color caret-color color column-rule-color background-color border-color \
+                                border-top-color border-right-color border-bottom-color border-left-color \
+                                border-inline-color border-inline-start-color border-inline-end-color \
+                                border-block-color border-block-start-color border-block-end-color fill \
+                                outline-color stop-color stroke text-decoration-color";
+
+/// The color of declarations that set nothing else.
+pub fn color_of(declarations: &str, design: &Design) -> Option<Rgba> {
+    let found: Vec<(&str, &str)> =
+        declarations.split("; ").filter_map(|text| text.split_once(": ")).collect();
+    let is_plain = |name: &str| !name.starts_with("--");
+    let has_plain = found.iter().any(|(name, _)| is_plain(name));
+    if found.iter().any(|(name, _)| is_plain(name) && !value::has_word(COLOR_PROPERTIES, name)) {
+        return None;
+    }
+    let values: Vec<&str> = found
+        .iter()
+        .filter(|(name, _)| is_plain(name) == has_plain)
+        .map(|(_, value)| *value)
+        .collect();
+    color_value(&values.join(" "), None, design)
 }
 
 /// The declarations as they are shown: with the numbers that calculations come to.

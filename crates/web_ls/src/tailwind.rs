@@ -1,6 +1,6 @@
 //! The utility classes of Tailwind CSS: where a document has them and what they generate.
 //!
-//! `lists` finds the classes and `class` says what one is. Completion and hover ask these two.
+//! `lists` finds the classes and `class` says what one is. Completion, hover and colors all ask these two.
 
 mod class;
 mod design;
@@ -8,7 +8,7 @@ mod family;
 pub mod lists;
 mod table;
 mod theme_path;
-mod value;
+pub mod value;
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -21,6 +21,7 @@ use web_syntax::Span;
 use self::design::{Design, Package};
 use self::table::table;
 use crate::Workspace;
+use crate::color::Rgba;
 use crate::document::Document;
 
 /// The steps of the spacing scale that completion offers.
@@ -285,7 +286,15 @@ impl Workspace {
 
     /// What Tailwind generates for the file. None without Tailwind.
     fn design(&self, path: &str) -> Option<Arc<Design>> {
-        self.tailwind_package(path)?.design(&self.index, path)
+        Some(self.tailwind_package(path)?.design(&self.index, path)?.0)
+    }
+
+    /// The same, if all of its stylesheets are known: for what a name from the theme stands for.
+    fn certain_design(&self, path: &str) -> Option<Arc<Design>> {
+        self.tailwind_package(path)?;
+        self.index.wait_until_scanned();
+        let (design, is_known) = self.tailwind_package(path)?.design(&self.index, path)?;
+        (is_known && design.is_certain).then_some(design)
     }
 
     pub(crate) fn uses_tailwind(&self, path: &str) -> bool {
@@ -305,5 +314,21 @@ impl Workspace {
             .into_iter()
             .find(|(span, _)| span.touches(offset))?;
         Some((span, css_of(class, &design)?))
+    }
+
+    /// The colors of the classes in the document.
+    pub(crate) fn utility_colors(&self, document: &Document) -> Vec<(Span, Rgba)> {
+        let Some(design) = self.certain_design(&document.path) else {
+            return Vec::new();
+        };
+        let color = |class: &str| {
+            let parts = class::parse(class, &design)?;
+            let color = class::generate(parts.base, &design)?.color?;
+            (class::has_variants(&parts, &design) && !design.blocked.contains(class))
+                .then_some(color)
+        };
+        let lists = lists::all(document);
+        let words = lists.into_iter().flat_map(|list| lists::words(&document.text, list));
+        words.filter_map(|(span, class)| Some((span, color(class)?))).collect()
     }
 }
