@@ -677,3 +677,196 @@ fn removes_unused_parameter_of_component() {
         assert!(edited.contains("save() {}"), "{edited}");
     }
 }
+#[test]
+fn infers_parameter_types() {
+    const TITLE: &str = "Infer";
+    for (file, source, expected) in [
+        (
+            "a.ts",
+            "function f(a, b) { return a; }\nf(1, \"x\");\nf(2, \"y\");\n",
+            Some("function f(a: number, b: string) { return a; }\nf(1, \"x\");\nf(2, \"y\");\n"),
+        ),
+        (
+            "a.ts",
+            "function f(a) { return a; }\nf(1);\nf(\"y\");\n",
+            Some("function f(a: string | number) { return a; }\nf(1);\nf(\"y\");\n"),
+        ),
+        (
+            "a.ts",
+            "function f(a, b) { return a; }\nf(1);\nf(1, true);\n",
+            Some(
+                "function f(a: number, b: boolean | undefined) { return a; }\nf(1);\nf(1, true);\n",
+            ),
+        ),
+        ("a.ts", "const f = a => a * 2;\n", Some("const f = (a: number) => a * 2;\n")),
+        (
+            "a.ts",
+            "const f = (a, b) => a - b;\nf(1, 2);\n",
+            Some("const f = (a: number, b: number) => a - b;\nf(1, 2);\n"),
+        ),
+        (
+            "a.ts",
+            "function f(...r) { return r; }\nf(1, 2);\nf(3);\n",
+            Some("function f(...r: number[]) { return r; }\nf(1, 2);\nf(3);\n"),
+        ),
+        (
+            "a.ts",
+            "class A { constructor(a) {} }\nnew A(3);\n",
+            Some("class A { constructor(a: number) {} }\nnew A(3);\n"),
+        ),
+        (
+            "a.ts",
+            "class A { _x = 1; set x(v) { this._x = v; } }\nnew A().x = 3;\n",
+            Some("class A { _x = 1; set x(v: number) { this._x = v; } }\nnew A().x = 3;\n"),
+        ),
+        (
+            "a.ts",
+            "interface P { n: number }\nfunction g(p: P) {}\nfunction f(a) { g(a); }\n",
+            Some("interface P { n: number }\nfunction g(p: P) {}\nfunction f(a: P) { g(a); }\n"),
+        ),
+        (
+            "a.ts",
+            "function f(a) { return a === \"x\" || a === \"y\"; }\n",
+            Some("function f(a: string) { return a === \"x\" || a === \"y\"; }\n"),
+        ),
+        (
+            "a.ts",
+            "function f(a, b = 1, c: string) { return a + b; }\nf(1, 2, \"x\");\n",
+            Some("function f(a: number, b = 1, c: string) { return a + b; }\nf(1, 2, \"x\");\n"),
+        ),
+        (
+            "a.ts",
+            "function f(a) { return a; }\nf(null);\nf(\"x\");\n",
+            Some("function f(a: string | null) { return a; }\nf(null);\nf(\"x\");\n"),
+        ),
+        (
+            "a.ts",
+            "enum E { A }\nfunction f(a) { return a === E.A; }\nf(E.A);\n",
+            Some("enum E { A }\nfunction f(a: E) { return a === E.A; }\nf(E.A);\n"),
+        ),
+        (
+            "a.ts",
+            "function f(cb) { return cb; }\nf((x: number) => x);\n",
+            Some("function f(cb: (x: number) => number) { return cb; }\nf((x: number) => x);\n"),
+        ),
+        (
+            "a.ts",
+            "function f(a, { b }) { return a - b; }\n",
+            Some("function f(a: number, { b }) { return a - b; }\n"),
+        ),
+        (
+            "a.ts",
+            "// c\r\nfunction f(/* first */ a, b /* second */) {\r\n  return a * b;\r\n}\r\n",
+            Some(
+                "// c\r\nfunction f(/* first */ a: number, b: number /* second */) {\r\n  return a * b;\r\n}\r\n",
+            ),
+        ),
+        (
+            "a.js",
+            "function f(a, b) {\n  return a * 2;\n}\nf(1, \"x\");\n",
+            Some(
+                "/**\n * @param {number} a\n * @param {string} b\n */\nfunction f(a, b) {\n  return a * 2;\n}\nf(1, \"x\");\n",
+            ),
+        ),
+        (
+            "a.js",
+            "/**\n * Does.\n */\nfunction f(a) {\n  return a * 2;\n}\n",
+            Some("/**\n * Does.\n * @param {number} a\n */\nfunction f(a) {\n  return a * 2;\n}\n"),
+        ),
+        (
+            "a.js",
+            "/** Does. */\nfunction f(a) {\n  return a * 2;\n}\n",
+            Some("/**\n * Does.\n * @param {number} a\n */\nfunction f(a) {\n  return a * 2;\n}\n"),
+        ),
+        (
+            "a.js",
+            "const f = a => a * 2;\n",
+            Some("const f = (/** @type {number} */ a) => a * 2;\n"),
+        ),
+        (
+            "a.js",
+            "function f(a, b) {\n  return a;\n}\nf(1);\nf(1, 2);\n",
+            Some(
+                "/**\n * @param {number} a\n * @param {number | undefined} [b]\n */\nfunction f(a, b) {\n  return a;\n}\nf(1);\nf(1, 2);\n",
+            ),
+        ),
+        (
+            "a.js",
+            "class A {\n  go(a) {\n    return a * 2;\n  }\n}\n",
+            Some(
+                "class A {\n  /**\n   * @param {number} a\n   */\n  go(a) {\n    return a * 2;\n  }\n}\n",
+            ),
+        ),
+        (
+            "a.js",
+            "/** @this {Object} */\nfunction f(x) { return x * 2; }\n",
+            Some(
+                "/**\n * @this {Object}\n * @param {number} x\n */\nfunction f(x) { return x * 2; }\n",
+            ),
+        ),
+        (
+            "a.ts",
+            "class A { p = 1 }\nclass B { q = 1 }\nfunction f(x) { return x; }\nf(new A());\nf(new B());\n",
+            Some(
+                "class A { p = 1 }\nclass B { q = 1 }\nfunction f(x: A | B) { return x; }\nf(new A());\nf(new B());\n",
+            ),
+        ),
+        (
+            "a.ts",
+            "function f(x) { return x; }\nf({ id: 1 });\nf({ id: 2 });\n",
+            Some("function f(x: { id: number; }) { return x; }\nf({ id: 1 });\nf({ id: 2 });\n"),
+        ),
+        (
+            "a.ts",
+            "function before(x) { return x < \"z\"; }\n",
+            Some("function before(x: string) { return x < \"z\"; }\n"),
+        ),
+        (
+            "a.ts",
+            "function enable(mode: \"on\" | \"off\") {} function f(x) { enable(x); }\n",
+            Some(
+                "function enable(mode: \"on\" | \"off\") {} function f(x: \"off\" | \"on\") { enable(x); }\n",
+            ),
+        ),
+        (
+            "a.ts",
+            "type Mode = \"on\" | \"off\"; function enable(mode: Mode) {} function f(x) { enable(x); } f(\"on\");\n",
+            Some(
+                "type Mode = \"on\" | \"off\"; function enable(mode: Mode) {} function f(x: Mode) { enable(x); } f(\"on\");\n",
+            ),
+        ),
+        (
+            "a.ts",
+            "function g(a: any) {} function f(x) { g(x); } f(\"on\"); f(1);\n",
+            Some(
+                "function g(a: any) {} function f(x: string | number) { g(x); } f(\"on\"); f(1);\n",
+            ),
+        ),
+        // Only members say what these are, or nothing does.
+        ("a.ts", "function f(x) { x(new Error()); }\nf(() => 1);\n", None),
+        (
+            "a.ts",
+            "const pair: [number, string] = [1, \"x\"]; function f(a: number, b) { return b; } f(...pair); f(2, \"3\");\n",
+            None,
+        ),
+        ("a.ts", "function f(x) { return x; }\nf({ id: 1 });\nf({ id: 2, n: \"\" });\n", None),
+        (
+            "a.ts",
+            "function g(h: (e: Error) => void) {}\nfunction f(x) { g(x); }\nf(() => 1);\n",
+            None,
+        ),
+        ("a.ts", "class C { set [\"x\"](v) { v * 2; } }\n", None),
+        ("a.ts", "function f(x) { return x; }\nf({ id: 1 });\nf(2);\n", None),
+        ("a.ts", "function f(a) { return a.x + a.y.z; }\n", None),
+        ("a.ts", "function f(a) { a.go(1, \"b\"); }\n", None),
+        ("a.ts", "function f(cb) { cb(1, \"a\"); cb(2); }\n", None),
+        ("a.ts", "function f(a) { }\n", None),
+        ("a.ts", "function g<T>(x: T): T { return x; }\nfunction f(a) { return g(a); }\n", None),
+    ] {
+        let lib = "interface Array<T> { length: number; [index: number]: T }\n";
+        let options = r#"{"compilerOptions":{"strict":true,"allowJs":true,"checkJs":true}}"#;
+        let marked = format!("/*|*/{source}");
+        let files = [(file, marked.as_str()), ("lib.d.ts", lib), ("tsconfig.json", options)];
+        assert_eq!(fix(&files, TITLE).as_deref(), expected, "{source}");
+    }
+}
