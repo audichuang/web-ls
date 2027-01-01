@@ -142,7 +142,7 @@ impl Workspace {
         if self.scripts_with(&format!("as {name}")).next().is_some() {
             return None;
         }
-        let mut files = self.index.plain_scripts().into_iter().filter(|path| {
+        let mut files = self.until_cancelled(self.index.plain_scripts()).filter(|path| {
             !path.contains("/node_modules/")
                 && self.index.text(path).is_some_and(|text| declares(&text, name))
         });
@@ -167,9 +167,7 @@ impl Workspace {
     }
 
     fn scripts_with(&self, name: &str) -> impl Iterator<Item = Arc<str>> {
-        self.index
-            .plain_scripts()
-            .into_iter()
+        self.until_cancelled(self.index.plain_scripts())
             .filter(|path| !path.contains("/node_modules/"))
             .filter_map(|path| self.index.text(&path))
             .filter(move |text| text.contains(name) && words(text, name).next().is_some())

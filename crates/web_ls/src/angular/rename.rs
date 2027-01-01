@@ -624,7 +624,7 @@ impl Workspace {
         let has = |text: &str, part: &str| {
             memchr::memmem::find(text.as_bytes(), part.as_bytes()).is_some()
         };
-        let scripts = self.index.plain_scripts().into_iter();
+        let scripts = self.until_cancelled(self.index.plain_scripts());
         scripts
             .filter(|path| !path.ends_with(".d.ts") && !path.contains("/node_modules/"))
             .filter_map(|path| {
@@ -689,13 +689,17 @@ impl Workspace {
     /// by name only, so there it would be the wrong one.
     fn check_disguised<'a>(&self, own: impl IntoIterator<Item = &'a Source>) -> Result<()> {
         for own in own {
+            let names = self.other_names(&own.class.name);
+            if names.is_empty() {
+                continue;
+            }
             let scripts = self.scripts();
             let installed = self.installed(&own.path);
             let is_class = |name: &str| {
                 let mut all = scripts.iter().chain(std::iter::once(&installed.facts));
                 all.any(|facts| facts.declarations.iter().any(|own| own.class == name))
             };
-            if self.other_names(&own.class.name).iter().any(|name| is_class(name)) {
+            if names.iter().any(|name| is_class(name)) {
                 return Err(format!(
                     "{} is also imported under the name of another class.",
                     own.show()
@@ -708,11 +712,12 @@ impl Workspace {
     /// The templates that mention the name: files, and those in decorators.
     fn templates_with(&self, name: &str) -> Vec<Document> {
         let has = |text: &str| memchr::memmem::find(text.as_bytes(), name.as_bytes()).is_some();
-        let files = self.index.files_with_extension(".html").into_iter().filter_map(|path| {
+        let files = self.until_cancelled(self.index.files_with_extension(".html"));
+        let files = files.filter_map(|path| {
             let text = self.index.text(&path).filter(|text| has(text))?;
             self.document_with_text(&path, text)
         });
-        let scripts = self.index.plain_scripts().into_iter().filter_map(|path| {
+        let scripts = self.until_cancelled(self.index.plain_scripts()).filter_map(|path| {
             let text = self.index.text(&path).filter(|text| has(text))?;
             self.inline_document(&path, text)
         });
@@ -934,6 +939,9 @@ impl Workspace {
             let member = member.cloned();
             found.push((source, member));
         }
+        if self.ctx.err().is_some() {
+            return Ok(None);
+        }
         let scope = self.angular_scope(document, offset);
         let available = self.available(document, offset, &scope);
         let is_packaged = available.iter().any(|package| {
@@ -1125,7 +1133,7 @@ impl Workspace {
                 _ => Err(refused.clone()),
             }
         };
-        for document in self.templates_with(name) {
+        for document in self.until_cancelled(self.templates_with(name)) {
             let text = &*document.text;
             let mut scopes = Scopes::new(self, &document);
             let uses: Vec<usize> = if is_tag {
@@ -1153,7 +1161,7 @@ impl Workspace {
         edits: &mut Edits,
     ) -> Result<()> {
         let mut found: Vec<(Document, Vec<usize>)> = Vec::new();
-        for path in self.index.plain_scripts() {
+        for path in self.until_cancelled(self.index.plain_scripts()) {
             let text = self.index.text(&path).filter(|text| text.contains(name));
             let Some(text) = text.filter(|_| !path.contains("/node_modules/")) else {
                 continue;
@@ -1178,7 +1186,7 @@ impl Workspace {
             }
             found.push((self.other_document(&path, text), uses));
         }
-        for path in self.index.documents() {
+        for path in self.until_cancelled(self.index.documents()) {
             let text = self.index.text(&path).filter(|text| text.contains(name));
             if let Some(document) = text.and_then(|text| self.document_with_text(&path, text))
                 && !path.contains("/node_modules/")
@@ -1187,7 +1195,7 @@ impl Workspace {
                 found.push((document, uses));
             }
         }
-        for document in self.templates_with(name) {
+        for document in self.until_cancelled(self.templates_with(name)) {
             let mut uses = Vec::new();
             for element in &markup::parse(&document.text, Language::Html).elements {
                 let is_slot = element.tag.text(&document.text) == "ng-content";
@@ -1274,7 +1282,7 @@ impl Workspace {
         let is_known = self.check_disguised(&family);
         // `(nameChange)` and `[(name)]` have a part of the name.
         let shortest = name.strip_suffix("Change").filter(|_| is_output).unwrap_or(name);
-        for document in self.templates_with(shortest) {
+        for document in self.until_cancelled(self.templates_with(shortest)) {
             let text = &*document.text;
             let mut scopes = Scopes::new(self, &document);
             let mut known: Option<(Option<u32>, Vec<Arc<Declaration>>)> = None;
@@ -1750,7 +1758,7 @@ impl Workspace {
         let known: Vec<(DocumentUri, Vec<lsproto::TextEdit>)> =
             changes.iter().map(|(uri, edits)| (uri.clone(), edits.clone())).collect();
         let mut edits = Edits(std::mem::take(changes));
-        for (uri, own) in known {
+        for (uri, own) in self.until_cancelled(known) {
             let Some(path) = crate::path_of(&uri) else {
                 continue;
             };
@@ -1765,7 +1773,7 @@ impl Workspace {
             }
             let classes =
                 if is_script { web_mapper::angular_classes(&path, &text) } else { Vec::new() };
-            for edit in own {
+            for edit in self.until_cancelled(own) {
                 let span = Span::new(
                     document.offset(edit.range.start) as usize,
                     document.offset(edit.range.end) as usize,
