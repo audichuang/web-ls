@@ -657,7 +657,7 @@ impl ProjectCollectionBuilder {
             if summary.has_excessive_non_create_watch_events() {
                 value.change(&mut |p: &mut Project| {
                     p.dirty = true;
-                    p.dirty_file_path = Path::default();
+                    p.dirty_file_paths.clear();
                     logger.logf(format_args!("Marking project as dirty due to excessive watch changes: {}", p.id()));
                 });
                 return true;
@@ -743,7 +743,7 @@ impl ProjectCollectionBuilder {
         }
         value.change(&mut |project: &mut Project| {
             project.dirty = true;
-            project.dirty_file_path = Path::default();
+            project.dirty_file_paths.clear();
             logger.logf(format_args!(
                 "Marking project as dirty due to content mapper configuration changes: {}",
                 project.id()
@@ -1385,7 +1385,7 @@ impl ProjectCollectionBuilder {
                     p.typings_watch =
                         p.typings_watch.as_ref().map(|w| w.clone_with(typings_watch_globs));
                     p.dirty = true;
-                    p.dirty_file_path = Path::default();
+                    p.dirty_file_paths.clear();
                 },
             );
         };
@@ -1439,7 +1439,7 @@ impl ProjectCollectionBuilder {
         self.for_each_project(|entry| {
             self.value_of(entry).change(&mut |project: &mut Project| {
                 project.dirty = true;
-                project.dirty_file_path = Path::default();
+                project.dirty_file_paths.clear();
                 logger.logf(format_args!(
                     "Marking project as dirty due to locale change: {}",
                     project.id()
@@ -1478,10 +1478,10 @@ impl ProjectCollectionBuilder {
                 _ => panic!("project {project_id} affected by config change not found"),
             };
             self.value_of(project).change_if(
-                &mut |p: &Project| !p.dirty || !p.dirty_file_path.0.is_empty(),
+                &mut |p: &Project| !p.dirty || !p.dirty_file_paths.is_empty(),
                 &mut |p: &mut Project| {
                     p.dirty = true;
-                    p.dirty_file_path = Path::default();
+                    p.dirty_file_paths.clear();
                     logger.logf(format_args!(
                         "Marking project {project_id} as dirty due to change affecting config"
                     ));
@@ -2350,7 +2350,7 @@ impl ProjectCollectionBuilder {
                         project.program_files_watch = project.clone_watchers();
                     }
                     project.dirty = false;
-                    project.dirty_file_path = Path::default();
+                    project.dirty_file_paths.clear();
                     self.release_dropped_project_references(
                         old_program,
                         Some(result.program),
@@ -2383,35 +2383,39 @@ impl ProjectCollectionBuilder {
         change_type: lsproto::FileChangeType,
         logger: &LogTree,
     ) {
-        let dirty_file_path: RefCell<Path> = RefCell::new(Path::default());
+        // tsrs-only: a program that is only read now and then, such as that of the tests, gets here with the changes of
+        // several files. Following each of this many is still faster than to build the program again.
+        const MAX_DIRTY_FILES: usize = 16;
+        let dirty_file_paths: RefCell<Vec<Path>> = RefCell::default();
         self.value_of(entry).change_if(
             &mut |p: &Project| {
                 let mut dirty = false;
-                if p.program.is_none() || p.dirty && p.dirty_file_path.0.is_empty() {
+                if p.program.is_none() || p.dirty && p.dirty_file_paths.is_empty() {
                     return false;
                 }
 
-                let mut dirty_file_path = dirty_file_path.borrow_mut();
-                *dirty_file_path = p.dirty_file_path.clone();
+                let mut dirty_file_paths = dirty_file_paths.borrow_mut();
+                dirty_file_paths.clone_from(&p.dirty_file_paths);
                 for path in paths {
                     if p.contains_file(path) {
                         dirty = true;
                         if change_type == lsproto::FileChangeType::DELETED {
-                            *dirty_file_path = Path::default();
+                            dirty_file_paths.clear();
                             break;
                         }
                         // package.json changes can affect module resolution and package
                         // identity (e.g. dedup decisions), so they must always trigger
                         // a full rebuild rather than a single-file clone.
                         if tspath::get_base_file_name(path) == "package.json" {
-                            *dirty_file_path = Path::default();
+                            dirty_file_paths.clear();
                             break;
                         }
-                        if dirty_file_path.0.is_empty() {
-                            *dirty_file_path = path.clone();
-                        } else if *dirty_file_path != *path {
-                            *dirty_file_path = Path::default();
-                            break;
+                        if !dirty_file_paths.contains(path) {
+                            if dirty_file_paths.len() == MAX_DIRTY_FILES {
+                                dirty_file_paths.clear();
+                                break;
+                            }
+                            dirty_file_paths.push(path.clone());
                         }
                     } else if let Some(host) = &p.host
                         && (change_type == lsproto::FileChangeType::CREATED
@@ -2420,24 +2424,24 @@ impl ProjectCollectionBuilder {
                                 && host.source_fs.seen_file(path))
                     {
                         dirty = true;
-                        *dirty_file_path = Path::default();
+                        dirty_file_paths.clear();
                         break;
                     }
                 }
-                dirty || p.dirty_file_path != *dirty_file_path
+                dirty || p.dirty_file_paths != *dirty_file_paths
             },
             &mut |p: &mut Project| {
-                let dirty_file_path = dirty_file_path.borrow();
+                let dirty_file_paths = dirty_file_paths.borrow();
                 p.dirty = true;
-                p.dirty_file_path = dirty_file_path.clone();
+                p.dirty_file_paths.clone_from(&dirty_file_paths);
                 if !logger.is_nil() {
-                    if dirty_file_path.0.is_empty() {
+                    if dirty_file_paths.is_empty() {
                         logger.logf(format_args!("Marking project {} as dirty", p.id()));
                     } else {
                         logger.logf(format_args!(
-                            "Marking project {} as dirty due to changes in {}",
+                            "Marking project {} as dirty due to changes in {:?}",
                             p.id(),
-                            dirty_file_path.0
+                            dirty_file_paths
                         ));
                     }
                 }
