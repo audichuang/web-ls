@@ -143,6 +143,7 @@ impl LanguageService {
         let mut queue: Vec<ProjectAndTextDocumentPosition> = Vec::new();
         let mut err: Option<lsproto::Error> = None;
         let mut panics_occurred: Vec<String> = Vec::new();
+        let mut asked_again: Set<String> = Set::new();
 
         // Initial set of projects and locations in the queue, starting with default project
         let initial_item = ProjectAndTextDocumentPosition {
@@ -177,6 +178,7 @@ impl LanguageService {
             // Process existing known projects first: every queued project is searched at once, like Go's work group
             // goroutines, and the locations they find queue the next round.
             while !queue.is_empty() {
+                let mut definitions: Vec<(Arc<dyn Project>, Option<NonLocalDefinition>)> = Vec::new();
                 let mut round = std::mem::take(&mut queue);
                 round.reverse();
                 let mut local: Vec<(usize, ProjectAndTextDocumentPosition)> = Vec::new();
@@ -220,7 +222,6 @@ impl LanguageService {
                             &item.uri,
                             item.position,
                             None,
-                            false,
                             symbol_and_entries_to_resp,
                             is_rename,
                             implementations,
@@ -230,7 +231,7 @@ impl LanguageService {
                     (
                         index,
                         (
-                            item.project.id(),
+                            item.project,
                             item.for_original_location,
                             found.map_err(|payload| panic_message(&*payload)),
                         ),
@@ -250,7 +251,6 @@ impl LanguageService {
                             &item.uri,
                             item.position,
                             item.symbol_data,
-                            Arc::ptr_eq(&item.project, &default_project),
                             symbol_and_entries_to_resp,
                             is_rename,
                             implementations,
@@ -260,14 +260,14 @@ impl LanguageService {
                     outcomes.push((
                         index,
                         (
-                            item.project.id(),
+                            item.project,
                             item.for_original_location,
                             found.map_err(|payload| panic_message(&*payload)),
                         ),
                     ));
                 }
                 outcomes.sort_by_key(|(index, _)| *index);
-                for (_, (project_id, for_original_location, found)) in outcomes {
+                for (_, (project, for_original_location, found)) in outcomes {
                     if let Some(err) = ctx.err() {
                         return Err(err.into());
                     }
@@ -278,8 +278,12 @@ impl LanguageService {
                             continue;
                         }
                     };
-                    if default_definition.is_none() {
-                        default_definition = searched.default_definition;
+                    if !Arc::ptr_eq(&project, &default_project) {
+                        if !for_original_location {
+                            definitions.push((Arc::clone(&project), searched.definition));
+                        }
+                    } else if default_definition.is_none() {
+                        default_definition = searched.definition;
                     }
                     for (uri, position) in searched.found {
                         if let Some(err) = ctx.err() {
@@ -316,13 +320,38 @@ impl LanguageService {
                     }
                     match searched.result {
                         Some(Ok(result)) => {
-                            let response = results.get_mut(&project_id).unwrap();
+                            let response = results.get_mut(&project.id()).unwrap();
                             response.complete = true;
                             response.result = result;
                             response.for_original_location = for_original_location;
                         }
                         Some(Err(err_search)) if err.is_none() => err = Some(err_search),
                         Some(Err(_)) | None => {}
+                    }
+                }
+                // tsrs-only: with its own `paths`, a project can find another name at the position of the request. Then its
+                // answer is replaced by the one for the definition.
+                let Some(wanted) = default_definition.as_ref().filter(|found| !found.is_module) else {
+                    continue;
+                };
+                let (uri, position) = (&wanted.position.uri, wanted.position.pos);
+                for (project, definition) in definitions {
+                    let is_same = definition.is_some_and(|found| {
+                        found.position.uri == *uri && found.position.pos == position
+                    });
+                    if !is_same
+                        && project.has_file(&params.text_document_uri().file_name())
+                        && project.has_file(&uri.file_name())
+                        && asked_again.add_if_absent(project.id())
+                    {
+                        queue.push(ProjectAndTextDocumentPosition {
+                            project,
+                            ls: None,
+                            uri: uri.clone(),
+                            position,
+                            symbol_data: None,
+                            for_original_location: false,
+                        });
                     }
                 }
             }
@@ -474,11 +503,11 @@ struct RemoteItem {
 }
 
 // What searching one project produced: the response (None when cancelled), the original definition locations whose
-// projects are searched next, and, for the default project, the definition used to load more project trees.
+// projects are searched next, and the definition: that of the default project is used to load more project trees.
 struct ProjectSearch<Resp> {
     result: Option<Result<Resp, lsproto::Error>>,
     found: Vec<(lsproto::DocumentUri, lsproto::Position)>,
-    default_definition: Option<NonLocalDefinition>,
+    definition: Option<NonLocalDefinition>,
 }
 
 // The body of Go's per-project work group function (crossproject.go:89).
@@ -490,7 +519,6 @@ fn search_project<Req, Resp>(
     uri: &lsproto::DocumentUri,
     position: lsproto::Position,
     symbol_data: Option<SymbolAndEntriesData>,
-    is_default_project: bool,
     symbol_and_entries_to_resp: fn(
         &LanguageService,
         &Context,
@@ -502,7 +530,7 @@ fn search_project<Req, Resp>(
     implementations: bool,
     options: SymbolEntryTransformOptions,
 ) -> ProjectSearch<Resp> {
-    let mut searched = ProjectSearch { result: None, found: Vec::new(), default_definition: None };
+    let mut searched = ProjectSearch { result: None, found: Vec::new(), definition: None };
     if ctx.err().is_some() {
         return searched;
     }
@@ -522,8 +550,8 @@ fn search_project<Req, Resp>(
         for entry in &data.symbols_and_entries {
             // Find the default definition that can be in another project
             // Later we will use this load ancestor tree that references this location and expand search
-            if is_default_project && searched.default_definition.is_none() {
-                searched.default_definition = ls.get_non_local_definition(ctx, entry);
+            if searched.definition.is_none() {
+                searched.definition = ls.get_non_local_definition(ctx, entry);
             }
             ls.for_each_original_definition_location(ctx, entry, &mut |uri, position| {
                 searched.found.push((uri, position));

@@ -836,6 +836,10 @@ impl LanguageService {
 
         let program = self.get_program();
         for &d in entry.definition.as_ref().unwrap().symbol.unwrap().declarations() {
+            // tsrs-only: see `is_module`.
+            if ast::is_source_file(d) {
+                continue;
+            }
             let (file, start_pos) = get_file_and_start_pos_from_declaration(d);
             let file_name = file.file_name();
             if tspath::is_declaration_file_name(file_name) {
