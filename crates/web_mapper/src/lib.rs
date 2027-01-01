@@ -30,7 +30,7 @@ use tsrs_core::arena::Region;
 use tsrs_core::{Locale, P, ScriptKind, TextRange, tspath};
 use tsrs_spanmap::{Feature, Kind};
 
-pub use angular::{inline_templates, is_of_context, is_pipe, uses_of_context};
+pub use angular::{in_views, inline_templates, is_of_context, is_pipe, uses_of_context};
 use code::Piece;
 pub use code::{Code, Span};
 pub use expression::{camelize, capitalize};

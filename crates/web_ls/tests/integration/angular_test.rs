@@ -38,10 +38,16 @@ export class UserListComponent {
 ";
 
 fn project(files: &[(&str, &str)]) -> Project {
+    // What is in `@if` and the like is checked, too.
+    let config = CONFIG.replacen(
+        '{',
+        "{\"angularCompilerOptions\": { \"fullTemplateTypeCheck\": true }, ",
+        1,
+    );
     let mut all = vec![
         ("node_modules/@angular/core/index.d.ts", CORE),
         ("node_modules/@angular/common/index.d.ts", COMMON),
-        ("tsconfig.json", CONFIG),
+        ("tsconfig.json", &config),
     ];
     all.extend_from_slice(files);
     Project::new(&all)
@@ -1270,6 +1276,26 @@ fn strictness_by_version() {
 }
 
 #[test]
+fn options_by_version() {
+    let full = CONFIG.replacen(
+        '{',
+        "{\"angularCompilerOptions\": { \"strictTemplates\": false, \"fullTemplateTypeCheck\": true }, ",
+        1,
+    );
+    for (version, expected) in [("21.2.0", vec!["2339 nope"]), ("22.0.0", vec![])] {
+        let package = format!("{{ \"name\": \"@angular/core\", \"version\": \"{version}\" }}");
+        let project = Project::new(&[
+            ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
+            ("node_modules/@angular/core/package.json", &package),
+            ("tsconfig.json", &full),
+            (TEMPLATE, "/*|*/@if (count) { {{ nope }} }\n"),
+            COMPONENT,
+        ]);
+        assert_eq!(errors(project), expected, "{version}");
+    }
+}
+
+#[test]
 fn names_of_packages() {
     for (template, expected) in [
         ("<ui-/*|*/panel />", "node_modules/ui/index.d.ts:2:Panel"),
@@ -1468,8 +1494,9 @@ fn structural_directives_without_strict_templates() {
     let card = format!("{CARD}{}", STRUCTURAL.split_once('\n').unwrap().1);
     let nopes = |count| vec!["2339 nope"; count];
     for (is_strict, expected) in [(false, nopes(4)), (true, nopes(17))] {
-        let option =
-            format!("{{\"angularCompilerOptions\": {{ \"strictTemplates\": {is_strict} }}, ");
+        let option = format!(
+            "{{\"angularCompilerOptions\": {{ \"fullTemplateTypeCheck\": true, \"strictTemplates\": {is_strict} }}, "
+        );
         let config = CONFIG.replacen('{', &option, 1);
         let mut found = errors(declared(&format!("/*|*/{template}\n"), CLASS, &card, &config));
         found.retain(|error| error.ends_with(" nope"));
@@ -1484,6 +1511,45 @@ fn structural_directives_without_strict_templates() {
         ]));
         found.retain(|error| error.ends_with(" nope"));
         assert_eq!(found, expected, "{is_strict}");
+    }
+}
+
+#[test]
+fn views_without_strict_templates() {
+    // Every place an expression can be in: `a` is always checked, `b` is in a view of its own.
+    let template = "<p [title]=\"b1\" *ngIf=\"a1\">{{ b2 }}</p>{{ a2 }}
+        <ng-template [ngIf]=\"a3\"><b (click)=\"b3()\"></b></ng-template>
+        @if (a4) { {{ b4 }} } @else if (a5) { {{ b5 }} } @else { {{ b6 }} }
+        @for (x of a6; track a7) { {{ b7 }} } @empty { {{ b8 }} }
+        @switch (a8) { @case (a9) { {{ b9 }} } @default { {{ b10 }} } }
+        @defer (when a10) { {{ a11 }} } @placeholder { {{ a12 }}@if (a13) { @if (b11) { {{ b12 }} } } }";
+    let names = |letter: char, count: usize| (1..=count).map(move |i| format!("{letter}{i}"));
+    for (options, is_full) in [
+        ("\"strictTemplates\": false", false),
+        ("\"fullTemplateTypeCheck\": true", true),
+        ("\"strictTemplates\": true", true),
+    ] {
+        let config =
+            CONFIG.replacen('{', &format!("{{\"angularCompilerOptions\": {{ {options} }}, "), 1);
+        let mut expected: Vec<String> =
+            names('a', 13).chain(names('b', if is_full { 12 } else { 0 })).collect();
+        expected.sort();
+        let found = |project| {
+            let mut found: Vec<String> =
+                errors(project).iter().map(|error| error[5..].to_string()).collect();
+            found.sort();
+            found
+        };
+        let source = format!("/*|*/{template}\n");
+        assert_eq!(found(declared(&source, CLASS, CARD, &config)), expected, "{options}");
+        let class = inline(&format!("/*|*/{template}"));
+        let project = Project::new(&[
+            ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
+            ("node_modules/@angular/common/index.d.ts", COMMON),
+            ("tsconfig.json", &config),
+            ("users.ts", &class),
+        ]);
+        assert_eq!(found(project), expected, "{options}");
     }
 }
 
@@ -1647,8 +1713,9 @@ fn calls_without_strict_templates() {
         "2345 '2'",
     ];
     for is_strict in [false, true] {
-        let option =
-            format!("{{\"angularCompilerOptions\": {{ \"strictTemplates\": {is_strict} }}, ");
+        let option = format!(
+            "{{\"angularCompilerOptions\": {{ \"fullTemplateTypeCheck\": true, \"strictTemplates\": {is_strict} }}, "
+        );
         let config = CONFIG.replacen('{', &option, 1);
         let mut found = errors(declared(&format!("/*|*/{template}\n"), &class, &card, &config));
         found.sort();
