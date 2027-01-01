@@ -31,8 +31,7 @@ pub fn extract_variable(selection: &Selection) -> Option<Refactoring> {
     }
     // There is no value in the result of `redirect()`, and code after it would seem to run.
     let flags = {
-        let program = selection.ls.get_program();
-        let mut checker = program.get_type_checker_for_file(selection.ctx, file);
+        let mut checker = selection.checker_of_types()?;
         checker.get_type_at_location(expression).flags()
     };
     // In `a[key]`, TypeScript relates a generic key to `a` only where it is written.
@@ -56,8 +55,7 @@ pub fn extract_variable(selection: &Selection) -> Option<Refactoring> {
     }
     {
         let (Place::Before(anchor) | Place::Statement(anchor) | Place::ArrowBody(anchor)) = place;
-        let program = selection.ls.get_program();
-        let mut checker = program.get_type_checker_for_file(selection.ctx, file);
+        let mut checker = selection.checker_of_types()?;
         if narrows_later(&mut checker, file, expression, true)
             || is_narrowed_inside(&mut checker, expression, anchor)
             || is_inferred_from_call(&mut checker, expression)

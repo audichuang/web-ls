@@ -88,8 +88,7 @@ pub fn extract_function(selection: &Selection) -> Option<Refactoring> {
         return None;
     }
 
-    let program = selection.ls.get_program();
-    let mut checker = program.get_type_checker_for_file(selection.ctx, file);
+    let mut checker = selection.checker_of_types()?;
     if uses_narrowed_member(&mut checker, file, &nodes)
         || is_expression
             && (narrows_later(&mut checker, file, first, false)
@@ -390,8 +389,7 @@ fn printed_flags() -> TypeFormatFlags {
 
 /// The type of an expression as it can be written at `scope`; literals count as their primitive type.
 pub fn printed_type(selection: &Selection, expression: P<Node>, scope: P<Node>) -> Option<String> {
-    let program = selection.ls.get_program();
-    let mut checker = program.get_type_checker_for_file(selection.ctx, selection.file);
+    let mut checker = selection.checker_of_types()?;
     let kind = checker.get_type_at_location(expression);
     if mentions_type_parameter(kind) {
         return None;
