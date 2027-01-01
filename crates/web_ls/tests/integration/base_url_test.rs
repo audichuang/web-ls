@@ -101,6 +101,44 @@ fn packages_and_own_patterns() {
 }
 
 #[test]
+fn packages_with_the_resolution_node() {
+    let node = |options: &str| config(options).replace("bundler", "node");
+    let text = "/*|*/import { ui } from '@org/ui';\nimport { icon } from '@org/ui/icons';\n\
+                import { a } from 'untyped';\nimport { listed } from '@org/ui/listed';";
+    let with = |config: &str| {
+        errors(Project::new(&[
+            ("node_modules/@org/config/tsconfig.json", r#"{"compilerOptions":{"baseUrl":"./"}}"#),
+            (
+                "node_modules/@org/ui/package.json",
+                r#"{"name":"@org/ui","types":"index.d.ts","exports":{"./listed":{"types":"./a/b.d.ts"}}}"#,
+            ),
+            ("node_modules/@org/ui/index.d.ts", "export const ui: 1;"),
+            ("node_modules/@org/ui/icons.d.ts", "export const icon: 1;"),
+            ("node_modules/@org/ui/a/b.d.ts", "export const listed: 1;"),
+            (
+                "node_modules/untyped/package.json",
+                r#"{"name":"untyped","types":"types/a.d.ts","exports":{".":"./js/a.js"}}"#,
+            ),
+            ("node_modules/untyped/js/a.js", "export const a = 1;"),
+            ("node_modules/untyped/types/a.d.ts", "export const a: 1;"),
+            ("tsconfig.json", config),
+            ("src/use.ts", text),
+        ]))
+    };
+    // As in TypeScript 5 and 6, an import can lead to what `exports` do not list.
+    let base = r#","baseUrl":"src""#;
+    assert_eq!(with(&node(base)), [""; 0]);
+    // `paths` are relative to the package with the option, so they lead to nothing.
+    let paths = node(r#","paths":{"@org/ui":["ui/index"]}"#);
+    assert_eq!(with(&paths.replacen('{', r#"{"extends":"@org/config","#, 1)), [""; 0]);
+
+    let refused = ["2307 '@org/ui'", "2307 '@org/ui/icons'", "7016 'untyped'"];
+    assert_eq!(with(&config(base)), refused);
+    // Without `baseUrl` nothing changes.
+    assert_eq!(with(&node("")), refused);
+}
+
+#[test]
 fn problems_of_the_configuration() {
     let of = |options: &str| {
         let project = Project::new(&[
