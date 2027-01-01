@@ -436,7 +436,10 @@ impl Script {
                     .map_or("modelValue", |argument| argument.text());
                 let value = match (&type_argument, &variable) {
                     (Some(argument), _) => argument.clone(),
-                    (None, Some(variable)) => format!("(typeof {variable})[\"value\"]"),
+                    (None, Some(variable)) => match default_kind(call) {
+                        Some(kind) => kind.to_string(),
+                        None => format!("(typeof {variable})[\"value\"]"),
+                    },
                     (None, None) => "any".to_string(),
                 };
                 let is_required = self.text(call, code).contains("required: true");
@@ -625,5 +628,34 @@ impl Script {
     fn names_in_order(&self) -> Vec<&'static str> {
         let mut seen = FxHashSet::default();
         self.bindings.iter().copied().filter(|&name| seen.insert(name)).collect()
+    }
+}
+
+/// The type of others that a `defineModel` with only a default takes: TypeScript infers `false` for `default: false`.
+fn default_kind(call: P<Node>) -> Option<&'static str> {
+    let options = call
+        .arguments()
+        .iter()
+        .find(|argument| argument.kind() == Kind::ObjectLiteralExpression)?;
+    let find = |wanted: &str| {
+        options.properties().iter().find(|property| {
+            property.name().is_some_and(|name| {
+                matches!(name.kind(), Kind::Identifier | Kind::StringLiteral)
+                    && name.text() == wanted
+            })
+        })
+    };
+    if find("type").is_some() {
+        return None;
+    }
+    let default = find("default")?;
+    if default.kind() != Kind::PropertyAssignment {
+        return None;
+    }
+    match default.initializer()?.kind() {
+        Kind::TrueKeyword | Kind::FalseKeyword => Some("boolean"),
+        Kind::StringLiteral => Some("string"),
+        Kind::NumericLiteral => Some("number"),
+        _ => None,
     }
 }

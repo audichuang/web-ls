@@ -690,3 +690,26 @@ fn classes_before_an_object_with_others() {
         assert_eq!(problems(&[("App.vue", &source), ("Child.vue", CHILD)]), expected, "{template}");
     }
 }
+
+#[test]
+fn models_with_a_default() {
+    let model = in_template("const open = defineModel({ default: false })", "{{ open }}");
+    for (template, expected) in [
+        (
+            "<Model v-model=\"on\" /><Model :model-value=\"on\" @update:model-value=\"(v: boolean) => v\" />",
+            vec![],
+        ),
+        ("<Model :model-value=\"1\" />", vec!["2322 model-value"]),
+    ] {
+        let script =
+            "import { ref } from 'vue'\nimport Model from './Model.vue'\nconst on = ref(false)";
+        let source = in_template(script, template);
+        assert_eq!(
+            problems(&[("Model.vue", &model), ("App.vue", &source)]),
+            expected,
+            "{template}"
+        );
+    }
+    let source = in_template("const open = defineModel({ ['default']: false })", "{{ open.nope }}");
+    assert_eq!(problems(&[("App.vue", &source)]), ["2339 nope"]);
+}
