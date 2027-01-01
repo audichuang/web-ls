@@ -1,4 +1,4 @@
-use tsrs_lsproto::Method;
+use tsrs_lsproto::{Json, Method};
 
 use crate::harness::Project;
 
@@ -919,8 +919,14 @@ fn before_and_after(source: &str, earlier: &str, kind: &str, selected: &str) -> 
             project.code_actions("refactor.extract", "[]");
         }
         project.select(selected);
+        let mut problems = "[]".to_string();
+        if kind == "quickfix" {
+            let report: tsrs_lsproto::RelatedFullDocumentDiagnosticReport =
+                project.typed(Method::TEXT_DOCUMENT_DIAGNOSTIC, "");
+            problems = tsrs_core::json::marshal(&report.items.to_json()).unwrap();
+        }
         let actions: Vec<(String, Vec<(String, String)>)> = project
-            .code_actions(kind, "[]")
+            .code_actions(kind, &problems)
             .into_iter()
             .map(|action| (action.title, project.apply(action.edit.unwrap())))
             .collect();
@@ -968,6 +974,26 @@ fn earlier_requests_change_no_type() {
         ("const a = b + 1(a * 2, a);\n", "a * 2", "a"),
     ] {
         let [before, after] = before_and_after(source, earlier, "refactor.extract", selected);
+        assert_eq!(before, after, "{source}");
+    }
+}
+
+#[test]
+fn earlier_requests_change_no_type_of_parameters() {
+    let cycle = "const a = h((e) => a * e, 1);\n\
+        function h<T>(c: (e: T) => T, d: T) { return [c(d), d]; }\n";
+    for (kind, source, selected) in [
+        ("quickfix", "function f(q) { }\nf(() => a);\n", "q) {"),
+        ("refactor.rewrite", "function f(x = a) { x; }\n", "x = a"),
+        (
+            "refactor.rewrite",
+            "function f(b: string): any;\nfunction f(c: number): any;\n\
+            function f(...args) { return a; }\n",
+            "f(b",
+        ),
+    ] {
+        let [before, after] =
+            before_and_after(&format!("{cycle}{source}"), "a * e", kind, selected);
         assert_eq!(before, after, "{source}");
     }
 }
@@ -1589,5 +1615,149 @@ fn removes_parameter_of_default_export() {
         let changed =
             refactor_files(&files, "refactor.rewrite", "Remove parameter").expect("not offered");
         assert!(changed.iter().any(|(_, text)| text.ends_with("g(1);\n")), "{changed:?}");
+    }
+}
+
+#[test]
+fn overloads_to_one_signature() {
+    for (source, expected) in [
+        (
+            "declare function /*|*/f(a: string): void;\ndeclare function f(a: number, b?: string): void;\n",
+            Some("declare function f(...args: [a: string] | [a: number, b?: string]): void;\n"),
+        ),
+        (
+            "interface I {\n  /*|*/f(a: string): number;\n  f(a: number, b: string): number;\n}\n",
+            Some("interface I {\n  f(...args: [a: string] | [a: number, b: string]): number;\n}\n"),
+        ),
+        (
+            "interface I {\n  (/*|*/a: string): void;\n  (...r: number[]): void;\n}\n",
+            Some("interface I {\n  (...args: [a: string] | [...r: number[]]): void;\n}\n"),
+        ),
+        (
+            "export function /*|*/f(a: string): void;\nexport function f(a: number): void;\nexport function f(...args: any[]): void {\n  console.log(args);\n}\n",
+            Some(
+                "export function f(...args: [a: string] | [a: number]): void {\n  console.log(args);\n}\n",
+            ),
+        ),
+        (
+            "class A {\n  constructor(/*|*/a: string);\n  constructor(a: number);\n  constructor(...args: any[]) {}\n}\n",
+            Some("class A {\n  constructor(...args: [a: string] | [a: number]) {}\n}\n"),
+        ),
+        (
+            "abstract class A {\n  abstract /*|*/m(a: string): void;\n  abstract m(a: number): void;\n}\n",
+            Some(
+                "abstract class A {\n  abstract m(...args: [a: string] | [a: number]): void;\n}\n",
+            ),
+        ),
+        (
+            "declare function /*|*/f(a): void;\ndeclare function f(a: number): void;\n",
+            Some("declare function f(...args: [a: any] | [a: number]): void;\n"),
+        ),
+        (
+            "interface I {\n  /*|*/f(): void;\n  f(a: number): void;\n}\n",
+            Some("interface I {\n  f(...args: [] | [a: number]): void;\n}\n"),
+        ),
+        (
+            "interface I {\n  /** One. */\n  /*|*/f(a: string): void;\n  /** Two. */\n  f(a: number): void;\n}\n",
+            Some(
+                "interface I {\n  /** One. */\n  /** Two. */\n  f(...args: [a: string] | [a: number]): void;\n}\n",
+            ),
+        ),
+        (
+            "interface I {\n  /*|*/f(a: string): void; // one\n  f(a: number): void; // two\n}\n",
+            Some(
+                "interface I {\n  // one\n  f(...args: [a: string] | [a: number]): void; // two\n}\n",
+            ),
+        ),
+        (
+            "interface I {\n  f(a: string): void;\n  f(/*|*/a: number): void;\n}\n",
+            Some("interface I {\n  f(...args: [a: string] | [a: number]): void;\n}\n"),
+        ),
+        (
+            "interface I {\r\n  /*|*/f(a: string): void;\r\n  f(a: number): void;\r\n}\r\n",
+            Some("interface I {\r\n  f(...args: [a: string] | [a: number]): void;\r\n}\r\n"),
+        ),
+        (
+            "function /*|*/f(x: string): void;\nfunction f(x: number): void;\nfunction f(x: any,): void {}\n",
+            Some("function f(...args: [x: string] | [x: number]): void {}\n"),
+        ),
+        (
+            "function /*|*/f(a: string): void;\nfunction f(a: number): void;\nfunction f(\n  a: any,\n): void {}\n",
+            Some("function f(...args: [a: string] | [a: number]): void {}\n"),
+        ),
+        (
+            "declare function /*|*/f(x: string): number; // one\ndeclare function f(x: number): number;\n",
+            Some("// one\ndeclare function f(...args: [x: string] | [x: number]): number;\n"),
+        ),
+        (
+            "interface Q {\n  /*|*/w(a: string): this;\n  w(a: ((q: this) => string) | string[]): this;\n}\n",
+            Some(
+                "interface Q {\n  w(...args: [a: string] | [a: ((q: this) => string) | string[]]): this;\n}\n",
+            ),
+        ),
+        // The body needs its parameters, or the results differ.
+        (
+            "function /*|*/f(x: string): void; function f(x: number): void; function f(x: any): void { \"use strict\"; } f(1);\n",
+            None,
+        ),
+        (
+            "declare function /*|*/f(a: string, b: typeof a): void; declare function f(a: number, b: number): void;\n",
+            None,
+        ),
+        (
+            "declare function /*|*/f(x: string): /* keep units */ number; declare function f(x: number): number;\n",
+            None,
+        ),
+        (
+            "function /*|*/f(x: string): number; function f(x: number): number; function f(x: /* any */ any): number { return 1; }\n",
+            None,
+        ),
+        (
+            "function /*|*/f(a: number): number;\nfunction f(a: number, b: number): number;\nfunction f(a: number, ...args: number[]): number { return args.length; }\nf(1);\n",
+            None,
+        ),
+        (
+            "let n = 0;\nfunction /*|*/f(): void;\nfunction f(x: number): void;\nfunction f(x = ++n): void {}\nf();\n",
+            None,
+        ),
+        (
+            "const args = 7;\nfunction /*|*/f(x: string): number;\nfunction f(x: number): number;\nfunction f(x: any): number { return args; }\nf(1);\n",
+            None,
+        ),
+        (
+            "declare function /*|*/ok(x: unknown): x is string;\ndeclare function ok(x: unknown, n: number): x is string;\n",
+            None,
+        ),
+        (
+            "declare function /*|*/f(/* currency */ x: string): void;\ndeclare function f(x: number): void;\n",
+            None,
+        ),
+        (
+            "function /*|*/f(a: string): void;\nfunction f(a: number): void;\nfunction f(a: any): void {\n  console.log(a);\n}\n",
+            None,
+        ),
+        ("interface I {\n  /*|*/f(a: string): string;\n  f(a: number): number;\n}\n", None),
+        ("interface I {\n  /*|*/f<T>(a: T): void;\n  f(a: number): void;\n}\n", None),
+        ("interface I {\n  /*|*/f(a: string): void;\n}\n", None),
+        ("interface I {\n  /*|*/f({ a }: { a: string }): void;\n  f(a: number): void;\n}\n", None),
+        (
+            "interface I { /*|*/f(a: string): void }\nconst x = 1;\ninterface I { f(a: number): void }\n",
+            None,
+        ),
+        ("interface I {\n  /*|*/f(this: I, a: string): void;\n  f(a: number): void;\n}\n", None),
+        (
+            "declare function /*|*/f(a: (x: string) => void): void;\ndeclare function f(a: (x: number) => void): void;\nf(x => x);\n",
+            None,
+        ),
+        (
+            "declare function f(a: string): void;\nfunction g(a: string): void;\nfunction g(a: number): void;\nfunction g(a: any): void { /*|*/a; }\n",
+            None,
+        ),
+    ] {
+        assert_eq!(
+            refactor("a.ts", source, "refactor.rewrite", "Convert overload list").as_deref(),
+            expected,
+            "{source}"
+        );
     }
 }
