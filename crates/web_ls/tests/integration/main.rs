@@ -1,6 +1,7 @@
 mod angular_template_test;
 mod angular_test;
 mod astro_test;
+mod base_url_test;
 mod config_test;
 mod embedded_library_test;
 mod formatting_test;

@@ -667,7 +667,13 @@ fn get_local_module_specifier(
         from_paths = try_get_module_name_from_paths(
             &relative_to_base_url,
             module_file_name,
-            paths,
+            // tsrs-only: the pattern that stands for `baseUrl` does not lead to the output of another project.
+            paths.iter().filter(|&(key, values)| {
+                !(paths_only
+                    && !compiler_options.base_url.is_empty()
+                    && key == "*"
+                    && matches!(values.as_deref(), Some([path]) if path == "./*"))
+            }),
             &allowed_endings,
             &base_directory,
             host,
@@ -1393,10 +1399,10 @@ fn cut<'a>(s: &'a str, sep: &str) -> (&'a str, &'a str, bool) {
 }
 
 // specifiers.go:1094
-fn try_get_module_name_from_paths(
+fn try_get_module_name_from_paths<'a>(
     relative_to_base_url: &str,
     file_name: &str,
-    paths: &OrderedMap<String, impl PathSubstitutions>,
+    paths: impl IntoIterator<Item = (&'a String, &'a (impl PathSubstitutions + 'a))>,
     allowed_endings: &[ModuleSpecifierEnding],
     base_directory: &str,
     host: &dyn ModuleSpecifierGenerationHost,

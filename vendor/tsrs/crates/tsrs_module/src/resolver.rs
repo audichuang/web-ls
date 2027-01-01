@@ -1196,6 +1196,28 @@ impl<'r> ResolutionState<'r> {
             }
         }
         let mut result = self.resolve_node_like_worker();
+        let is_typed = |module: &ResolvedModuleBuilder| {
+            module.is_resolved()
+                && extension_is_ok(
+                    Extensions::TypeScript | Extensions::Declaration,
+                    module.extension,
+                )
+        };
+        // tsrs-only: before TypeScript 7, which has `baseUrl` no more, `node` was not `bundler` and did not read `exports`.
+        // What they lead to is kept, so this only finds more.
+        if self.compiler_options.module_resolution == ModuleResolutionKind::NODE10
+            && !self.compiler_options.base_url.is_empty()
+            && self.resolved_package_directory
+            && !self.is_config_lookup
+            && self.features.intersects(NodeResolutionFeatures::Exports)
+            && !is_typed(&result)
+        {
+            self.features &= !NodeResolutionFeatures::Exports;
+            let without_exports = self.resolve_node_like_worker();
+            if !result.is_resolved() || is_typed(&without_exports) {
+                return without_exports;
+            }
+        }
         if self.resolved_package_directory
             && !self.is_config_lookup
             && self.features.intersects(NodeResolutionFeatures::Exports)

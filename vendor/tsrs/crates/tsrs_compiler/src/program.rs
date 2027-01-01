@@ -2322,7 +2322,11 @@ impl Program {
                             &[&subst, &key],
                         );
                     }
-                    if !tspath::path_is_relative(subst) && !tspath::path_is_absolute(subst) {
+                    // tsrs-only: with `baseUrl`, `paths` may be without a leading "./", as before TypeScript 7.
+                    if options.base_url.is_empty()
+                        && !tspath::path_is_relative(subst)
+                        && !tspath::path_is_absolute(subst)
+                    {
                         create_diagnostic_for_option_path_key_value(
                             &mut diags,
                             key,
