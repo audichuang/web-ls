@@ -293,8 +293,17 @@ fn adjust_file<'e>(
         return;
     };
     let is_script = matches!(path.rsplit_once('.'), Some((_, "ts")));
+    let mut shorthands = None;
     for edit in edits {
         if is_script && !in_inline_template(&document, edit.range) {
+            let shorthands = shorthands
+                .get_or_insert_with(|| web_mapper::host_shorthands(&document.path, &document.text));
+            let (start, end) = offsets(&document, edit.range);
+            if shorthands.contains(&web_mapper::Span::new(start, end))
+                && !edit.new_text.contains(':')
+            {
+                edit.new_text = format!("{}: {}", &document.text[start..end], edit.new_text);
+            }
             continue;
         }
         if has_context {

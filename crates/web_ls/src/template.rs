@@ -76,10 +76,15 @@ pub fn filter(
         return;
     };
     let templates = if is_file { Vec::new() } else { web_mapper::inline_templates(file) };
+    let mut texts: Vec<_> = templates.into_iter().map(|(.., text)| text).collect();
+    let hosts = if is_file { Vec::new() } else { web_mapper::host_expressions(file) };
+    let hosts: Vec<_> =
+        hosts.into_iter().map(|span| span.start as usize..span.end as usize).collect();
+    texts.extend(hosts.iter().cloned());
     let options = Options(file.parse_options().mapper_options);
     diagnostics.retain(|diagnostic| {
         let (start, end) = offsets(&document, diagnostic.range);
-        let around = templates.iter().find(|(.., text)| text.start <= start && end <= text.end);
+        let around = texts.iter().find(|text| text.start <= start && end <= text.end);
         if !is_file && around.is_none() {
             return true;
         }
@@ -89,7 +94,15 @@ pub fn filter(
         match code(diagnostic) {
             INDEX_SIGNATURE => false,
             PRIVATE if !options.has(Options::PRIVATE) => {
-                let before = document.text[..start].trim_end();
+                let mut before =
+                    document.text[around.map_or(0, |text| text.start)..start].to_string();
+                if !is_file {
+                    // The strings of a script can have these for spaces.
+                    for space in ["\\t", "\\n", "\\r"] {
+                        before = before.replace(space, " ");
+                    }
+                }
+                let before = before.trim_end_matches(|c: char| c.is_whitespace() || c == '\\');
                 // After `...` it is a member of the component, too.
                 let object = before.strip_suffix('.').filter(|object| !object.ends_with('.'));
                 let object = object.map(|object| object.trim_end_matches('?').trim_end());
@@ -103,14 +116,15 @@ pub fn filter(
                 });
                 // The name of an input, which `strictInputAccessModifiers` is about.
                 let is_input = || {
-                    let (from, to) = around
-                        .map_or((0, document.text.len()), |(.., text)| (text.start, text.end));
+                    let (from, to) =
+                        around.map_or((0, document.text.len()), |text| (text.start, text.end));
                     let text = &document.text[from..to];
                     let place =
                         markup::parse(text, Language::Html).place(text, (start - from) as u32);
                     matches!(place, Some(Place::Attribute { .. }))
                 };
-                is_of_other || options.has(Options::ACCESS) && is_input()
+                let is_in_host = around.is_some_and(|text| hosts.contains(text));
+                is_of_other || !is_in_host && options.has(Options::ACCESS) && is_input()
             }
             _ => true,
         }

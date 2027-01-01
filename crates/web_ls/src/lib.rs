@@ -105,9 +105,12 @@ impl WebExtension {
         match req.method {
             Method::TEXT_DOCUMENT_DID_OPEN => {
                 let is_component = workspace.uses_angular(path)
-                    || req
-                        .unmarshal_params::<lsproto::DidOpenTextDocumentParams>()
-                        .is_ok_and(|params| params.text_document.text.contains("@Component"));
+                    || req.unmarshal_params::<lsproto::DidOpenTextDocumentParams>().is_ok_and(
+                        |params| {
+                            let text = &params.text_document.text;
+                            text.contains("@Component") || text.contains("@angular/core")
+                        },
+                    );
                 if is_component {
                     components.insert(path.to_string());
                 }
@@ -140,6 +143,25 @@ impl WebExtension {
             .as_ref()
             .is_some_and(|(inline, _)| inline.at(document.offset(position)).is_some());
         is_inside.then_some((workspace, document))
+    }
+
+    /// The script, if the position is in an expression that binds the host of an Angular component or directive.
+    fn host_document(
+        &self,
+        ls: &LanguageService,
+        uri: &DocumentUri,
+        position: lsproto::Position,
+    ) -> Option<Document> {
+        let path = path_of(uri).filter(|path| is_plain_script(path))?;
+        let (_, file) = ls.get_program_and_file(uri);
+        let expressions = web_mapper::host_expressions(file);
+        if expressions.is_empty() {
+            return None;
+        }
+        let document = self.workspace()?.other_document(&path, file.original_text().into());
+        let offset = document.offset(position);
+        let mut expressions = expressions.iter();
+        expressions.any(|span| span.start <= offset && offset <= span.end).then_some(document)
     }
 
     /// What a component file or a template of Angular has besides TypeScript: names of styles, elements, an outline.
@@ -880,6 +902,11 @@ impl Extension for WebExtension {
         uri: &DocumentUri,
         diagnostics: &mut Vec<lsproto::Diagnostic>,
     ) -> Result<(), Error> {
+        // One at the start of the file for all hints in generated code, such as that a type is deprecated.
+        diagnostics.retain(|diagnostic| {
+            diagnostic.severity != Some(lsproto::DiagnosticSeverity::HINT)
+                || diagnostic.code.as_ref().and_then(|code| code.integer) != Some(18080)
+        });
         if let Some(index) = self.index.get() {
             lint::diagnostics(ctx, ls, index, uri, diagnostics);
         }
@@ -1058,6 +1085,14 @@ impl Extension for WebExtension {
             .and_then(|(workspace, document)| workspace.complete_route(&document, params.position))
         {
             return Ok(Some(pages));
+        }
+        if inline.is_none()
+            && let Some(document) = self.host_document(ls, uri, params.position)
+        {
+            let context = params.context.as_ref();
+            let mut response = ls.provide_completion(ctx, uri, params.position, context)?;
+            markup_completion::complete_expression(&document, params.position, &mut response);
+            return Ok(Some(response));
         }
         let Some((workspace, document)) = inline.or_else(|| self.document(ls, uri)) else {
             return Ok(None);

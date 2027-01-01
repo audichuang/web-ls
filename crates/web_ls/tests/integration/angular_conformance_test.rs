@@ -191,22 +191,8 @@ type Known = (&'static str, &'static [&'static str]);
 /// Why cases are not like Angular yet, and what differs in each. This has to change with what is fixed.
 const KNOWN: &[(&str, &[Known])] = &[
     (
-        "Bindings of the host (`host`, `@HostBinding` and `@HostListener`) are not checked",
+        "Whether the element has what a host binding sets is not checked",
         &[
-            (
-                "should check the value of an attribute host binding",
-                &["no 6:33-45 2339 doesNotExist"],
-            ),
-            ("should check the value of a style host binding", &["no 6:37-49 2339 doesNotExist"]),
-            ("should check the value of a class host binding", &["no 6:35-47 2339 doesNotExist"]),
-            (
-                "should check the value of an animation host binding",
-                &["no 6:40-52 2339 doesNotExist"],
-            ),
-            (
-                "should check the value of a property host binding",
-                &["no 6:28-40 2339 doesNotExist"],
-            ),
             ("should validate host bidings against the schema", &["no 6:11-16 NG8002 [foo]"]),
             (
                 "host bindings > should infer the element name from the selector",
@@ -216,95 +202,24 @@ const KNOWN: &[(&str, &[Known])] = &[
                 "host bindings > should report if one tag name supports a property, but another one does not",
                 &["no 7:11-18 NG8002 [value]"],
             ),
-            ("should check host event listeners", &["no 7:34-40 2345 $event"]),
-            ("should check host event listeners with a target", &["no 7:43-49 2345 $event"]),
-            ("should check @HostListener with a target", &["no 9:37-43 2345 $event"]),
-            (
-                "should check legacy host animation event listeners",
-                &["no 7:36-47 2554 handleEvent"],
-            ),
-            (
-                "should check animation event listeners in `host` object",
-                &["no 7:42-48 2345 $event"],
-            ),
-            (
-                "should check animation event listeners in `@HostListener`",
-                &["no 9:36-42 2345 $event"],
-            ),
-            (
-                "should not leak @let from the template into the host bindings",
-                &["no 5:30-33 2339 bar"],
-            ),
-            (
-                "should not leak local reference from the template into the host bindings",
-                &["no 5:30-33 2339 bar"],
-            ),
-            (
-                "should be able to report diagnostics both from a static inline template and host bindings",
-                &["no 6:24-40 2339 doesNotExistHost"],
-            ),
-            (
-                "should be able to report diagnostics both from an external template and host bindings",
-                &["no 6:24-40 2339 doesNotExistHost"],
-            ),
-            (
-                "should be able to report diagnostics both from a dynamic template and host bindings",
-                &["no 7:21-28 2339 doesNot", "no 8:24-40 2339 doesNotExistHost"],
-            ),
             ("should check @HostBinding decorator with no arguments", &["no 6:18-21 NG8002 foo"]),
             (
                 "should check @HostBinding decorator with a string argument",
                 &["no 6:17-20 NG8002 foo"],
             ),
-            (
-                "should check @HostListener decorator that does not pass enough arguments",
-                &["no 6:26-37 2554 handleClick"],
-            ),
-            (
-                "should check @HostListener decorator that passes too many arguments",
-                &["no 6:28-34 2554 $event"],
-            ),
-            ("should infer the type of @HostListener parameters", &["no 6:28-34 2345 $event"]),
-            (
-                "should ignore @HostListener parameters that are not static",
-                &["no 8:32-35 2554 two"],
-            ),
-            (
-                "host bindings > should report diagnostic on the entire expression of property binding if node contains escaped string",
-                &["no 6:19-50 2339 prefix + \\'123\\' + doesNotExist"],
-            ),
-            (
-                "host bindings > should report diagnostic on the entire expression of event binding if node contains escaped string",
-                &["no 6:17-37 2345 handleClick(\\'foo\\')"],
-            ),
-            (
-                "host bindings > should preserve diagnostic location of nodes that occur before escaped string",
-                &["no 6:35-38 2345 123"],
-            ),
-            (
-                "should check host bindings on a directive",
-                &[
-                    "no 7:28-54 2339 literalBindingDoesNotExist",
-                    "no 8:17-44 2339 literalListenerDoesNotExist",
-                    "no 17:3-33 2554 directiveDecoratorHostListener",
-                    "no 14:17-20 NG8002 foo",
-                ],
-            ),
-            (
-                "host bindings > should check component listening to own output",
-                &["no 6:42-48 2345 $event"],
-            ),
+            ("should check host bindings on a directive", &["no 14:17-20 NG8002 foo"]),
+        ],
+    ),
+    (
+        "The inputs and outputs of host directives are not known",
+        &[
             (
                 "should check component listening to output from host directive",
                 &["no 11:36-42 2345 $event"],
             ),
             (
                 "should check component listening to own output and from host directive",
-                &["no 11:42-48 2345 $event", "no 11:42-48 2345 $event"],
-            ),
-            (
-                "host bindings > should check directive listening to own output",
-                &["no 5:42-48 2345 $event"],
+                &["no 11:42-48 2345 $event"],
             ),
             (
                 "should check directive listening to output from host directive",
@@ -312,14 +227,8 @@ const KNOWN: &[(&str, &[Known])] = &[
             ),
             (
                 "should check directive listening to own output and from host directive",
-                &["no 10:42-48 2345 $event", "no 10:42-48 2345 $event"],
+                &["no 10:42-48 2345 $event"],
             ),
-            ("host bindings > should check generic component", &["no 6:23-35 2339 doesNotExist"]),
-        ],
-    ),
-    (
-        "The inputs and outputs of host directives are not known",
-        &[
             (
                 "input coercion > should type check inputs with a transform function coming from a host directive",
                 &["no 15:26-29 2322 val"],
@@ -736,10 +645,16 @@ const KNOWN: &[(&str, &[Known])] = &[
     ),
     (
         "A template that is not written in the decorator is not checked",
-        &[(
-            "error locations [sync] > should be correct for indirect templates",
-            &["no 5:10-24 2339 does_not_exist"],
-        )],
+        &[
+            (
+                "should be able to report diagnostics both from a dynamic template and host bindings",
+                &["no 7:21-28 2339 doesNot"],
+            ),
+            (
+                "error locations [sync] > should be correct for indirect templates",
+                &["no 5:10-24 2339 does_not_exist"],
+            ),
+        ],
     ),
     (
         "A class of a package that extends a variable does not have the inputs of its value",
@@ -758,6 +673,18 @@ const KNOWN: &[(&str, &[Known])] = &[
     (
         "More or less of an expression is marked than Angular marks",
         &[
+            (
+                "should ignore @HostListener parameters that are not static",
+                &["no 8:32-35 2554 two", "8:32-39 2554"],
+            ),
+            (
+                "host bindings > should report diagnostic on the entire expression of property binding if node contains escaped string",
+                &["no 6:19-50 2339 prefix + \\'123\\' + doesNotExist", "6:38-50 2339"],
+            ),
+            (
+                "host bindings > should report diagnostic on the entire expression of event binding if node contains escaped string",
+                &["no 6:17-37 2345 handleClick(\\'foo\\')", "6:29-36 2345"],
+            ),
             (
                 "should error on invalid \"in\" binary expressions",
                 &["no 5:17-34 2322 'foo' in 'foobar'", "5:26-34 2322"],

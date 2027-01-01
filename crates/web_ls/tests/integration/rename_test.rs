@@ -850,8 +850,11 @@ fn members_in_the_bindings_of_the_host() {
         assert!(changed[0].contains("'[id]': 'other'"), "{changed:?}");
         assert!(changed[1].contains("('open', ['$event', 'other'])"), "{changed:?}");
     }
-    // What is not plain text is not read.
-    for value in ["'a(\\'x\\', open)'", "'(open) => open'", "'open' + 'x'"] {
+    // The language service reads a string with escapes.
+    let escaped = run("host: { '[id]': 'a(\\'x\\', open)' }", "op/*|*/en = 1").unwrap();
+    assert!(escaped[0].contains("'a(\\'x\\', other)'"), "{escaped:?}");
+    // What is not one string, or has a parameter of that name, is not read.
+    for value in ["'(open) => open'", "'open' + 'x'"] {
         let refused = run(&format!("host: {{ '[id]': {value} }}"), "op/*|*/en = 1").unwrap_err();
         assert!(refused.contains("host"), "{refused}");
     }
