@@ -2679,6 +2679,11 @@ impl Server {
             );
         }
 
+        // tsrs-only: what the project of the file refuses, no other is asked: at the definition in a package, it would not.
+        if !info.can_rename {
+            return Ok(lsproto::RenameResponse::default());
+        }
+
         default_ls.provide_rename(ctx, params, Some(&*orchestrator))
     }
 
