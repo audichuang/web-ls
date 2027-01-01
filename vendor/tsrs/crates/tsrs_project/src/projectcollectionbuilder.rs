@@ -41,7 +41,7 @@ use crate::projectcollection::{
 };
 use crate::session::SessionOptions;
 use crate::snapshot::{APISnapshotRequest, ATAStateChange, ProjectTreeRequest};
-use crate::snapshotfs::{FileHandleSource, SnapshotFSBuilder};
+use crate::snapshotfs::{FileHandleSource, SnapshotFSBuilder, can_replace_packages};
 use crate::watch::get_typings_locations_globs;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -2211,6 +2211,11 @@ impl ProjectCollectionBuilder {
         logger: &LogTree,
     ) {
         let dirty_file_path: RefCell<Path> = RefCell::new(Path::default());
+        let replaced: FxHashSet<&str> = if change_type == lsproto::FileChangeType::CHANGED {
+            paths.iter().filter(|path| can_replace_packages(path)).map(|path| &**path).collect()
+        } else {
+            FxHashSet::default()
+        };
         self.value_of(entry).change_if(
             &mut |p: &Project| {
                 let mut dirty = false;
@@ -2241,15 +2246,24 @@ impl ProjectCollectionBuilder {
                             break;
                         }
                     } else if let Some(host) = &p.host
-                        && (change_type == lsproto::FileChangeType::CREATED
+                        // tsrs-only: a change can be a new file, as the built-in watcher does not tell them apart.
+                        && (change_type != lsproto::FileChangeType::DELETED
                             && host.source_fs.seen_file_or_missing_parent_directory(path)
-                            || change_type != lsproto::FileChangeType::CREATED
+                            || change_type == lsproto::FileChangeType::DELETED
                                 && host.source_fs.seen_file(path))
                     {
                         dirty = true;
                         *dirty_file_path = Path::default();
                         break;
                     }
+                }
+                // tsrs-only: a new version of a package can have other files.
+                if !replaced.is_empty()
+                    && !(dirty && dirty_file_path.0.is_empty())
+                    && p.host.as_ref().is_some_and(|host| host.source_fs.seen_file_within(&replaced))
+                {
+                    dirty = true;
+                    *dirty_file_path = Path::default();
                 }
                 dirty || p.dirty_file_path != *dirty_file_path
             },
