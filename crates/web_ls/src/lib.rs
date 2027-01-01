@@ -901,6 +901,10 @@ impl Extension for WebExtension {
             .map(Arc::new);
             if let Some(document) = &document {
                 diagnostics.extend(workspace.unknown_names(ls, uri, document));
+                if workspace.is_angular(document) {
+                    let file = ls.get_program_and_file(uri).1;
+                    diagnostics.extend(template::block_problems(file, document));
+                }
             }
         }
         template::filter(

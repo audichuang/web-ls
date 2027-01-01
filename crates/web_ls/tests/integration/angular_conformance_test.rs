@@ -467,76 +467,6 @@ const KNOWN: &[(&str, &[Known])] = &[
         )],
     ),
     (
-        "The rules of `@let` are those of `const`",
-        &[
-            (
-                "@let declarations > should not allow multiple @let declarations with the same name within a scope",
-                &["no 8:7-26 NG8017 @let value = 'one';", "7:12-17 2451", "8:12-17 2451"],
-            ),
-            (
-                "@let declarations > should not allow @let declaration with the same name as a local reference defined before it",
-                &["no 7:5-20 NG8017 @let value = 1;", "6:13-18 2451", "7:10-15 2451"],
-            ),
-            (
-                "@let declarations > should not allow @let declaration with the same name as a local reference defined after it",
-                &["no 6:5-20 NG8017 @let value = 1;", "7:13-18 2451", "6:10-15 2451"],
-            ),
-            (
-                "@let declarations > should not allow @let declaration with the same name as a template variable",
-                &["no 8:7-22 NG8017 @let value = 1;", "7:22-27 2451", "8:12-17 2451"],
-            ),
-            (
-                "@let declarations > should not allow a let declaration to be referenced before it is defined",
-                &["no 6:7-12 NG8016 value", "6:7-12 2448", "6:7-12 2454"],
-            ),
-            (
-                "@let declarations > should not allow a let declaration to be referenced before it is defined inside a child view",
-                &["no 7:9-14 NG8016 value", "7:9-14 2448", "7:9-14 2454"],
-            ),
-            (
-                "@let declarations > should not allow a let declaration to refer to itself",
-                &["no 6:18-23 NG8016 value", "6:10-15 7022", "6:18-23 2448"],
-            ),
-            (
-                "@let declarations > should produce a single diagnostic if a @let declaration refers to properties on itself",
-                &["no 6:18-23 NG8016 value", "6:10-15 7022", "6:18-23 2448"],
-            ),
-            (
-                "@let declarations > should produce a single diagnostic if a @let declaration invokes itself",
-                &["no 6:18-23 NG8016 value", "6:10-15 7022", "6:18-23 2448"],
-            ),
-            (
-                "@let declarations > should allow child views to refer to a declaration before it has been defined",
-                &["7:9-14 2448", "7:9-14 2454"],
-            ),
-            (
-                "@let declarations > should not allow a let declaration value to be changed",
-                &["no 7:22-27 NG8015 value", "7:22-27 2588"],
-            ),
-            (
-                "@let declarations > should not allow a let declaration value to be changed through update operators",
-                &[
-                    "no 7:22-27 NG8015 value",
-                    "no 8:24-29 NG8015 value",
-                    "7:22-27 2588",
-                    "8:24-29 2588",
-                ],
-            ),
-            (
-                "@let declarations > should report @let declaration used in the expression of a @if block before it is defined",
-                &["no 6:10-15 NG8016 value", "6:10-15 2448", "6:10-15 2454"],
-            ),
-            (
-                "@let declarations > should report @let declaration used in the expression of a @for block before it is defined",
-                &["no 6:22-27 NG8016 value", "6:22-27 2448", "6:22-27 2454"],
-            ),
-            (
-                "@let declarations > should report @let declaration used in the expression of a @switch block before it is defined",
-                &["no 6:14-19 NG8016 value", "6:14-19 2448", "6:14-19 2454", "7:14-17 2678"],
-            ),
-        ],
-    ),
-    (
         "The type that the `transform` of an input takes is not known",
         &[
             (
@@ -590,94 +520,11 @@ const KNOWN: &[(&str, &[Known])] = &[
         ],
     ),
     (
-        "The triggers of `@defer` are not checked, other than `when`",
-        &[
-            (
-                "deferred blocks > should report if a deferred trigger reference does not exist",
-                &["no 6:13-40 NG8010 on viewport(does_not_exist)"],
-            ),
-            (
-                "deferred blocks > should report if a deferred trigger reference is in a different embedded view",
-                &["no 6:13-33 NG8010 on viewport(trigger)"],
-            ),
-            (
-                "deferred blocks > should check the options of the `viewport` trigger",
-                &["no 6:85-97 2353 doesNotExist"],
-            ),
-            (
-                "ngtsc @defer block > trigger validation > should report if reference-based trigger has no reference and there is no placeholder block but a hydrate trigger exists",
-                &["no 4:32-43 NG8019 on viewport"],
-            ),
-            (
-                "ngtsc @defer block > trigger validation > should report if reference-based trigger has no reference and there is no placeholder block but a hydrate trigger exists and it is also viewport",
-                &["no 4:32-43 NG8019 on viewport"],
-            ),
-            (
-                "ngtsc @defer block > trigger validation > should report if reference-based trigger has no reference and the placeholder is empty",
-                &["no 4:32-43 NG8020 on viewport"],
-            ),
-            (
-                "ngtsc @defer block > trigger validation > should report if reference-based trigger has no reference and the placeholder with text at the root",
-                &["no 4:32-43 NG8020 on viewport"],
-            ),
-            (
-                "ngtsc @defer block > trigger validation > should report if reference-based trigger has no reference and there is no placeholder block",
-                &["no 4:32-43 NG8019 on viewport"],
-            ),
-            (
-                "ngtsc @defer block > trigger validation > should report if reference-based trigger has no reference and the placeholder has multiple root elements",
-                &["no 4:32-43 NG8020 on viewport"],
-            ),
-            (
-                "ngtsc @defer block > trigger validation > should report if reference-based trigger has no reference and the placeholder has one root element and some text",
-                &["no 4:32-43 NG8020 on viewport"],
-            ),
-            (
-                "ngtsc @defer block > trigger validation > should count whitespace as a root node when preserveWhitespaces is enabled",
-                &["no 6:22-33 NG8020 on viewport"],
-            ),
-        ],
-    ),
-    (
-        "What `track` can use, and that `@for` has one, is not checked",
-        &[
-            (
-                "for loop blocks > should not allow usages of loop context variables inside the tracking expression",
-                &["no 6:50-56 NG8009 $count"],
-            ),
-            (
-                "for loop blocks > should not allow usages of aliased loop context variables inside the tracking expression",
-                &["no 6:66-67 NG8009 c", "6:66-67 2448", "6:66-67 2454"],
-            ),
-            (
-                "for loop blocks > should not allow usages of local references within the same template inside the tracking expression",
-                &["no 8:41-44 NG8009 ref"],
-            ),
-            (
-                "for loop blocks > should not allow usages of local references outside of the template in the tracking expression",
-                &["no 10:43-46 NG8009 ref"],
-            ),
-            (
-                "for loop blocks > should not allow usages of parent template variables inside the tracking expression",
-                &["no 8:43-46 NG8009 foo"],
-            ),
-            (
-                "for loop blocks > should not allow usages of parent loop variables inside the tracking expression",
-                &["no 8:41-47 NG8009 parent"],
-            ),
-            (
-                "for loop blocks > should not allow usages of aliased `if` block variables inside the tracking expression",
-                &["no 8:43-48 NG8009 alias"],
-            ),
-            (
-                "for loop blocks > should not allow usages of pipes inside the tracking expression",
-                &["no 14:35-40 NG5002 track", "14:48-52 2339"],
-            ),
-            (
-                "for loop blocks > should type check a @for loop without a `track` expression",
-                &["no 6:5-27 NG5002 @for (item of items) {"],
-            ),
-        ],
+        "`preserveWhitespaces`, with which a blank is one of the nodes of a `@placeholder`, is not known",
+        &[(
+            "ngtsc @defer block > trigger validation > should count whitespace as a root node when preserveWhitespaces is enabled",
+            &["no 6:22-33 NG8020 on viewport"],
+        )],
     ),
     (
         "What is in `deferredImports` can be used outside of `@defer`",
@@ -814,17 +661,11 @@ const KNOWN: &[(&str, &[Known])] = &[
         ],
     ),
     (
-        "That a list of `@for` cannot be iterated is not reported",
-        &[
-            (
-                "for loop blocks > should enforce that the loop expression is iterable",
-                &["no 6:19-24 2488 items"],
-            ),
-            (
-                "for loop blocks > should report diagnostics when iterating over an un-narrowed async pipe result with empty array fallback",
-                &["no 17:16-33 2488 (x | async) || []"],
-            ),
-        ],
+        "The result of a pipe is `any` for a value that is, which may have a type that is not known here",
+        &[(
+            "for loop blocks > should report diagnostics when iterating over an un-narrowed async pipe result with empty array fallback",
+            &["no 17:16-33 2488 (x | async) || []"],
+        )],
     ),
     (
         "Several components on one element are not reported",
@@ -841,16 +682,10 @@ const KNOWN: &[(&str, &[Known])] = &[
     ),
     (
         "Mistakes in the syntax of a template are not all reported",
-        &[
-            (
-                "ngtsc @defer block > @Component.deferredImports > block-specific deferredImports mapping > should disallow quoted block names in deferred blocks",
-                &["no 5:13-26 NG5002 name 'blockA'", "no 8:13-26 NG5002 name \"blockB\""],
-            ),
-            (
-                "initializer-based input() API > initializer-based model() API > should report if a signal getter is invoked in a two-way binding",
-                &["no 12:23-42 NG5002 [(value)]=\"value()\""],
-            ),
-        ],
+        &[(
+            "initializer-based input() API > initializer-based model() API > should report if a signal getter is invoked in a two-way binding",
+            &["no 12:23-42 NG5002 [(value)]=\"value()\""],
+        )],
     ),
     (
         "A class that is not exported is not known to templates",
@@ -884,10 +719,6 @@ const KNOWN: &[(&str, &[Known])] = &[
                 "no 18:24-25 2554 2",
             ],
         )],
-    ),
-    (
-        "A variable that is declared twice in an attribute is not reported",
-        &[("should detect a duplicate variable declaration", &["no 8:34-47 NG8006 let i = index"])],
     ),
     (
         "An input that is `readonly` has the type of its first value, `false` and not `boolean`",
