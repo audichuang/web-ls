@@ -6,6 +6,8 @@
 //! `user-list.html` belongs to `UserList` in `user-list.ts`, `user-list.component.html` to `UserListComponent` in
 //! `user-list.component.ts`. Otherwise every expression has the type `any`.
 
+mod pipe_bar;
+
 use std::fmt::Write as _;
 use std::ops::Range;
 
@@ -19,6 +21,7 @@ use crate::code::{Code, Edit, Piece, Span};
 use crate::expression::{camelize, capitalize, closers_with, is_identifier, quoted};
 use crate::scope::free_names;
 use crate::{Output, with_syntax_tree};
+pub use pipe_bar::is_before_pipe_name;
 use web_syntax::script::angular_pattern_end;
 
 const HELPERS: &str = "\
@@ -511,12 +514,7 @@ impl<'a> Parser<'a> {
 
     fn block(&mut self, result: &mut Vec<Node>) {
         let rest = self.rest();
-        // Longer names first: `else if` starts with `else`.
-        let name = BLOCKS.iter().copied().find(|name| {
-            rest.strip_prefix(name)
-                .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric()))
-        });
-        let Some(name) = name else {
+        let Some(name) = block_name(rest) else {
             return;
         };
         let start = self.pos;
@@ -641,6 +639,14 @@ impl<'a> Parser<'a> {
             result.push((name, Some(value)));
         }
     }
+}
+
+/// The name of the block that the text after `@` starts.
+fn block_name(text: &str) -> Option<&'static str> {
+    // Longer names first: `else if` starts with `else`.
+    BLOCKS.iter().copied().find(|name| {
+        text.strip_prefix(name).is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric()))
+    })
 }
 
 fn is_tag_end(c: char) -> bool {
