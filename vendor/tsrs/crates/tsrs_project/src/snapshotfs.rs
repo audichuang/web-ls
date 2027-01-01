@@ -1163,6 +1163,8 @@ pub struct SourceFS {
     // The file system that the first of the cloned programs was built with. What they share, such as the module
     // resolver, keeps using it. Not in Go.
     first: OnceLock<Arc<SourceFS>>,
+    // tsrs-only: and its missing directories. Go loses them, so what is installed after an edit is not found.
+    inherited_missing_directories: OnceLock<Option<Arc<SyncSet<Path>>>>,
     source: Arc<dyn FileSource>,
     // `freeze` replaces the builder with the finished snapshot's file system. The builder stays referenced, emptied
     // by `SnapshotFSBuilder::release`.
@@ -1187,6 +1189,7 @@ pub(crate) fn new_source_fs(
         seen_files,
         inherited_seen_files: OnceLock::new(),
         first: OnceLock::new(),
+        inherited_missing_directories: OnceLock::new(),
         source,
         frozen_source: OnceLock::new(),
     }
@@ -1250,6 +1253,7 @@ impl SourceFS {
     /// Takes over what the program that this one is a clone of has seen.
     pub(crate) fn inherit(&self, older: &Arc<SourceFS>) {
         self.set_seen_files(older.seen_files());
+        let _ = self.inherited_missing_directories.set(older.missing_directories_ref().cloned());
         let _ = self.first.set(Arc::clone(older.first.get().unwrap_or(older)));
     }
 
@@ -1258,6 +1262,10 @@ impl SourceFS {
             self.inherited_seen_files.set(seen_files).is_ok(),
             "set_seen_files can only be called once"
         );
+    }
+
+    fn missing_directories_ref(&self) -> Option<&Arc<SyncSet<Path>>> {
+        self.inherited_missing_directories.get().unwrap_or(&self.missing_directories).as_ref()
     }
 
     // snapshotfs.go:792
@@ -1304,7 +1312,7 @@ impl SourceFS {
         if self.seen_files_ref().is_some_and(|s| s.load(path).is_some()) {
             return true;
         }
-        if let Some(missing_directories) = &self.missing_directories
+        if let Some(missing_directories) = self.missing_directories_ref()
             && !missing_directories.is_empty()
         {
             let mut path = path.clone();
@@ -1381,7 +1389,7 @@ impl FS for SourceFS {
         let exists = self.with_source(|source| source.fs().directory_exists(path));
         if !exists
             && self.is_tracking()
-            && let Some(missing_directories) = &self.missing_directories
+            && let Some(missing_directories) = self.missing_directories_ref()
         {
             missing_directories.add((self.to_path)(path));
         }
