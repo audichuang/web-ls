@@ -1487,6 +1487,14 @@ impl Session {
             old_snapshot.deref();
             let content_mapper_timings = self.take_content_mapper_timing_delta();
             drop(guard);
+            // tsrs-only: automatic imports can have read other configs.
+            if self.options.watch_enabled
+                && !Arc::ptr_eq(&old_snapshot.config_file_registry, &new_snapshot.config_file_registry)
+                && let Err(err) = self.update_watches(&old_snapshot, new_snapshot)
+                && self.options.logging_enabled
+            {
+                self.logger.log(&err);
+            }
             if self.options.logging_enabled {
                 self.logger.logf(format_args!(
                     "Adopted snapshot {} (parent {}) as current session snapshot (replacing {})",

@@ -143,7 +143,10 @@ impl RegistryCloneHost for AutoImportRegistryCloneHost {
         let [old, new] = &self.config_file_registries;
         // A config that waits for its files to be listed again does not change with the next file.
         has_new_files
-            && new.configs.values().any(|config| config.pending_reload != PendingReload::None)
+            && new.configs.values().any(|config| {
+                // One that others only extend is never read on its own.
+                config.command_line.is_some() && config.pending_reload != PendingReload::None
+            })
             || !Arc::ptr_eq(old, new)
             && old.configs.iter().any(|(path, old)| {
                 new.configs.get(path).is_some_and(|new| {

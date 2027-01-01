@@ -294,9 +294,12 @@ impl ConfigFileRegistryBuilder {
 
     // configfileregistrybuilder.go:217
     fn update_root_files_watch(&self, file_name: &str, entry: &mut ConfigFileEntry) {
-        let Some(root_files_watch) = &entry.root_files_watch else {
-            return;
-        };
+        // tsrs-only: a config that another one extends can also be read on its own, and then has files to follow.
+        let root_files_watch = entry.root_files_watch.take().unwrap_or_else(|| {
+            new_config_file_entry(self.has_relative_pattern_capability, file_name)
+                .root_files_watch
+                .unwrap()
+        });
 
         let mut ignored = FxHashSet::default();
         let mut globs: Vec<String> = Vec::new();

@@ -1292,10 +1292,13 @@ impl ProjectCollectionBuilder {
             self.solution_siblings(vec![project.clone()], ProjectLoadKind::Create, false, logger);
         let mut file_names: Vec<String> = Vec::new();
         for (_, path, config) in solutions.into_iter().flat_map(|(_, siblings, _)| siblings) {
-            let files = config.file_names_by_path();
-            let has_all = !own.is_empty() && own.keys().all(|path| files.contains_key(path));
-            if path != project.config_file_path && has_all {
-                file_names.extend(self.config_file_registry_builder.file_names(&path, config));
+            if path == project.config_file_path || own.is_empty() {
+                continue;
+            }
+            let files = self.config_file_registry_builder.file_names(&path, config);
+            let paths: FxHashSet<Path> = files.iter().map(|name| (self.to_path)(name)).collect();
+            if own.keys().all(|path| paths.contains(path)) {
+                file_names.extend(files);
             }
         }
         Some((ProjectID(project.id().0), file_names))
