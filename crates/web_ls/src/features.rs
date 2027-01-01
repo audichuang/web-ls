@@ -82,14 +82,6 @@ impl Workspace {
         position: lsproto::Position,
     ) -> lsproto::DefinitionResponse {
         let offset = document.offset(position);
-        let angular = || {
-            self.pipe_definition(document, offset)
-                .or_else(|| self.library_definition(document, offset))
-        };
-        if let Some(pipe) = angular() {
-            let locations = Some(vec![pipe]);
-            return lsproto::DefinitionResponse { locations, ..Default::default() };
-        }
         let named = self.paths(document).into_iter().find(|(span, _)| span.touches(offset));
         let locations = if let Some((_, path)) = named {
             vec![lsproto::Location {

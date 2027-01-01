@@ -388,7 +388,7 @@ impl Reader<'_> {
         let of = name(class);
         let mut result = Members {
             inputs: class.inputs.clone(),
-            outputs: class.outputs.iter().map(|name| (name.clone(), false)).collect(),
+            outputs: class.outputs.iter().map(|(public, _)| (public.clone(), false)).collect(),
             has_other_outputs: class.has_open_outputs,
             required: class.required.iter().map(|name| (name.clone(), of.clone())).collect(),
             exported: class.exported.iter().flatten().map(|name| (name.clone(), false)).collect(),

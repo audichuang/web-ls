@@ -176,7 +176,9 @@ impl WebExtension {
             if is_plain_script(path) { script() } else { workspace.document(path) }
         };
         let position = match req.method {
-            Method::TEXT_DOCUMENT_DEFINITION
+            Method::TEXT_DOCUMENT_HOVER
+            | Method::TEXT_DOCUMENT_DEFINITION
+            | Method::TEXT_DOCUMENT_TYPE_DEFINITION
             | Method::TEXT_DOCUMENT_REFERENCES
             | Method::TEXT_DOCUMENT_DOCUMENT_HIGHLIGHT
             | Method::TEXT_DOCUMENT_PREPARE_RENAME
@@ -210,22 +212,12 @@ impl WebExtension {
         {
             return None;
         }
-        if req.method == Method::TEXT_DOCUMENT_REFERENCES
-            && workspace.is_angular(&document)
-            && let Some((declaration, class)) =
-                workspace.template_target(&document, document.offset(position))
+        if let Some(answer) = Self::template_name(workspace, &document, position, req) {
+            return Some(answer);
+        }
+        if matches!(req.method, Method::TEXT_DOCUMENT_HOVER | Method::TEXT_DOCUMENT_TYPE_DEFINITION)
         {
-            // Those of the class, with the ones in templates.
-            let mut params = req.unmarshal_params::<lsproto::ReferenceParams>().ok()?;
-            params.text_document.uri = class.uri;
-            params.position = class.range.start;
-            let message = RequestMessage {
-                id: req.id.clone(),
-                method: req.method,
-                params: Some(params.to_json()),
-                ..Default::default()
-            };
-            return Some(Self::with_template_uses(workspace, message, move |_| Some(declaration)));
+            return None;
         }
         let is_rename = matches!(
             req.method,
@@ -246,26 +238,121 @@ impl WebExtension {
         Some(Dispatch::Respond(Box::new(move || workspace.answer(&document, &req))))
     }
 
-    /// Adds the uses in templates to the references of the class of a component, directive or pipe.
+    /// What a name in a template is for has its answers where it is declared.
+    fn template_name(
+        workspace: &Workspace,
+        document: &Document,
+        position: lsproto::Position,
+        req: &RequestMessage,
+    ) -> Option<Dispatch> {
+        let is_answered = matches!(
+            req.method,
+            Method::TEXT_DOCUMENT_HOVER
+                | Method::TEXT_DOCUMENT_DEFINITION
+                | Method::TEXT_DOCUMENT_TYPE_DEFINITION
+                | Method::TEXT_DOCUMENT_REFERENCES
+        );
+        if !is_answered {
+            return None;
+        }
+        let (name, targets) = workspace.template_targets(document, document.offset(position))?;
+        // A method has no type to go to, and Angular goes to the method.
+        let is_pipe = targets.iter().any(angular::Target::is_pipe);
+        if req.method == Method::TEXT_DOCUMENT_DEFINITION
+            || is_pipe && req.method == Method::TEXT_DOCUMENT_TYPE_DEFINITION
+        {
+            let mut locations: Vec<lsproto::Location> = Vec::new();
+            let path = &document.path;
+            for location in targets.iter().flat_map(|own| workspace.target_locations(path, own)) {
+                if !locations.contains(&location) {
+                    locations.push(location);
+                }
+            }
+            if locations.is_empty() {
+                return None;
+            }
+            let response =
+                lsproto::DefinitionResponse { locations: Some(locations), ..Default::default() };
+            return Some(Dispatch::Respond(Box::new(move || Ok(response.to_json()))));
+        }
+        let directive = targets.iter().find(|target| target.is_class()).cloned();
+        let mut target = targets.into_iter().next()?;
+        if req.method == Method::TEXT_DOCUMENT_REFERENCES {
+            target = target.for_references();
+        }
+        let place = workspace.target_locations(&document.path, &target).into_iter().next()?;
+        let Some(Value::Object(mut params)) = req.params.clone() else {
+            return None;
+        };
+        let file = lsproto::TextDocumentIdentifier { uri: place.uri };
+        params.insert("textDocument", file.to_json());
+        params.insert("position", place.range.start.to_json());
+        let message = RequestMessage {
+            id: req.id.clone(),
+            method: req.method,
+            params: Some(Value::Object(params)),
+            ..Default::default()
+        };
+        if req.method == Method::TEXT_DOCUMENT_REFERENCES {
+            return Some(Self::with_template_uses(workspace, message, target));
+        }
+        // `*name` whose value has no type that is declared goes to its directive.
+        let is_structural = document.text[..name.start as usize].ends_with('*');
+        let directive = directive.unwrap_or(target);
+        let class = if is_structural && req.method == Method::TEXT_DOCUMENT_TYPE_DEFINITION {
+            workspace.target_locations(&document.path, &directive)
+        } else {
+            Vec::new()
+        };
+        let range = document.range(name);
+        let restore = move |result: Value| {
+            let is_empty = match &result {
+                Value::Null => true,
+                Value::Array(found) => found.is_empty(),
+                _ => false,
+            };
+            if is_empty && !class.is_empty() {
+                let response =
+                    lsproto::DefinitionResponse { locations: Some(class), ..Default::default() };
+                return response.to_json();
+            }
+            if let Ok(mut response) = lsproto::HoverOrNull::from_json(&result)
+                && let Some(hover) = &mut response.hover
+            {
+                hover.range = Some(range);
+                return response.to_json();
+            }
+            if let Ok(mut response) = lsproto::DefinitionResponse::from_json(&result)
+                && let Some(links) = &mut response.definition_links
+            {
+                for link in links {
+                    link.origin_selection_range = Some(range);
+                }
+                return response.to_json();
+            }
+            result
+        };
+        Some(Dispatch::Redirect(Box::new(message), Some(Box::new(restore))))
+    }
+
+    /// Adds the uses in templates to the references of a component, directive or pipe, or of an input or output.
     fn with_template_uses(
         workspace: &Workspace,
         message: RequestMessage,
-        declaration: impl FnOnce(&Workspace) -> Option<Arc<angular::Declaration>> + Send + 'static,
+        target: angular::Target,
     ) -> Dispatch {
         let workspace = workspace.clone();
         let restore = move |result: Value| {
-            let Some(declaration) = declaration(&workspace) else {
-                return result;
-            };
             let Ok(mut response) = lsproto::ReferencesResponse::from_json(&result) else {
                 return result;
             };
             let locations = response.locations.get_or_insert_default();
-            for own in workspace.template_uses(&declaration) {
-                if !locations.contains(&own) {
-                    locations.push(own);
-                }
-            }
+            let place = |own: &lsproto::Location| {
+                (own.uri.clone(), own.range.start.line, own.range.start.character)
+            };
+            let mut known: FxHashSet<_> = locations.iter().map(place).collect();
+            let uses = workspace.template_uses(&target).into_iter();
+            locations.extend(uses.filter(|own| known.insert(place(own))));
             response.to_json()
         };
         Dispatch::Redirect(Box::new(message), Some(Box::new(restore)))
@@ -283,18 +370,15 @@ impl WebExtension {
         let position = req.unmarshal_params::<lsproto::ReferenceParams>().ok()?.position;
         let text = workspace.index.text(path)?;
         let document = workspace.other_document(path, Arc::clone(&text));
-        let word = word_at(&text, document.offset(position)).to_string();
-        workspace.script_target(path, &text, &word)?;
+        let offset = document.offset(position);
+        let target = workspace.script_target(path, &text, word_at(&text, offset), offset)?;
         let message = RequestMessage {
             id: req.id.clone(),
             method: req.method,
             params: req.params.clone(),
             ..Default::default()
         };
-        let path = path.to_string();
-        Some(Self::with_template_uses(workspace, message, move |workspace| {
-            workspace.script_target(&path, &text, &word)
-        }))
+        Some(Self::with_template_uses(workspace, message, target))
     }
 
     /// What the TypeScript server does with a message about an HTML file: it knows the scripts in it.

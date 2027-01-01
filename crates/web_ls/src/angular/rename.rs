@@ -793,7 +793,7 @@ impl Workspace {
         let is_packaged = available.iter().any(|package| {
             matches!(package.origin, Origin::Package(_))
                 && host.can_have(package)
-                && (package.inputs.iter().chain(&package.outputs).any(|own| own == name)
+                && (package.members.iter().any(|own| own.public == name)
                     || package
                         .selectors
                         .iter()
@@ -1188,11 +1188,7 @@ impl Workspace {
                     let is_shared = |package: &Declaration| {
                         matches!(package.origin, Origin::Package(_))
                             && host.can_have(package)
-                            && (package
-                                .inputs
-                                .iter()
-                                .chain(&package.outputs)
-                                .any(|own| own == name)
+                            && (package.members.iter().any(|own| own.public == name)
                                 || package.selectors.iter().any(|own| {
                                     own.can_be_on(host.tag)
                                         && own.attributes.iter().any(|own| own == name)
