@@ -172,6 +172,24 @@ impl ConfigFileRegistryBuilder {
         }
     }
 
+    // tsrs-only: a config that was read, and did not change since. Files can have been added or deleted.
+    pub(crate) fn read(&self, path: &Path) -> Option<P<ParsedCommandLine>> {
+        let entry = self.configs.load(path)?.value()?;
+        entry.command_line.filter(|_| entry.pending_reload != PendingReload::Full)
+    }
+
+    // tsrs-only: the files of a config as they are now. The config is not replaced, as no old one is freed.
+    pub(crate) fn file_names(&self, path: &Path, config: P<ParsedCommandLine>) -> Vec<String> {
+        let entry = self.configs.load(path).and_then(|entry| entry.value());
+        if entry.is_some_and(|entry| entry.pending_reload == PendingReload::FileNames) {
+            return config
+                .reload_file_names_of_parsed_command_line(&*self.fs)
+                .parsed_config
+                .file_names;
+        }
+        config.file_names().to_vec()
+    }
+
     // configfileregistrybuilder.go:148
     // reloadIfNeeded updates the command line of the config file entry based on its
     // pending reload state. This function should only be called from within the

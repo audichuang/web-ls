@@ -14,6 +14,7 @@ use tsrs_core::{
 };
 use tsrs_core::{CompilerOptions, P, ProjectReference, ScriptKind, get_script_kind_from_file_name};
 use tsrs_diagnostics as diagnostics;
+use tsrs_ls::autoimport::ProjectID;
 use tsrs_ls::lsutil::UserPreferences;
 use tsrs_lsproto as lsproto;
 use tsrs_tsoptions::{Mapper, ParsedCommandLine};
@@ -857,7 +858,7 @@ impl ProjectCollectionBuilder {
                 true
             });
             for (solution, siblings, _) in
-                self.solution_siblings(projects, ProjectLoadKind::Find, logger)
+                self.solution_siblings(projects, ProjectLoadKind::Find, false, logger)
             {
                 retain_configs.add(solution);
                 for (_, path, _) in siblings {
@@ -1185,12 +1186,13 @@ impl ProjectCollectionBuilder {
     // tsrs-only: a `tsconfig.json` without files can list several configs for the same sources, such as those of the
     // application, the tests and the editor. They do not reference each other, so the tree above does not lead from
     // one to the others. Returns the solutions that list some of `projects`, all configs of theirs that can have the same
-    // files, and which of `projects` they list.
+    // files, and which of `projects` they list. Without `needs_file_names`, a config can lack new files.
     #[expect(clippy::type_complexity, reason = "only its two callers take it apart")]
     fn solution_siblings(
         &self,
         projects: Vec<Shared<Project>>,
         load_kind: ProjectLoadKind,
+        needs_file_names: bool,
         logger: &LogTree,
     ) -> Vec<(Path, Vec<(String, Path, P<ParsedCommandLine>)>, Vec<Shared<Project>>)> {
         let nearest_config = |file_name: &str| {
@@ -1199,6 +1201,10 @@ impl ProjectCollectionBuilder {
                 .get_config_file_name_for_file(file_name, &path, logger)
         };
         let acquire = |name: &str, path: &Path| {
+            if !needs_file_names && let Some(config) = self.config_file_registry_builder.read(path)
+            {
+                return Some(config);
+            }
             self.config_file_registry_builder.find_or_acquire_config_for_file(
                 name,
                 path,
@@ -1270,6 +1276,31 @@ impl ProjectCollectionBuilder {
         solutions.into_iter().map(with_siblings).collect()
     }
 
+    // tsrs-only: the files of the sibling configs that have everything that the project of `file_name` starts from, as the one
+    // for the editor does in Nx: TypeScript 6 takes such a config for the file, and so offers to import from all of its
+    // files. Only the configs are read, no program is loaded. None if the project has no config.
+    pub(crate) fn auto_import_siblings(
+        &self,
+        file_name: &str,
+        logger: &LogTree,
+    ) -> Option<(ProjectID, Vec<String>)> {
+        let project =
+            self.find_default_configured_project(file_name, &(self.to_path)(file_name))?.value()?;
+        let config = project.command_line?;
+        let own = config.file_names_by_path();
+        let solutions =
+            self.solution_siblings(vec![project.clone()], ProjectLoadKind::Create, false, logger);
+        let mut file_names: Vec<String> = Vec::new();
+        for (_, path, config) in solutions.into_iter().flat_map(|(_, siblings, _)| siblings) {
+            let files = config.file_names_by_path();
+            let has_all = !own.is_empty() && own.keys().all(|path| files.contains_key(path));
+            if path != project.config_file_path && has_all {
+                file_names.extend(self.config_file_registry_builder.file_names(&path, config));
+            }
+        }
+        Some((ProjectID(project.id().0), file_names))
+    }
+
     // tsrs-only: returns the projects that were not loaded before.
     fn load_solution_siblings(
         &self,
@@ -1286,7 +1317,7 @@ impl ProjectCollectionBuilder {
             true
         });
         for (_, mut siblings, mut loaded) in
-            self.solution_siblings(projects, ProjectLoadKind::Create, logger)
+            self.solution_siblings(projects, ProjectLoadKind::Create, true, logger)
         {
             // The config for the editor often has the files of all others, which are not needed then. A moved file can
             // also change the configs themselves.
