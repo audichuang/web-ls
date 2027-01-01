@@ -1,5 +1,8 @@
 //! Writes a template as TypeScript statements that use its expressions the way Vue does.
 
+use std::sync::LazyLock;
+
+use rustc_hash::FxHashSet;
 use tsrs_spanmap::{Feature, Kind};
 
 use super::template::{Attribute, Element, Node};
@@ -751,5 +754,7 @@ feComposite feConvolveMatrix feDiffuseLighting feDisplacementMap feDistantLight 
 feFuncG feFuncR feGaussianBlur feImage feMerge feMergeNode feMorphology feOffset fePointLight feSpecularLighting \
 feSpotLight feTile feTurbulence filter foreignObject g image line linearGradient marker mask metadata mpath path \
 pattern polygon polyline radialGradient rect set stop svg switch symbol text textPath tspan use view ";
-    ELEMENTS.split_ascii_whitespace().any(|element| element == tag)
+    static SET: LazyLock<FxHashSet<&str>> =
+        LazyLock::new(|| ELEMENTS.split_ascii_whitespace().collect());
+    SET.contains(tag)
 }
