@@ -15,7 +15,7 @@ use web_syntax::Span;
 use web_syntax::css::NodeKind;
 use web_syntax::markup::{self, Element, Language};
 
-use super::{Declaration, Origin, Scope, Scopes, pipes, pipes_in, split, string};
+use super::{Declaration, Origin, Scope, Scopes, is_test, pipes, pipes_in, split, string};
 use crate::document::Document;
 use crate::imports::{Imported, imported};
 use crate::rename::in_inline_template;
@@ -128,10 +128,6 @@ impl Edits {
 enum Part {
     Tag,
     Attribute,
-}
-
-fn is_test(path: &str) -> bool {
-    path.ends_with(".spec.ts")
 }
 
 /// The one that is meant, if there is only one.
@@ -555,13 +551,12 @@ impl Workspace {
     /// What the component of a template has in its scope. That has all classes of a name: the ones that neither the
     /// component nor its module imports are left out here.
     fn available(&self, document: &Document, offset: u32, scope: &Scope) -> Vec<Arc<Declaration>> {
-        let mut available = self.imported(document, scope);
         // A component can use itself.
         let own = if let Some((_, script)) = &document.inline {
             let classes = web_mapper::angular_classes(&document.path, script);
             let class = classes.into_iter().find(|own| own.range.contains(&(offset as usize)));
             class.and_then(|class| {
-                let scripts = self.scripts();
+                let scripts = self.scripts_for(&document.path);
                 let mut declarations = scripts.iter().flat_map(|facts| &facts.declarations);
                 let is_own = |own: &&Arc<Declaration>| {
                     own.class == class.name && *own.file == *document.path
@@ -571,11 +566,17 @@ impl Workspace {
         } else {
             self.component_of(&document.path)
         };
+        let mut available = self.imported(document, scope, own.as_deref());
         available.extend(own);
         available
     }
 
-    fn imported(&self, document: &Document, scope: &Scope) -> Vec<Arc<Declaration>> {
+    fn imported(
+        &self,
+        document: &Document,
+        scope: &Scope,
+        component: Option<&Declaration>,
+    ) -> Vec<Arc<Declaration>> {
         let is_twin = |own: &Declaration, other: &Declaration| {
             own.class == other.class && own.file != other.file
         };
@@ -583,10 +584,11 @@ impl Workspace {
         if !scope.available.iter().any(|own| has_twin(own)) {
             return scope.available.clone();
         }
+        let listed = component.map_or(&[][..], |own| &own.imports);
         let component = if document.inline.is_some() {
             Some(Box::from(&*document.path))
         } else {
-            self.component_of(&document.path).map(|own| own.file.clone())
+            component.map(|own| own.file.clone())
         };
         let text = component.as_ref().and_then(|path| self.index.text(path));
         let (Some(path), Some(text)) = (component, text) else {
@@ -601,7 +603,11 @@ impl Workspace {
             }
         }
         let is_imported = |own: &Declaration| {
-            scripts.iter().any(|path| self.imports_class(path, &own.class, &own.file) == Some(true))
+            // In `imports` of the component, a class of its script hides those of others.
+            own.file == path && listed.contains(&own.class)
+                || scripts
+                    .iter()
+                    .any(|path| self.imports_class(path, &own.class, &own.file) == Some(true))
         };
         let is_other = |own: &Declaration| {
             scope.available.iter().any(|other| is_twin(own, other) && is_imported(other))
@@ -896,6 +902,7 @@ impl Workspace {
             });
             found.ok_or_else(|| refused.clone())
         };
+        let mut meant = Vec::new();
         for own in &owners {
             let script = self.other_document(&own.path, Arc::clone(&own.text));
             let is_chosen = if own.is_test() {
@@ -906,6 +913,7 @@ impl Workspace {
             if !is_chosen {
                 continue;
             }
+            meant.push(own);
             if is_tag && let Some(selector) = &own.class.selector {
                 for at in in_selector(&selector.text, name, Part::Tag) {
                     edits.add(&script, selector.start + at, name, new);
@@ -915,15 +923,22 @@ impl Workspace {
             }
         }
         let is_use = |scopes: &mut Scopes, document: &Document, at: usize| {
-            let Some((class, path)) = chosen else {
+            if chosen.is_none() {
                 return Ok(true);
-            };
+            }
             let available = self.available(document, at as u32, scopes.at(at as u32));
-            only(&available, &is_own).map_or_else(
-                // The components of tests are not known.
-                || if is_test(&document.path) { is_meant(document) } else { Err(refused.clone()) },
-                |own| Ok(own.class == *class && own.file == *path),
-            )
+            let found: Vec<_> = available.into_iter().filter(|own| is_own(own)).collect();
+            let count = found
+                .iter()
+                .filter(|own| meant.iter().any(|known| known.is_in(std::slice::from_ref(own))))
+                .count();
+            match (count, found.len()) {
+                // The modules of tests are not known.
+                (0, 0) if is_test(&document.path) => is_meant(document),
+                (0, 1..) => Ok(false),
+                (1.., len) if count == len => Ok(true),
+                _ => Err(refused.clone()),
+            }
         };
         for document in self.templates_with(name) {
             let text = &*document.text;

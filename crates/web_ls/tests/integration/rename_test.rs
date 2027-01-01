@@ -303,7 +303,7 @@ fn one_name_in_several_applications() {
     );
     let html = "<app-x [size]=\"1\"></app-x>\n";
     let spec = format!(
-        "{HEAD}import {{ Card }} from './card'\n@Component({{ selector: 'app-x', template: '' }})\nclass Fake {{ @Input() size = 2 }}\nconst found = [Card, document.querySelector('app-x')]\n"
+        "{HEAD}import {{ Card }} from './card'\n@Component({{ selector: 'app-x', template: '' }})\nclass Fake {{ @Input() size = 2 }}\n@Component({{ template: '<app-x/>', imports: [Fake] }})\nclass Host {{}}\nconst found = [Card, document.querySelector('app-x')]\n"
     );
     let run = |marked: &str, new_name: &str, spec: &str| {
         let own = angular(&[
@@ -325,6 +325,7 @@ fn one_name_in_several_applications() {
             "a/page.css: app-y.wide { top: 0 }",
             "a/page.html: <app-y [size]=\"1\"></app-y>",
             "a/page.spec.ts: @Component({ selector: 'app-y', template: '' })",
+            "a/page.spec.ts: @Component({ template: '<app-y/>', imports: [Fake] })",
             "a/page.spec.ts: const found = [Card, document.querySelector('app-y')]",
         ]
     );
@@ -711,7 +712,8 @@ fn classes_that_are_imported_or_exported_twice() {
     let page = format!(
         "import {{ Card as Legacy }} from './a'\n{own}@Component({{ imports: [Card], template: '<app-c/*|*/ard/>' }})\nexport class Page {{ previous?: Legacy }}\n"
     );
-    assert!(rename(&angular(&[("a.ts", &own), ("b.ts", &page)]), "app-tile").is_err());
+    let changed = rename(&angular(&[("a.ts", &own), ("b.ts", &page)]), "app-tile").unwrap();
+    assert!(changed.len() == 2 && changed.iter().all(|line| line.starts_with("b.ts")));
     // Two components of a test use one class each.
     let test = "import { Component } from '@angular/core'\nimport { Card as First } from './a'\nimport { Card as Second } from './b'\n@Component({ imports: [First], template: '<app-card/>' })\nclass A {}\n@Component({ imports: [Second], template: '<app-card/>' })\nclass B {}\n";
     let files = [("a.ts", &*first), ("b.ts", &*own), ("both.spec.ts", test)];
@@ -1073,4 +1075,19 @@ fn listeners_of_components_that_an_alias_imports() {
     let second = [("lib/ui/Other.vue", &*other)];
     let refused = run("import Other from '@/ui/Other.vue'", "Other", &second);
     assert!(refused.unwrap_err().contains("Page.vue listens to"));
+}
+
+/// The template of a component in a test has only what that component imports.
+#[test]
+fn names_that_a_component_of_a_test_does_not_have() {
+    let spec = format!(
+        "{HEAD}@Directive({{ selector: '[fancy]' }})\nclass Fancy {{ @Output() click = new EventEmitter<number>(); @Input() wide = 1 }}\n@Component({{ standalone: true, template: '<p fancy (click)=\"1\" [wide]=\"1\"></p>' }})\nclass Alone {{}}\n@Component({{ imports: [Fancy], template: '<b fancy (click)=\"1\" [wide]=\"1\"></b>' }})\nclass Host {{}}\n"
+    );
+    for name in ["click", "wide"] {
+        let at = spec.find(&format!(" {name} =")).unwrap() + 3;
+        let marked = format!("{}/*|*/{}", &spec[..at], &spec[at..]);
+        let changed = rename(&angular(&[("host.spec.ts", &marked)]), "other").unwrap();
+        assert_eq!(changed.len(), 2, "{changed:?}");
+        assert!(changed.iter().any(|line| line.contains("<b fancy")), "{changed:?}");
+    }
 }

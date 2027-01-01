@@ -484,8 +484,22 @@ pub struct Scope {
     pub is_complete: bool,
 }
 
+fn is_test(path: &str) -> bool {
+    path.ends_with(".spec.ts")
+}
+
 impl Workspace {
+    /// What the scripts of the project declare, without those of tests.
     fn scripts(&self) -> Vec<Arc<Facts>> {
+        self.scripts_that(|path| !is_test(path))
+    }
+
+    /// And with the file itself, if that is a test.
+    fn scripts_for(&self, file: &str) -> Vec<Arc<Facts>> {
+        self.scripts_that(|path| !is_test(path) || path == file)
+    }
+
+    fn scripts_that(&self, is_wanted: impl Fn(&str) -> bool) -> Vec<Arc<Facts>> {
         let read = |path: &str| {
             let text = self.index.text(path)?;
             let is_angular =
@@ -498,7 +512,7 @@ impl Workspace {
         let mut known = self.libraries.angular.scripts.lock().unwrap();
         paths
             .into_iter()
-            .filter(|path| !path.ends_with(".spec.ts"))
+            .filter(|path| is_wanted(path))
             .filter_map(|path| known.entry(path).or_insert_with_key(|path| read(path)).clone())
             .collect()
     }
@@ -643,7 +657,7 @@ impl Workspace {
                     .map(|(_, after)| class_after(after))
             })
         };
-        let scripts = self.scripts();
+        let scripts = self.scripts_for(template);
         let installed = self.installed(template);
         let all = || scripts.iter().chain(std::iter::once(&installed.facts));
         let is_own = |declaration: &&Arc<Declaration>| {
