@@ -149,7 +149,8 @@ impl Code {
     }
 
     /// Leaves out the declarations at the start, one on each line up to `end`, that nothing uses: the checker looks at
-    /// all of them after every edit, and some go through the types of the whole DOM.
+    /// all of them after every edit, and some go through the types of the whole DOM. Imports stay: if a file has the same
+    /// ones after an edit, the checker replaces it and keeps the rest of the program.
     #[must_use]
     pub fn without_unused(mut self, end: usize) -> Code {
         let (declarations, code) = self.text.split_at(end);
@@ -157,7 +158,7 @@ impl Code {
         let mut is_kept = vec![false; lines.len()];
         let mut unused: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
         for (i, line) in lines.iter().enumerate() {
-            match names(line).next() {
+            match names(line).next().filter(|_| !line.starts_with("import ")) {
                 Some(name) => unused.entry(name).or_default().push(i),
                 None => is_kept[i] = true,
             }

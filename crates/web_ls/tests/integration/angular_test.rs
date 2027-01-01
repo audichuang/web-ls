@@ -1,4 +1,5 @@
-use tsrs_lsproto::{self as lsproto, Method};
+use tsrs_lsproto::{self as lsproto, Json, Method};
+use web_mapper::Options;
 
 use crate::harness::Project;
 use crate::vue_test::{CONFIG, errors};
@@ -2500,7 +2501,7 @@ export class Row<T> extends BaseRow<T> {{ @Input('rowColumns') columns: string[]
     let template = "<p appTable [source]=\"users\"></p><p appTable appSort [source]=\"users\"></p>
         <p *row=\"let u; columns: ['a']\"></p>";
     let path = format!("/p/{TEMPLATE}");
-    let options = web_mapper::Options(u32::MAX);
+    let options = Options(!Options::CLOSED.0);
     let code = web_mapper::generate(&path, template, options).expect("a template has code").code;
     let source = format!("/*|*/{}\nexport {{}};\n", code.text);
     assert_eq!(source.matches("= __VLS_make<").count(), 3);
@@ -2557,4 +2558,182 @@ export class CardComponent { user = { name: 'a' }; users = [this.user]; save(eve
         ("card.component.html", template),
     ]));
     assert_eq!(found, ["2339 nmae", "2551 usr"]);
+}
+
+/// What the server shows for a file, open or not.
+fn problems_of(project: &Project, uri: &str) -> Vec<String> {
+    let params = format!(r#"{{"textDocument":{{"uri":"{uri}"}}}}"#);
+    let response = project.client.send_raw_request(Method::TEXT_DOCUMENT_DIAGNOSTIC, &params);
+    let response = response.result.expect("the template has an answer");
+    let report = lsproto::DocumentDiagnosticResponse::from_json(&response).unwrap();
+    let items = report.full_document_diagnostic_report.unwrap().items;
+    items.into_iter().filter_map(|item| item.message.string).collect()
+}
+
+/// A template that is not open is translated without its contents, until it is opened or something asks for its uses.
+#[test]
+fn templates_that_are_not_open() {
+    const PROBLEM: &str = "Property 'missing' does not exist on type 'Template'.";
+    let page = pages("templateUrl: './page.html'").replace("count = 1", "cou/*|*/nt = 1");
+    let template = "<p>{{ count }} {{ missing }}</p>";
+    let page_of = |template: &str| page_project(&[("page.html", template), ("page.ts", &page)]);
+    let problems = |project: &Project| problems_of(project, "file:///p/page.html");
+
+    let uses = |project: &Project| {
+        let response: lsproto::ReferencesResponse = project
+            .typed(Method::TEXT_DOCUMENT_REFERENCES, r#","context":{"includeDeclaration":false}"#);
+        project.show(response.locations)
+    };
+    let project = page_of(template);
+    assert_eq!(uses(&project), ["page.html:1:count"]);
+    assert_eq!(problems(&project), [PROBLEM]);
+    project.close();
+
+    // The client can ask about a file that it has not opened, and name it in other ways.
+    for uri in ["file:///p/page.html", "/p/page.html", "file:///p/page%2Ehtml"] {
+        let project = page_of(template);
+        assert_eq!(problems_of(&project, uri), [PROBLEM], "{uri}");
+        project.close();
+    }
+
+    // Closed without saving: the file on disk counts again.
+    let project = page_of(template);
+    project.edit_script("page.html", "<p>{{ count }}</p>");
+    assert_eq!(problems(&project), [] as [String; 0]);
+    project.client.send_notification(
+        lsproto::TEXT_DOCUMENT_DID_CLOSE_INFO,
+        lsproto::DidCloseTextDocumentParams {
+            text_document: lsproto::TextDocumentIdentifier { uri: "file:///p/page.html".into() },
+        },
+    );
+    assert_eq!(problems(&project), [PROBLEM]);
+    project.close();
+
+    let project = page_of("<p>{{ count }} {{ nothing }}</p>");
+    project.edit_script("page.html", template);
+    assert_eq!(problems(&project), [PROBLEM]);
+    assert_eq!(uses(&project), ["page.html:1:count"]);
+    project.close();
+
+    for (template, is_offered) in [(template, false), ("<p></p>", true)] {
+        let project = page_of(template);
+        let actions = project.code_actions("refactor.rewrite", "[]");
+        let found = actions.iter().any(|action| action.title.starts_with("Delete 'count'"));
+        assert_eq!(found, is_offered, "{template}");
+        project.close();
+    }
+}
+
+/// So is one of another project, whether that was loaded before or not.
+#[test]
+fn templates_of_other_projects_that_are_not_open() {
+    let config = CONFIG.replacen('{', r#"{ "references": [{ "path": "../lib" }], "#, 1);
+    let library =
+        CONFIG.replacen("\"compilerOptions\":{", "\"compilerOptions\":{\"composite\":true,", 1);
+    assert_ne!(library, CONFIG);
+    let page = "import { Component } from '@angular/core'
+import { Base } from '../lib/base'
+@Component({ selector: 'app-page', templateUrl: './page.html' })
+export class Page extends Base {}
+";
+    for is_loaded in [false, true] {
+        let project = page_project(&[
+            (
+                "tsconfig.json",
+                r#"{ "files": [], "references": [{ "path": "./lib" }, { "path": "./app" }] }"#,
+            ),
+            ("lib/tsconfig.json", &library),
+            ("lib/base.ts", "export class Base { to/*|*/tal = 1 }"),
+            ("app/tsconfig.json", &config),
+            ("app/page.ts", page),
+            ("app/page.html", "<p>{{ total }}</p>"),
+        ]);
+        if is_loaded {
+            project.edit_script("app/page.ts", page);
+            project.request(Method::TEXT_DOCUMENT_HOVER, "").expect("there is an answer");
+        }
+        let response: lsproto::ReferencesResponse = project
+            .typed(Method::TEXT_DOCUMENT_REFERENCES, r#","context":{"includeDeclaration":false}"#);
+        assert_eq!(project.show(response.locations), ["app/page.html:1:total"], "{is_loaded}");
+        project.close();
+    }
+}
+
+/// The project is not the one that the directory of the template leads to, so a request for the template does not load it.
+#[test]
+fn templates_outside_of_their_project() {
+    let config = CONFIG.replacen('{', r#"{ "files": ["main.ts", "../shared/page.ts"], "#, 1);
+    let project = page_project(&[
+        ("tsconfig.json", r#"{ "files": [] }"#),
+        ("app/tsconfig.json", &config),
+        ("app/main.ts", "/*|*/export {}"),
+        ("shared/page.ts", &pages("templateUrl: './page.html'")),
+        ("shared/page.html", "<p>{{ missing }}</p>"),
+    ]);
+    let found = problems_of(&project, "file:///p/shared/page.html");
+    assert_eq!(found, ["Property 'missing' does not exist on type 'Template'."]);
+    project.close();
+}
+
+/// Translating the templates updates the project after the edit, which here no longer has a file that is open.
+#[test]
+fn files_that_leave_the_project_as_templates_are_translated() {
+    let config = CONFIG.replacen('{', r#"{ "files": ["page.ts"], "#, 1);
+    let page = format!("/*<*/import './other'/*>*/\n{}", pages("templateUrl: './page.html'"));
+    let other = "export const text: number = ''";
+    let mut project = page_project(&[
+        ("tsconfig.json", &config),
+        ("page.ts", &page),
+        ("page.html", "<p>{{ count }}</p>"),
+        ("other.ts", other),
+    ]);
+    project.edit_script("other.ts", other);
+    let expected = ["Type 'string' is not assignable to type 'number'."];
+    assert_eq!(problems_of(&project, "file:///p/other.ts"), expected);
+    project.type_text("");
+    let context = r#","context":{"includeDeclaration":true}"#;
+    project.request(Method::TEXT_DOCUMENT_REFERENCES, context).expect("there is an answer");
+    assert_eq!(problems_of(&project, "file:///p/other.ts"), expected);
+    project.close();
+
+    // Or because the configuration changed.
+    let both = CONFIG.replacen('{', r#"{ "files": ["page.ts", "other.ts"], "#, 1);
+    let project = page_project(&[
+        ("tsconfig.json", &both),
+        ("page.ts", &pages("templateUrl: './page.html'")),
+        ("page.html", "<p>{{ count }}</p>"),
+        ("other.ts", "export const te/*|*/xt: number = ''"),
+    ]);
+    assert_eq!(problems_of(&project, "file:///p/other.ts"), expected);
+    project.change_on_disk("tsconfig.json", Some(&config));
+    project.request(Method::TEXT_DOCUMENT_REFERENCES, context).expect("there is an answer");
+    project.close();
+}
+
+/// With other imports in a file, the whole program is built again, which for a large project took as long as opening it.
+#[test]
+fn imports_of_templates_are_always_the_same() {
+    let imports = |template: &str, options: Options| {
+        let code = web_mapper::generate("/p/a.component.html", template, options).unwrap().code;
+        let parts = code.text.split(['(', ' ']).filter(|part| part.starts_with('"'));
+        let modules = parts.filter_map(|part| part.split('"').nth(1)).map(str::to_string);
+        modules.filter(|name| name.starts_with(['@', '.'])).collect::<Vec<_>>()
+    };
+    let expected = ["@angular/core", "@angular/common", "./a.component.js"];
+    for template in [
+        "",
+        "<p>{{ a | date }}</p>",
+        "<ng-template #b></ng-template><input #c [(ngModel)]=\"a\" />",
+        "<p (animate.enter)=\"a($event)\" (click)=\"a()\"></p>",
+        "<p *ngIf=\"a as b\">{{ b | async | json }}</p>",
+    ] {
+        let found = imports(template, Options(!Options::CLOSED.0));
+        assert_eq!(imports(template, Options(u32::MAX)), found, "{template}");
+        assert_eq!(found, expected, "{template}");
+    }
+    // An event of `@angular/animations` imports that.
+    let template = "<p (@move.done)=\"a($event)\"></p>";
+    let found = imports(template, Options(!Options::CLOSED.0));
+    assert_eq!(imports(template, Options(u32::MAX)), found);
+    assert!(found.iter().any(|name| name == "@angular/animations"));
 }

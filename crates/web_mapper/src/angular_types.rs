@@ -104,6 +104,10 @@ type __VLS_Event<K extends string, M, E, H> = K extends keyof M ? M[K] : true ex
 type __VLS_Open<E, S = never> = E extends { via: infer V } ? [V] extends [never] ? true : never : E extends { open: true } ? true : E extends { parent: any; name: infer Q } ? [__VLS_Parent<E, S | Q>] extends [never] ? true : __VLS_Open<__VLS_Parent<E, S | Q>, S | Q> : never;
 type __VLS_Dom<K extends string> = K extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[K] : K extends keyof HTMLElementDeprecatedTagNameMap ? HTMLElementDeprecatedTagNameMap[K] : HTMLElement;
 type __VLS_Pipe<C> = C extends new (...args: any) => { transform: infer F } ? F : any;
+type __VLS_Written<T> = T extends import(\"@angular/core\").WritableSignal<infer V> ? V : T;
+type __VLS_Target<T> = typeof import(\"@angular/core\") extends { ɵassertType: any } ? T : unknown;
+type __VLS_TemplateRef = import(\"@angular/core\").TemplateRef<any>;
+type __VLS_AnimationEvent = import(\"@angular/core\").AnimationCallbackEvent;
 ";
 
 /// Those that the file with the classes needs, too, for `__VLS_Inputs`.

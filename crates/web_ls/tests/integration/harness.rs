@@ -23,7 +23,7 @@ const INITIALIZE_PARAMS: &str = r#"{
 }"#;
 
 pub struct Project {
-    client: Arc<LSPClient>,
+    pub client: Arc<LSPClient>,
     close: CloseClient,
     fs: Arc<dyn FS>,
     files: Vec<(String, String)>,

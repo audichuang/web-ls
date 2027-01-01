@@ -85,6 +85,13 @@ pub(crate) struct Selection<'a> {
     pub end: u32,
 }
 
+/// Whether `code_actions` can look for uses in the whole program: only when the user asked for a refactoring, not on every
+/// cursor move.
+pub fn searches_program(params: &lsproto::CodeActionParams) -> bool {
+    let only = params.context.only.as_deref().unwrap_or_default();
+    only.iter().any(|only| KINDS.into_iter().any(|kind| only.contains(kind)))
+}
+
 pub fn code_actions(
     ctx: &Context,
     ls: &LanguageService,
