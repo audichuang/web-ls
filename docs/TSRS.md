@@ -24,6 +24,8 @@ They add:
 10. `LanguageService::add_missing_imports`
 11. `tsrs_astnav`: unfinished code gives a token where it stopped the request
 12. moving a file: an import that a mapper generated does not cost the file its other edits
+13. a mapper can translate a file that nothing imports in a short form until it is opened or a request needs all of them
+    (`BuiltinContentMappers::closed`, `Extension::asks_for_closed_files`)
 
 ## Change a patch
 

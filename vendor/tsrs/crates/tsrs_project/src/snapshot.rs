@@ -291,6 +291,8 @@ pub struct SnapshotChange {
     pub(crate) api_request: Option<Arc<APISnapshotRequest>>,
     // cleanFileCache triggers cleaning of cached files not referenced by any open project.
     pub clean_file_cache: bool,
+    /// tsrs-only: see `Session::translate_closed_files`.
+    pub(crate) closed_files: bool,
 }
 
 // ATAStateChange represents a change to a project's ATA state.
@@ -474,7 +476,7 @@ impl Snapshot {
     }
 
     // snapshot.go:252
-    fn to_path(&self, file_name: &str) -> Path {
+    pub(crate) fn to_path(&self, file_name: &str) -> Path {
         (self.host.to_path)(file_name)
     }
 
@@ -770,6 +772,10 @@ impl Snapshot {
             if !change.file_changes.is_empty() {
                 project_collection_builder
                     .did_change_files(&change.file_changes, &logger.fork("DidChangeFiles"));
+            }
+
+            if change.closed_files {
+                project_collection_builder.did_request_closed_files(&logger.fork("DidRequestClosedFiles"));
             }
 
             let mut api_error = None;

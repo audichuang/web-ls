@@ -722,6 +722,8 @@ impl Extension for WebExtension {
             embedded: Some(web_mapper::embedded),
             referenced: Some(web_mapper::referenced),
             options: Some(web_mapper::options),
+            closed: 0,
+            translates_closed: Arc::default(),
         })
     }
 
@@ -862,6 +864,10 @@ impl Extension for WebExtension {
             Some(document) => workspace.answer(&document, &req),
             None => Ok(Value::Null),
         })))
+    }
+
+    fn asks_for_closed_files(&self, _: &RequestMessage, _: &dyn Fn(&str) -> bool) -> bool {
+        false
     }
 
     fn code_actions(

@@ -51,6 +51,14 @@ pub trait Extension: Send + Sync {
     /// Sees every message after initialization, in order, on the dispatch thread.
     fn dispatch(&self, ctx: &Context, req: &RequestMessage) -> Result<Dispatch, Error>;
 
+    /// Whether the answer to a request needs more than the declarations of files that are not open
+    /// (`BuiltinContentMappers::closed`).
+    fn asks_for_closed_files(
+        &self,
+        req: &RequestMessage,
+        is_open: &dyn Fn(&str) -> bool,
+    ) -> bool;
+
     /// Appends actions to the ones the language service found.
     fn code_actions(
         &self,

@@ -1037,7 +1037,14 @@ impl Program {
         let Some(file2) = file2 else {
             return false;
         };
-        file1.parse_options() == file2.parse_options()
+        // tsrs-only: a file that is opened has other `mapper_options` (tsrs_contentmapper builtin.rs).
+        let has_same_options = {
+            let (a, b) = (file1.parse_options(), file2.parse_options());
+            a.file_name == b.file_name
+                && a.path == b.path
+                && a.external_module_indicator_options == b.external_module_indicator_options
+        };
+        has_same_options
             && file1.virtual_file_name() == file2.virtual_file_name()
             && file1.script_kind.get() == file2.script_kind.get()
             && ast::is_external_or_common_js_module(file1)
