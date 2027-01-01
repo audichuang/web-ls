@@ -15,6 +15,7 @@ mod properties;
 mod quick_fixes;
 mod signature;
 mod types;
+mod usage;
 
 use std::ops::DerefMut;
 
