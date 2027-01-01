@@ -668,6 +668,44 @@ fn types_and_members() {
     }
 }
 
+/// Code that is being written lacks parts, or has others in their place.
+#[test]
+fn unfinished_code() {
+    for (kind, title, source, expected) in [
+        // Something else than a string is where the path of an import goes.
+        (
+            "refactor.rewrite",
+            "Convert named",
+            "import { /*|*/g }=> from './b';\ng();\n",
+            Some("import * as module=> from './b';\nmodule.g();\n"),
+        ),
+        (
+            "refactor.rewrite",
+            "Convert named",
+            "import { /*|*/g } from ;\ng();\n",
+            Some("import * as module from ;\nmodule.g();\n"),
+        ),
+        (
+            "refactor.move",
+            "Move to new file",
+            "import { g } from ('./b');\nexport const /*|*/a = 1;\nexport const b = g;\n",
+            Some("import { g } from ('./b');\nexport const b = g;\n"),
+        ),
+        // The new file would need the import.
+        (
+            "refactor.move",
+            "Move to new file",
+            "import { g } from ('./b');\nexport const /*|*/a = g;\nexport const b = 1;\n",
+            None,
+        ),
+    ] {
+        let result = refactor_files(&[("a.ts", source)], kind, title);
+        let text =
+            result.map(|files| files.into_iter().find(|(name, _)| name == "a.ts").unwrap().1);
+        assert_eq!(text.as_deref(), expected, "{source}");
+    }
+}
+
 #[test]
 fn imports_and_exports() {
     let library = "export const a = 1; export type B = 1; export default function c() {}";
