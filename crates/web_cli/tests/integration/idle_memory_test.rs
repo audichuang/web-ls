@@ -134,7 +134,7 @@ fn write_project(directory: &Path, count: usize, text: &str) -> std::path::PathB
 fn a_closed_project_does_not_keep_memory() {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("idle_memory");
     let text = format!("export {{}};\n/* {} */\n", "text ".repeat(200_000));
-    let large = write_project(&root.join("large"), 60, &text);
+    let large = write_project(&root.join("large"), 100, &text);
     let small = write_project(&root.join("small"), 1, "export {};\n");
     let mut server = Server::start(&root);
     server.open(&large);
@@ -149,8 +149,8 @@ fn a_closed_project_does_not_keep_memory() {
     server.diagnose(&small);
     let open = server.memory();
     assert!(
-        open > 120,
-        "the files of the large project have 60 MB of text twice, but {open} MB are in use"
+        (100..180).contains(&open),
+        "the files of the large project have 100 MB of text, but {open} MB are in use"
     );
     server.close(&large);
     // The server cleans its caches after 30 seconds without a change.

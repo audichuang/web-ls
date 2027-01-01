@@ -35,6 +35,8 @@ They add:
     so is what the check of the first project refuses
 19. the text of files that only closed projects had is released 30 seconds after the last change
 20. after that, the threads return the memory that was freed to the system
+21. a region that is freed returns its memory to the system at once, also if regions next to it live on
+22. a parsed file reads the text of its file handle, without a copy
 
 ## Change a patch
 
