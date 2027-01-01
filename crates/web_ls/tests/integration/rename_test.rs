@@ -727,7 +727,13 @@ fn classes_that_are_imported_or_exported_twice() {
     // Two components of a test use one class each.
     let test = "import { Component } from '@angular/core'\nimport { Card as First } from './a'\nimport { Card as Second } from './b'\n@Component({ imports: [First], template: '<app-card/>' })\nclass A {}\n@Component({ imports: [Second], template: '<app-card/>' })\nclass B {}\n";
     let files = [("a.ts", &*first), ("b.ts", &*own), ("both.spec.ts", test)];
-    assert!(rename(&angular(&files), "app-tile").is_err());
+    assert_eq!(
+        rename(&angular(&files), "app-tile").unwrap(),
+        [
+            "a.ts: @Component({ selector: 'app-tile', template: '' })",
+            "both.spec.ts: @Component({ imports: [First], template: '<app-tile/>' })",
+        ]
+    );
     // A path of the project leads to a class that is exported under the name of the other one.
     let modern =
         format!("{}export {{ ModernCard as Card }}\n", card("ModernCard").replace("export ", ""));

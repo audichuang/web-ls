@@ -225,11 +225,18 @@ impl Workspace {
         }
         let text = &*document.text;
         let names = names(document);
+        let (scripts, installed) =
+            (self.scripts_for(&document.path), self.installed(&document.path));
+        let all = All::new(&scripts, &installed);
+        let visible = || Some(self.visible(&all, document, offset, None)?.declarations);
         if let Some(pipe) = names.pipes.iter().map(|own| span(*own)).find(|own| own.touches(offset))
         {
-            let scope = self.angular_scope(document, offset, None);
-            let mut all = scope.available.iter().chain(&scope.importable);
-            let declaration = Arc::clone(all.find(|own| has_pipe_name(own, pipe.text(text)))?);
+            // Of several with the name, Angular takes the last.
+            let is_named = |own: &&Arc<Declaration>| has_pipe_name(own, pipe.text(text));
+            let declaration = visible()?.into_iter().rfind(is_named).cloned().or_else(|| {
+                let scope = self.angular_scope(document, offset, None);
+                scope.importable.iter().find(is_named).cloned()
+            })?;
             return Some((pipe, vec![Target { declaration, member: Some("transform".into()) }]));
         }
         let ends = closing_tags(document);
@@ -242,9 +249,7 @@ impl Workspace {
             let name = host.names.iter().find(|name| span(name.span).touches(offset))?;
             Some((span(name.span), host, Some(name)))
         })?;
-        let (scripts, installed) = (self.scripts(), self.installed(&document.path));
-        let all = All::new(&scripts, &installed);
-        let available = self.visible(&all, document, offset, None)?.declarations;
+        let available = visible()?;
         let targets = match attribute {
             Some(attribute) => all.entries.of_name(&available, host, attribute),
             None => Entries::of_tag(&available, host, name.text(text)),
@@ -260,7 +265,11 @@ impl Workspace {
                 return Vec::new();
             };
             let places = angular_member(&own.file, &text, &own.class, member);
-            let file = self.other_document(&own.file, text);
+            // shortcut: with `preserveSymlinks` the programs have the path of the link; if that is used, ask them.
+            let is_package = own.file.contains("/node_modules/");
+            let path =
+                if is_package { self.index.real_path(&own.file) } else { own.file.to_string() };
+            let file = self.other_document(&path, text);
             places.into_iter().map(|own| file.location(span(own))).collect()
         };
         let found = places(declaration, member.as_deref());
@@ -272,7 +281,7 @@ impl Workspace {
             return places(declaration, None);
         }
         // `inputs: ['name']` can be about a member of a class that it extends.
-        let (scripts, installed) = (self.scripts(), self.installed(path));
+        let (scripts, installed) = (self.scripts_for(&declaration.file), self.installed(path));
         let all = All::new(&scripts, &installed);
         let mut seen: FxHashSet<usize> = FxHashSet::default();
         let mut queue = all.entries.classes(&declaration.parent);
@@ -312,7 +321,7 @@ impl Workspace {
             None => return None,
         };
         let is_imported = member.is_none() && imports(text).iter().any(|(name, _)| *name == word);
-        let scripts = self.scripts();
+        let scripts = self.scripts_for(path);
         let mut declarations = scripts.iter().flat_map(|facts| &facts.declarations);
         let is_wanted =
             |own: &&Arc<Declaration>| own.class == class && (*own.file == *path || is_imported);
@@ -360,13 +369,19 @@ impl Workspace {
                 |name: &&str| memchr::memmem::find(text.as_bytes(), name.as_bytes()).is_some();
             written.iter().any(has)
         };
+        let tests = self.scripts_that(|path| {
+            super::is_test(path) && self.index.text(path).is_some_and(|text| is_used(&text))
+        });
+        let with_tests = [&*scripts, &*tests].concat();
         let mut found = Vec::new();
         let templates = self.index.files_with_extension(".html");
         let templates = templates.iter().filter_map(|path| {
             let text = self.index.text(path).filter(|text| is_used(text))?;
             self.document_with_text(path, text).filter(|document| self.is_angular(document))
         });
-        let inline = all()
+        let inline = with_tests
+            .iter()
+            .flat_map(|facts| &facts.declarations)
             .filter(|own| own.is_component)
             .map(|own| &*own.file)
             .collect::<std::collections::BTreeSet<&str>>()
@@ -380,7 +395,7 @@ impl Workspace {
             documents.map(|document| (self.installed(&document.path), document)).collect();
         // What there is to look in is the same for all templates of a package.
         for group in documents.chunk_by(|(a, _), (b, _)| Arc::ptr_eq(a, b)) {
-            let all = All::new(&scripts, &group[0].0);
+            let all = All::new(&with_tests, &group[0].0);
             for (_, document) in group {
                 let uses = self.uses(&all, document, target, &names);
                 found.extend(uses.into_iter().map(|span| document.location(span)));

@@ -6,6 +6,7 @@ mod angular_html_test;
 mod angular_import_fix_test;
 mod angular_inputs_test;
 mod angular_member_test;
+mod angular_navigation_test;
 mod angular_options_test;
 mod angular_reference_test;
 mod angular_scope_test;

@@ -353,3 +353,145 @@ export class Heir extends Base {
         assert_eq!(with(kid, template), expected, "{template}");
     }
 }
+
+/// What the template of a test uses is what its component imports, not all that has the selector.
+#[test]
+fn templates_of_tests_use_their_imports() {
+    let page =
+        "import { Component, Directive, EventEmitter, Input, Output, Pipe } from '@angular/core'
+@Component({ selector: 'app-kid', template: '' })
+export class Kid { @Input() num = 1; @Output() picked = new EventEmitter<number>() }
+@Directive({ selector: '[appTip]' })
+export class Tip { @Input() appTip = 1 }
+@Pipe({ name: 'shout' })
+export class ShoutPipe { transform(value: string): number { return 1 } }
+";
+    let config =
+        CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
+    let core = format!("{DECLARATIONS}\nexport declare function NgModule(options: any): any\n");
+    let check = |prefix: &str, imports: &str, template: &str| {
+        let spec = format!(
+            "/*|*/import {{ Component, Directive, EventEmitter, Input, NgModule, Output, Pipe }} from '@angular/core'
+import {{ Kid, ShoutPipe, Tip }} from './kid'
+@Component({{ selector: 'app-kid', template: '' }})
+{prefix}class KidStub {{ @Input() num = ''; @Output() picked = new EventEmitter<string>() }}
+@Directive({{ selector: '[appTip]' }})
+{prefix}class TipStub {{ @Input() appTip = '' }}
+@Pipe({{ name: 'shout' }})
+{prefix}class ShoutStub {{ transform(value: number): string {{ return '' }} }}
+const STUBS = [KidStub, TipStub]
+@NgModule({{ exports: [KidStub] }})
+class Stubs {{}}
+@Component({{ {imports}template: `{template}` }})
+export class Host {{ text = ''; num = 1 }}
+"
+        );
+        let mut found = errors(Project::new(&[
+            ("node_modules/@angular/core/index.d.ts", &core),
+            ("tsconfig.json", &config),
+            ("kid.ts", page),
+            ("kid.spec.ts", &spec),
+        ]));
+        found.retain(|error| !error.starts_with("1240 "));
+        found
+    };
+    let none: [&str; 0] = [];
+    let (real, stub) =
+        ("imports: [Kid, ShoutPipe, Tip], ", "imports: [KidStub, ShoutStub, TipStub], ");
+    let of_stub = "<app-kid [num]=\"text\" (picked)=\"text = $event\" /><p [appTip]=\"text\"></p><p *appTip=\"text\"></p>{{ (num | shout).length }}";
+    let of_real = "<app-kid [num]=\"num\" (picked)=\"num = $event\" /><p [appTip]=\"num\"></p><p *appTip=\"num\"></p>{{ (text | shout).toFixed() }}";
+    for prefix in ["", "export "] {
+        assert_eq!(check(prefix, stub, of_stub), none, "{prefix}");
+        assert_eq!(check(prefix, real, of_real), none, "{prefix}");
+        // The test bed can say what it uses.
+        assert_eq!(check(prefix, "standalone: false, ", of_stub), none, "{prefix}");
+        for imports in ["imports: STUBS, ", "imports: [Stubs], "] {
+            assert_eq!(
+                check(prefix, imports, "<app-kid [num]=\"text\" />"),
+                none,
+                "{prefix}{imports}"
+            );
+        }
+        assert_eq!(
+            check(
+                prefix,
+                real,
+                "<app-kid [num]=\"text\" (picked)=\"text = $event\" /><p [appTip]=\"text\"></p>"
+            ),
+            ["2345 text", "2322 text", "2345 text"],
+            "{prefix}"
+        );
+    }
+    assert_eq!(
+        check(
+            "export ",
+            stub,
+            "<app-kid [num]=\"num\" (picked)=\"num = $event\" /><p [appTip]=\"num\"></p>{{ text | shout }}"
+        ),
+        ["2345 num", "2322 num", "2345 num", "2345 text"]
+    );
+}
+
+/// What decides whether the class of a test or that of the project is on an element.
+#[test]
+fn stubs_only_replace_what_they_stand_in_for() {
+    let kid = "import { Component, Directive, Input } from '@angular/core'
+@Component({ selector: 'app-kid[real]', template: '' })
+export class Real { @Input() num = 1 }
+@Component({ selector: 'app-one', template: '' })
+export class One { @Input() num = 1 }
+@Directive({ selector: '[mark]' })
+export class Mark { @Input() mark = 1 }
+";
+    let core = format!("{DECLARATIONS}\nexport declare function NgModule(options: any): any\n");
+    let config =
+        CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
+    for (host, template, expected) in [
+        (
+            "@Component({ imports: [Real], TEMPLATE }) export default class Host",
+            "<app-kid real [num]=\"num\" />",
+            vec![],
+        ),
+        (
+            "@Component({ standalone: false, TEMPLATE }) export class Host",
+            "<app-kid real [num]=\"num\" />",
+            vec![],
+        ),
+        (
+            "@Component({ imports: [Mark, MarkStub], TEMPLATE }) export class Host",
+            "<p off class=\"wide\" [mark]=\"text\"></p>",
+            vec!["2345 text"],
+        ),
+        // Without the prefix it is an element of the browser.
+        ("@Component({ TEMPLATE }) export class Host", "<svg:rect /><app-one />", vec![]),
+        (
+            "@Component({ imports: [One, Extra], TEMPLATE }) export class Host",
+            "<app-one extra [num]=\"text\" />",
+            vec!["2345 text"],
+        ),
+    ] {
+        let host = host.replace("TEMPLATE", &format!("template: `{template}`"));
+        let spec = format!(
+            "/*|*/import {{ Component, Directive, Input, NgModule }} from '@angular/core'
+import {{ Mark, One, Real }} from './kid'
+@Component({{ selector: 'app-kid', template: '' }})
+export class KidStub {{ @Input() num = '' }}
+@Directive({{ selector: '[mark]:not([off]),.wide' }})
+export class MarkStub {{}}
+@Directive({{ selector: 'app-one[extra]' }})
+export class Extra {{ @Input() num = '' }}
+{host} {{ text = ''; num = 1 }}
+@NgModule({{ declarations: [Host], imports: [Real] }})
+export class HostModule {{}}
+"
+        );
+        let mut found = errors(Project::new(&[
+            ("node_modules/@angular/core/index.d.ts", &core),
+            ("tsconfig.json", &config),
+            ("kid.ts", kid),
+            ("kid.spec.ts", &spec),
+        ]));
+        found.retain(|error| !error.starts_with("1240 "));
+        assert_eq!(found, expected, "{template}");
+    }
+}

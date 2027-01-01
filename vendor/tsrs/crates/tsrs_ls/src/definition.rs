@@ -729,7 +729,13 @@ fn get_type_of_symbol_at_location(c: &mut Checker, symbol: P<Symbol>, node: P<No
     {
         let sigs = c.get_call_signatures(t);
         if sigs.len() == 1 {
-            return c.get_return_type_of_signature_exported(sigs[0]);
+            let returned = c.get_return_type_of_signature_exported(sigs[0]);
+            // `void` leads nowhere. TypeScript 6 goes to the function then.
+            if !get_declarations_from_type(returned).is_empty()
+                || c.get_first_type_argument_from_known_type(returned).is_some()
+            {
+                return returned;
+            }
         }
     }
     t

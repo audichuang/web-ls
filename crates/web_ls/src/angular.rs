@@ -337,6 +337,10 @@ pub fn is_commented(text: &str, at: usize) -> bool {
             .is_some_and(|(before, comment)| !comment.contains("*/") && is_start(before))
 }
 
+fn is_test(path: &str) -> bool {
+    path.ends_with(".spec.ts")
+}
+
 fn class_after(text: &str) -> &str {
     text.split_once("class ").map_or("", |(_, rest)| identifier(rest.trim_start()))
 }
@@ -437,7 +441,8 @@ impl<'a> Entries<'a> {
     /// name in the same package or in the project.
     fn find(&self, link: &Link) -> Vec<&Entry<'a>> {
         let exact = self.find_in_file(link);
-        if !exact.is_empty() {
+        // Another name for a stub in the file of a test is none for a class elsewhere.
+        if !exact.is_empty() || link.is_own && link.module.strip_suffix(".spec").is_some() {
             return exact;
         }
         let named = self.by_name.get(&*link.local).map_or(&[][..], |own| own).iter();
@@ -448,7 +453,7 @@ impl<'a> Entries<'a> {
         };
         let is_of = |own: &&Entry, package: Option<&str>| match own.origin().0 {
             Origin::Package(name) => package == Some(&**name),
-            Origin::File(_) => package.is_none(),
+            Origin::File(path) => package.is_none() && !is_test(path),
         };
         let of_package: Vec<_> = named.clone().filter(|own| is_of(own, package)).collect();
         // `@app/card` can be a path of the project.
@@ -649,7 +654,17 @@ impl Scope {
 }
 
 impl Workspace {
+    /// Those of tests are only for their own templates: a stub often has the selector of what it stands in for.
     fn scripts(&self) -> Vec<Arc<Facts>> {
+        self.scripts_that(|path| !is_test(path))
+    }
+
+    /// And with the file itself, if that is a test.
+    fn scripts_for(&self, file: &str) -> Vec<Arc<Facts>> {
+        self.scripts_that(|path| !is_test(path) || path == file)
+    }
+
+    fn scripts_that(&self, is_wanted: impl Fn(&str) -> bool) -> Vec<Arc<Facts>> {
         let read = |path: &str| {
             let text = self.index.text(path)?;
             // Other files can lead to those that have it.
@@ -669,7 +684,7 @@ impl Workspace {
         let mut known = self.libraries.angular.scripts.lock().unwrap();
         paths
             .into_iter()
-            .filter(|path| !path.ends_with(".spec.ts"))
+            .filter(|path| is_wanted(path))
             .filter_map(|path| known.entry(path).or_insert_with_key(|path| read(path)).clone())
             .collect()
     }
@@ -794,7 +809,7 @@ impl Workspace {
         offset: u32,
         program: Option<&'static Program>,
     ) -> Scope {
-        let scripts = self.scripts();
+        let scripts = self.scripts_for(&document.path);
         let installed = self.installed(&document.path);
         let all = All::new(&scripts, &installed);
         let Some(visible) = self.visible(&all, document, offset, program) else {
@@ -918,6 +933,20 @@ impl Workspace {
         }
         // In the order of the imports: the last of them came first.
         declarations.reverse();
+        // The test bed can say what a component of a test uses, as `web_mapper::angular::own_classes` has it.
+        if let Origin::File(path) = &own.origin
+            && is_test(path)
+            && !is_standalone
+            && own.imports.is_empty()
+            && owners.is_empty()
+        {
+            let of_file = all.scripts.iter().flat_map(|facts| &facts.declarations);
+            for found in of_file.filter(|found| found.file == own.file) {
+                if seen.insert(Arc::as_ptr(found).addr()) {
+                    declarations.push(found);
+                }
+            }
+        }
         // A template can use the component that it is of.
         if is_standalone
             && let Some(own) = all.entries.find_own(&own)

@@ -127,10 +127,10 @@ type __VLS_Told<E, I, M, A> = E extends { listed: infer L } ? M extends L & keyo
 type __VLS_Inputs<E, I> = { [P in __VLS_Names<E> & string]: __VLS_Told<E, I, __VLS_Of<E, \"inputs\", P>, __VLS_InstanceOf<E>> };
 ";
 
-/// What an element needs, besides what a selector says, for the classes of a test: only templates in the same file have
-/// them. Often they stand in for one of the project that has the same selector.
-pub fn own_token(file_name: &str) -> Option<String> {
-    file_name.ends_with(".spec.ts").then(|| format!(".{}", tspath::get_base_file_name(file_name)))
+/// The global interface with only this class, if its file is a test: only templates in the same file can have it. Often it
+/// stands in for one of the project that has the same selector.
+pub fn own_interface(file_name: &str, class: &str) -> Option<String> {
+    file_name.ends_with(".spec.ts").then(|| interface("Own", &format!("{file_name}#{class}")))
 }
 
 /// The type a template has for a selector. A name that is not declared would be slower: the checker compares it to every
@@ -526,13 +526,10 @@ fn decorated(file: P<SourceFile>, module: &str, options: Options, code: &mut Cod
                     let is_component = decorator == "Component";
                     let exported = text("exportAs").map_or_else(Vec::new, export_names);
                     let interfaces = match text("selector") {
-                        Some(selector) => {
-                            let mut selectors = parse(selector);
-                            for selector in &mut selectors {
-                                selector.tokens.extend(own_token(file.file_name()));
-                            }
-                            interfaces_of(&selectors, is_component)
-                        }
+                        Some(selector) => match own_interface(file.file_name(), name.text()) {
+                            Some(own) => vec![(own, Vec::new())],
+                            None => interfaces_of(&parse(selector), is_component),
+                        },
                         // It can be on any element.
                         None if options.is_some_and(|own| property(own, "selector").is_some()) => {
                             exports_of("Plain", &["all"], &[])
@@ -552,15 +549,13 @@ fn decorated(file: P<SourceFile>, module: &str, options: Options, code: &mut Cod
                         parent: parent(file, class, &is_directive),
                     }
                 }
-                // One of a test would hide the type of the project's that has the same name.
                 "Pipe" => Class {
                     name,
                     interfaces: text("name")
-                        .map(|name| match own_token(file.file_name()) {
-                            Some(own) => interface("Pipe", &format!("{name}{own}")),
-                            None => interface("Pipe", name),
+                        .map(|pipe| {
+                            let own = own_interface(file.file_name(), name.text());
+                            (own.unwrap_or_else(|| interface("Pipe", pipe)), Vec::new())
                         })
-                        .map(|interface| (interface, Vec::new()))
                         .into_iter()
                         .collect(),
                     types,
