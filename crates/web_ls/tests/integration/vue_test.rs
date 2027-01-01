@@ -651,3 +651,25 @@ fn global_components_without_index_signatures() {
     let files = [VUE, ("tsconfig.json", config.as_str()), ("App.vue", &source)];
     assert_eq!(errors(Project::new(&files)), Vec::<String>::new());
 }
+
+#[test]
+fn components_that_are_functions() {
+    for (template, expected) in [
+        (
+            "<component :is=\"icon\" title=\"a\" /><component :is=\"icon\" /><icon title=\"a\" />",
+            vec![],
+        ),
+        ("<component :is=\"() => 'a'\" title=\"a\" />", vec![]),
+        ("<component :is=\"sized\" :size=\"1\" />", vec![]),
+        ("<component :is=\"sized\" size=\"a\" />", vec!["2322 size"]),
+        ("<component :is=\"sized\" />", vec!["2741 component"]),
+        ("<sized size=\"a\" />", vec!["2322 size"]),
+        ("<component :is=\"Child\" :title=\"1\" />", vec!["2322 title"]),
+        ("<component :is=\"icon\" :title=\"nope\" />", vec!["2339 nope"]),
+    ] {
+        let script = "import Child from './Child.vue'\nconst icon = () => 'a'\nconst sized = (props: { size: number \
+                      }) => props.size";
+        let source = in_template(script, template);
+        assert_eq!(problems(&[("App.vue", &source), ("Child.vue", CHILD)]), expected, "{template}");
+    }
+}
