@@ -140,6 +140,17 @@ impl Edits {
         edits.is_some_and(|edits| edits.iter().any(|edit| edit.range.start == start))
     }
 
+    fn has_in(&self, document: &Document, span: Span) -> bool {
+        let range = document.range(span);
+        let key = |position: lsproto::Position| (position.line, position.character);
+        let edits = self.0.get(&document.uri());
+        edits.is_some_and(|edits| {
+            edits.iter().any(|edit| {
+                key(range.start) <= key(edit.range.start) && key(edit.range.end) <= key(range.end)
+            })
+        })
+    }
+
     fn remove(&mut self, document: &Document, start: usize) {
         let start = document.range(Span::new(start, start)).start;
         if let Some(edits) = self.0.get_mut(&document.uri()) {
@@ -1380,6 +1391,11 @@ impl Workspace {
             let script = self.other_document(&own.path, Arc::clone(&own.text));
             for host in &own.class.host {
                 let code = &*host.code.text;
+                // The language service knows the names in bindings that are translated.
+                let start = host.code.start;
+                if edits.has_in(&script, Span::new(start, start + code.len())) {
+                    continue;
+                }
                 let has_name = words(code, name).next().is_some();
                 // The parameter of a function can have the name, too.
                 if has_name && (!host.is_plain || code.contains(['`', '\\']) || code.contains("=>"))

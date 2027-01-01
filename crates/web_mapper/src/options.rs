@@ -43,6 +43,8 @@ impl Options {
     pub const CHAINS: Options = Options(1 << 12);
     /// So is `a?.b.c`, which does not look for `c` without an `a`.
     pub const WHOLE_CHAINS: Options = Options(1 << 13);
+    /// The bindings of the element that a component or directive is on are checked, too.
+    pub const HOST: Options = Options(1 << 14);
 
     pub fn has(self, option: Options) -> bool {
         self.0 & option.0 != 0
@@ -74,6 +76,11 @@ impl Options {
             (Self::FULL, is_full),
             (Self::PRIVATE, version.is_none_or(|version| version < (22, 2, 0))),
             (Self::CHAINS, version.is_none_or(|version| version >= (22, 0, 0))),
+            (
+                Self::HOST,
+                option("typeCheckHostBindings")
+                    .unwrap_or_else(|| version.is_some_and(|version| version >= (21, 0, 0))),
+            ),
             (Self::WHOLE_CHAINS, version.is_none_or(|version| version >= (22, 1, 2))),
         ];
         Options(all.iter().filter(|(_, is_on)| *is_on).fold(0, |bits, (option, _)| bits | option.0))

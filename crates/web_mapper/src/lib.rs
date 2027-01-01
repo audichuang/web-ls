@@ -33,6 +33,7 @@ use tsrs_core::arena::Region;
 use tsrs_core::{Locale, P, ScriptKind, TextRange, tspath};
 use tsrs_spanmap::{Feature, Kind};
 
+pub use angular::host::{expressions as host_expressions, shorthands as host_shorthands};
 pub use angular::{
     Problem, TemplateElement, TemplateNames, inline_templates, problems, template_names,
 };
@@ -210,11 +211,12 @@ pub fn angular_classes(path: &str, text: &str) -> Vec<angular_names::Class> {
     })
 }
 
-/// Translates the templates in the file's Angular components.
+/// Translates the templates and host bindings in the file's Angular components.
 pub fn embedded(file: P<SourceFile>, options: u32) -> Vec<MappedResult> {
     let options = Options(options);
-    let templates = angular::inline(file, options);
-    angular_types::declarations(file, options).into_iter().chain(templates).map(mapped).collect()
+    let own = angular_types::declarations(file, options).into_iter();
+    let own = own.chain(angular::host::generate(file, options));
+    own.chain(angular::inline(file, options)).map(mapped).collect()
 }
 
 /// What is written like an expression in the templates of a file, which is one or a module, and is only text for Angular, as
