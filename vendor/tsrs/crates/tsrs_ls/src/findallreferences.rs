@@ -823,6 +823,20 @@ pub fn is_definition_visible(
 }
 
 impl LanguageService {
+    // tsrs-only: in the same form as `NonLocalDefinition::position`.
+    pub(crate) fn declarations_of(&self, entry: &SymbolAndEntries) -> Vec<Position> {
+        if !entry.can_use_definition_symbol() {
+            return Vec::new();
+        }
+        let declarations = entry.definition.as_ref().unwrap().symbol.unwrap().declarations();
+        let position = |&d: &P<Node>| {
+            let (file, start_pos) = get_file_and_start_pos_from_declaration(d);
+            let (pos, _) = self.converters.to_lsp_position(&file, start_pos);
+            Position { uri: lsconv::file_name_to_document_uri(file.file_name()), pos }
+        };
+        declarations.iter().map(position).collect()
+    }
+
     // findallreferences.go:600
     pub(crate) fn for_each_original_definition_location(
         &self,
