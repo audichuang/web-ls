@@ -1,13 +1,15 @@
 //! Refactorings that depend on every use of a declaration in the program.
 
 use tsrs_ast::{self as ast, Kind, Node, SourceFile, SymbolFlags};
+use tsrs_checker::{Checker, ContextFlags, SignatureKind, TypeFlags};
 use tsrs_core::P;
 use tsrs_core::collections::OrderedMap;
 use tsrs_lsproto::CodeActionKind;
 
 use crate::inline_variable::{has_effects, value_symbol};
 use crate::{
-    Edit, Refactoring, Selection, is_in_statement_list, list_element_range, removal_range, start_of,
+    Edit, Refactoring, Selection, end_of, is_in_statement_list, list_element_range, removal_range,
+    start_of, text_of,
 };
 
 /// The nodes that refer to the declaration named `name`, itself included. None if one is not a node of the program.
@@ -79,42 +81,140 @@ pub fn delete_unused(selection: &Selection) -> Option<Refactoring> {
 
 /// A function or a new object is not evaluated by deleting it, but a call was.
 fn has_effects_when_deleted(initializer: P<Node>) -> bool {
-    !matches!(
-        initializer.kind(),
-        Kind::ArrowFunction
-            | Kind::FunctionExpression
-            | Kind::ClassExpression
-            | Kind::ObjectLiteralExpression
-            | Kind::ArrayLiteralExpression
-    ) && has_effects(initializer)
+    let is_named_by_effect = |member: P<Node>| {
+        member
+            .name()
+            .is_some_and(|name| name.kind() == Kind::ComputedPropertyName && has_effects(name))
+    };
+    match initializer.kind() {
+        Kind::ArrowFunction | Kind::FunctionExpression | Kind::RegularExpressionLiteral => false,
+        Kind::ClassExpression => {
+            ast::has_decorators(initializer)
+                || initializer.members().iter().any(|&member| {
+                    ast::is_static(member)
+                        || ast::has_decorators(member)
+                        || is_named_by_effect(member)
+                })
+        }
+        Kind::ObjectLiteralExpression => initializer.properties().iter().any(|&property| {
+            property.kind() == Kind::SpreadAssignment
+                || is_named_by_effect(property)
+                || (property.kind() == Kind::PropertyAssignment
+                    && property.initializer().is_some_and(has_effects_when_deleted))
+        }),
+        Kind::ArrayLiteralExpression => initializer.elements().iter().any(|&element| {
+            element.kind() == Kind::SpreadElement || has_effects_when_deleted(element)
+        }),
+        _ => has_effects(initializer),
+    }
+}
+
+fn mentions(node: P<Node>, name: &str) -> bool {
+    let mut found = node.kind() == Kind::Identifier && node.text() == name;
+    node.for_each_child(&mut |child| {
+        found = found || mentions(child, name);
+        found
+    });
+    found
 }
 
 /// Removes an unused parameter from a function and its argument from every call.
 pub fn remove_parameter(selection: &Selection) -> Option<Refactoring> {
-    let file = selection.file;
     let (name, parameter) = declaration_at(selection)?;
+    let edits = without_parameter(selection, name, parameter)?;
+    Some(Refactoring::across_files(
+        format!("Remove parameter '{}' and its arguments", name.text()),
+        CodeActionKind::REFACTOR_REWRITE,
+        selection.file,
+        edits,
+    ))
+}
+
+/// The edits that remove a parameter nothing refers to, and its arguments. None if a call would change its meaning.
+pub fn without_parameter(
+    selection: &Selection,
+    name: P<Node>,
+    parameter: P<Node>,
+) -> Option<OrderedMap<P<SourceFile>, Vec<Edit>>> {
+    let file = selection.file;
     let function = parameter.parent()?;
-    if parameter.kind() != Kind::Parameter
-        || !matches!(function.kind(), Kind::FunctionDeclaration | Kind::MethodDeclaration)
-        || parameter.modifiers().is_some()
-    {
+    let is_constructor = function.kind() == Kind::Constructor;
+    if parameter.kind() != Kind::Parameter || (parameter.modifiers().is_some() && !is_constructor) {
         return None;
     }
-    // A method can implement or override one with the same parameters.
-    let has_heritage = function.kind() == Kind::MethodDeclaration
-        && function.parent().is_some_and(|class| {
-            let mut found = false;
-            class.for_each_child(&mut |child| {
-                found |= child.kind() == Kind::HeritageClause;
-                false
-            });
-            found
-        });
-    if has_heritage || references(selection, name)?.iter().any(|&reference| reference != name) {
+    let has_effects = ast::has_decorators(parameter)
+        || parameter.initializer().is_some_and(has_effects_when_deleted)
+        || mentions(function, "arguments");
+    // What an argument decides, such as the `T` of a result.
+    let mut type_parameters = function.type_parameters().iter();
+    if is_constructor {
+        type_parameters = function.parent()?.type_parameters().iter();
+    }
+    let is_inferred_from = parameter.type_node().is_some_and(|kind| {
+        type_parameters.filter_map(|t| t.name()).any(|name| mentions(kind, name.text()))
+    });
+    if has_effects || is_inferred_from {
         return None;
     }
-    let function_name = function.name()?;
-    {
+    let parameters = function.parameters();
+    let index = parameters.iter().position(|&p| p == parameter)?;
+    let is_last = index + 1 == parameters.len();
+    let is_rest = parameter.as_parameter_declaration().dot_dot_dot_token().is_some();
+    let mut edits: OrderedMap<P<SourceFile>, Vec<Edit>> = OrderedMap::default();
+    let has_parentheses = function.kind() != Kind::ArrowFunction
+        || tsrs_astnav::find_child_of_kind(function, Kind::OpenParenToken, file).is_some();
+    let edit = if has_parentheses {
+        Edit::delete(list_element_range(parameters, parameter, file))
+    } else {
+        Edit::replace(start_of(parameter, file), end_of(parameter), "()".to_string())
+    };
+    edits.entry(file).or_default().push(edit);
+    // `this` is a parameter without an argument.
+    let has_this = ast::is_this_parameter(parameters[0]);
+    let index = if has_this { index.checked_sub(1)? } else { index };
+    let is_used = || Some(references(selection, name)?.iter().any(|&reference| reference != name));
+    let function_name = match function.kind() {
+        Kind::FunctionDeclaration | Kind::MethodDeclaration => function.name()?,
+        Kind::Constructor => {
+            tsrs_astnav::find_child_of_kind(function, Kind::ConstructorKeyword, file)?
+        }
+        Kind::ArrowFunction | Kind::FunctionExpression => {
+            // By its own name it calls itself.
+            if let Some(name) = function.name()
+                && references(selection, name)?.iter().any(|&reference| reference != name)
+            {
+                return None;
+            }
+            let program = selection.ls.get_program();
+            let mut checker = program.get_type_checker_for_file(selection.ctx, file);
+            // What calls it is typed on its own, and may pass more than the function takes.
+            if checker.get_contextual_type_exported(function, ContextFlags::None).is_some() {
+                let is_free = is_last && !decides_type(&mut checker, function, parameter);
+                drop(checker);
+                return (is_free && !is_used()?).then_some(edits);
+            }
+            let variable = function.parent()?;
+            if !matches!(variable.kind(), Kind::VariableDeclaration | Kind::PropertyDeclaration) {
+                return None;
+            }
+            variable.name().filter(|name| name.kind() == Kind::Identifier)?
+        }
+        _ => return None,
+    };
+    if is_inherited(selection, function)? || is_used()? {
+        return None;
+    }
+    if is_constructor {
+        let is_constructor = |member: &&P<Node>| member.kind() == Kind::Constructor;
+        let class = function.parent()?;
+        if class.members().iter().filter(is_constructor).count() != 1 {
+            return None;
+        }
+        // Another name for the class could call it.
+        if is_value(selection, class)? {
+            return None;
+        }
+    } else {
         let program = selection.ls.get_program();
         let mut checker = program.get_type_checker_for_file(selection.ctx, file);
         // Overloads.
@@ -122,13 +222,6 @@ pub fn remove_parameter(selection: &Selection) -> Option<Refactoring> {
             return None;
         }
     }
-    let index = function.parameters().iter().position(|&p| p == parameter)?;
-    let mut edits: OrderedMap<P<SourceFile>, Vec<Edit>> = OrderedMap::default();
-    edits.entry(file).or_default().push(Edit::delete(list_element_range(
-        function.parameters(),
-        parameter,
-        file,
-    )));
     for reference in references(selection, function_name)? {
         if reference == function_name {
             continue;
@@ -138,10 +231,17 @@ pub fn remove_parameter(selection: &Selection) -> Option<Refactoring> {
             // `import { f as g }`: uses of `g` are references of their own.
             continue;
         }
-        let callee =
-            if parent.kind() == Kind::PropertyAccessExpression { parent } else { reference };
+        let callee = if parent.kind() == Kind::PropertyAccessExpression
+            && parent.name() == Some(reference)
+        {
+            parent
+        } else {
+            reference
+        };
         let call = callee.parent()?;
-        if call.kind() != Kind::CallExpression || call.expression() != Some(callee) {
+        if !matches!(call.kind(), Kind::CallExpression | Kind::NewExpression)
+            || call.expression() != Some(callee)
+        {
             return None;
         }
         let arguments = call.arguments();
@@ -149,15 +249,16 @@ pub fn remove_parameter(selection: &Selection) -> Option<Refactoring> {
             return None;
         }
         if let Some(&argument) = arguments.get(index) {
-            if has_effects_when_deleted(argument) {
+            if is_rest || has_effects_when_deleted(argument) {
                 return None;
             }
             let call_file = ast::get_source_file_of_node(call)?;
+            let called = text_of(reference, call_file);
             // Calls nested in each other's arguments would need overlapping edits.
             let nested = ast::find_ancestor(argument.parent()?.parent(), |node| {
-                node.kind() == Kind::CallExpression
+                node.kind() == call.kind()
                     && node.expression().is_some_and(|callee| {
-                        callee.kind() == Kind::Identifier && callee.text() == function_name.text()
+                        callee.kind() == Kind::Identifier && callee.text() == called
                     })
             });
             if nested.is_some() {
@@ -169,14 +270,130 @@ pub fn remove_parameter(selection: &Selection) -> Option<Refactoring> {
                 .push(Edit::delete(list_element_range(arguments, argument, call_file)));
         }
     }
-    let own = edits.shift_remove(&file).unwrap_or_default();
-    let mut refactoring = Refactoring::new(
-        format!("Remove parameter '{}' and its arguments", name.text()),
-        CodeActionKind::REFACTOR_REWRITE,
-        own,
-    );
-    refactoring.other_files = edits.into_iter().collect();
-    Some(refactoring)
+    Some(edits)
+}
+
+/// Whether a call returns something of the function's own type, as `useCallback` does, so that others call it, or
+/// infers a type from the parameter, its last one.
+fn decides_type(checker: &mut Checker, function: P<Node>, parameter: P<Node>) -> bool {
+    let mut argument = function;
+    while let Some(outer) = argument.parent().filter(|outer| {
+        matches!(
+            outer.kind(),
+            Kind::ParenthesizedExpression
+                | Kind::ConditionalExpression
+                | Kind::PropertyAssignment
+                | Kind::ObjectLiteralExpression
+                | Kind::ArrayLiteralExpression
+        )
+    }) {
+        argument = outer;
+    }
+    if argument.parent().is_some_and(|outer| outer.kind() == Kind::SatisfiesExpression) {
+        return true;
+    }
+    let Some(call) = argument
+        .parent()
+        .filter(|call| matches!(call.kind(), Kind::CallExpression | Kind::NewExpression))
+    else {
+        return false;
+    };
+    let Some(index) = call.arguments().iter().position(|&a| a == argument) else {
+        return false;
+    };
+    let signature = checker.get_resolved_signature_exported(call);
+    let Some(generic) = signature.target() else {
+        return false;
+    };
+    let [Some(&expected), Some(&inferred)] =
+        [generic, signature].map(|signature| signature.parameters().get(index))
+    else {
+        return false;
+    };
+    let expected = checker.get_type_of_symbol(expected);
+    if expected.flags().intersects(TypeFlags::Instantiable) {
+        return true;
+    }
+    if parameter.type_node().is_none() {
+        return false;
+    }
+    if argument != function {
+        // Deeper in it, any type could be inferred.
+        return true;
+    }
+    let inferred = checker.get_type_of_symbol(inferred);
+    let last = function.parameters().len() - 1;
+    let [expected, inferred] = [expected, inferred].map(|callback| {
+        let signature = *checker.get_signatures_of_type(callback, SignatureKind::Call).first()?;
+        let parameter = *signature.parameters().get(last)?;
+        Some(checker.get_type_of_symbol(parameter))
+    });
+    expected != inferred
+}
+
+/// Whether a class is used other than to make, extend or test an object, for its static members or as a type.
+fn is_value(selection: &Selection, class: P<Node>) -> Option<bool> {
+    let name = class.name()?;
+    // What a decorator registers, a list may name; it gets its arguments by their types.
+    let is_registered = ast::has_decorators(class);
+    let references = references(selection, name)?;
+    let program = selection.ls.get_program();
+    let mut checker = program.get_type_checker_for_file(selection.ctx, selection.file);
+    Some(references.into_iter().any(|reference| {
+        let Some(parent) = reference.parent() else {
+            return true;
+        };
+        let is_known = match parent.kind() {
+            Kind::PropertyAccessExpression => {
+                parent.expression() == Some(reference)
+                    && parent.name().is_some_and(|name| name.text() != "bind")
+            }
+            Kind::NewExpression | Kind::ExpressionWithTypeArguments => {
+                parent.expression() == Some(reference)
+            }
+            Kind::BinaryExpression => {
+                parent.as_binary_expression().operator_token.kind() == Kind::InstanceOfKeyword
+            }
+            Kind::TypeReference
+            | Kind::ImportSpecifier
+            | Kind::ExportSpecifier
+            | Kind::ImportClause => true,
+            Kind::VariableDeclaration => false,
+            _ => {
+                // `new (a: number) => A` is made by hand.
+                let is_made = checker
+                    .get_contextual_type_exported(reference, ContextFlags::None)
+                    .is_some_and(|kind| {
+                        let made = checker.get_signatures_of_type(kind, SignatureKind::Construct);
+                        made.iter().any(|signature| !signature.has_rest_parameter())
+                    });
+                is_registered && !is_made
+            }
+        };
+        reference != name && !is_known
+    }))
+}
+
+/// Whether a method has its parameters from a class or interface that its own class names.
+fn is_inherited(selection: &Selection, method: P<Node>) -> Option<bool> {
+    if method.kind() != Kind::MethodDeclaration {
+        return Some(false);
+    }
+    let class = method.parent()?;
+    let bases = ast::get_extends_heritage_clause_elements(class)
+        .iter()
+        .chain(ast::get_implements_heritage_clause_elements(class));
+    let mut bases = bases.copied();
+    let program = selection.ls.get_program();
+    let mut checker = program.get_type_checker_for_file(selection.ctx, selection.file);
+    Some(bases.any(|base| {
+        let base = checker.get_type_at_location(base);
+        base.flags().intersects(TypeFlags::Any)
+            || method.name().is_none_or(|name| {
+                name.kind() != Kind::Identifier
+                    || checker.get_property_of_type(base, name.text()).is_some()
+            })
+    }))
 }
 
 /// Whether a symbol is an import, that is, only a name for a declaration elsewhere.

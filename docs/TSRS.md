@@ -35,6 +35,8 @@ They add:
 18. renaming: the extension can refuse a rename, preparing one tries it, names that only a mapper wrote are refused, and
     so is what the check of the first project refuses
 19. the type definition of a function whose return type has no declaration, such as `void`, is the function
+20. `LanguageService::declare_members`, which declares members in a class and imports their types, and
+   `Checker::get_base_constructors`; a setter with a pattern as its parameter can be declared
 
 ## Change a patch
 

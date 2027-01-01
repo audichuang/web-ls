@@ -188,10 +188,12 @@ impl<'a> MissingMemberFixer<'a> {
                             node_builder,
                             id_to_symbol,
                         );
+                        // A pattern has no name.
+                        let parameter = parameter.name().filter(|&n| ast::is_identifier(n));
                         let parameters = create_dummy_parameters(
                             self.factory(),
                             1,
-                            &[parameter.name().unwrap().text().to_string()],
+                            &[parameter.map_or("value", |name| name.text()).to_string()],
                             &[type_node],
                             1,
                             ast::is_in_js_file(enclosing_declaration),

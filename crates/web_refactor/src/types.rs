@@ -354,7 +354,7 @@ fn is_condition(node: P<Node>) -> bool {
     })
 }
 
-fn parts(kind: P<tsrs_checker::Type>) -> Vec<P<tsrs_checker::Type>> {
+pub fn parts(kind: P<tsrs_checker::Type>) -> Vec<P<tsrs_checker::Type>> {
     if kind.flags().intersects(tsrs_checker::TypeFlags::Union) {
         kind.types().to_vec()
     } else {

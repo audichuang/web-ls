@@ -420,7 +420,7 @@ pub fn printed(
     (can_name_types(checker, &kind, scope) && can_import_types(selection, &kind)).then_some(kind)
 }
 
-fn mentions_type_parameter(kind: P<tsrs_checker::Type>) -> bool {
+pub fn mentions_type_parameter(kind: P<tsrs_checker::Type>) -> bool {
     kind.flags().intersects(TypeFlags::Instantiable)
 }
 

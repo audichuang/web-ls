@@ -2,11 +2,13 @@
 
 use tsrs_ast::{self as ast, Kind, Node, NodeFlags};
 use tsrs_core::{P, TextRange};
-use tsrs_lsproto::{self as lsproto, CodeActionKind};
+use tsrs_lsproto::{self as lsproto, CodeActionKind, Error};
 use tsrs_spanmap::Feature;
 
 use crate::extract_function::printed_type;
 use crate::inline_variable::{has_effects, value_symbol};
+use crate::members::own_access;
+use crate::signature::without_parameter;
 use crate::{
     Edit, Refactoring, Selection, after_modifiers, end_of, indentation_at, indentation_unit,
     is_in_statement_list, is_operand, is_script_with_types, line_start, list_element_range,
@@ -14,16 +16,19 @@ use crate::{
 };
 
 /// A fix's title and edits.
-type Fix = (String, Vec<Edit>);
+pub type Fix = (String, Vec<Edit>);
 
-struct Problem<'a> {
-    selection: &'a Selection<'a>,
-    start: u32,
+pub struct Problem<'a> {
+    pub selection: &'a Selection<'a>,
+    pub start: u32,
     end: u32,
     message: &'a str,
 }
 
-pub fn quick_fixes(selection: &Selection, diagnostics: &[lsproto::Diagnostic]) -> Vec<Refactoring> {
+pub fn quick_fixes(
+    selection: &Selection,
+    diagnostics: &[lsproto::Diagnostic],
+) -> Result<Vec<Refactoring>, Error> {
     let mut result = Vec::new();
     for diagnostic in diagnostics {
         if diagnostic.source.as_ref().is_some_and(|source| source != "ts") {
@@ -52,13 +57,20 @@ pub fn quick_fixes(selection: &Selection, diagnostics: &[lsproto::Diagnostic]) -
         if diagnostic.severity == Some(lsproto::DiagnosticSeverity::ERROR) && code != 2578 {
             fixes.extend(problem.suppress());
         }
-        result.extend(fixes.into_iter().map(|(title, edits)| {
-            let mut fix = Refactoring::new(title, CodeActionKind::QUICK_FIX, edits);
+        let larger = match code {
+            2515 | 2650 | 2653 | 2654 | 2655 | 2656 => problem.implement_abstract()?,
+            6133 | 6138 => problem.remove_parameter(),
+            _ => None,
+        };
+        let fixes = fixes
+            .into_iter()
+            .map(|(title, edits)| Refactoring::new(title, CodeActionKind::QUICK_FIX, edits));
+        result.extend(larger.into_iter().chain(fixes).map(|mut fix| {
             fix.diagnostic = Some(diagnostic.clone());
             fix
         }));
     }
-    result
+    Ok(result)
 }
 
 impl Problem<'_> {
@@ -96,7 +108,12 @@ impl Problem<'_> {
                 "Remove the unused directive".to_string(),
                 vec![Edit::delete(self.lines())],
             )),
-            2339 => fixes.extend(self.declare_property()),
+            2339 | 2551 => {
+                fixes.extend(self.declare_method());
+                fixes.extend(self.declare_property());
+            }
+            2377 => fixes.extend(self.call_super()),
+            2322 | 2345 | 2739 | 2740 | 2741 => fixes.extend(self.add_properties()),
             2304 | 2552 => fixes.extend(self.declare_function()),
             2801 => {
                 fixes.push(("Add 'await'".to_string(), vec![Edit::insert(self.start, "await ")]));
@@ -106,12 +123,12 @@ impl Problem<'_> {
         fixes
     }
 
-    fn text(&self) -> &'static str {
+    pub fn text(&self) -> &'static str {
         self.selection.file.text()
     }
 
     /// The outermost node with exactly the problem's range, or the token at its start.
-    fn node(&self) -> P<Node> {
+    pub fn node(&self) -> P<Node> {
         let file = self.selection.file;
         let token = tsrs_astnav::get_token_at_position(file, self.start);
         let mut found = token;
@@ -232,7 +249,7 @@ impl Problem<'_> {
                 }
                 delete(list_element_range(elements, node, file))
             }
-            // Removing a parameter changes every call; an underscore marks it as intended.
+            // `remove_parameter` does the other; an underscore marks it as intended.
             Kind::Parameter => (token.kind() == Kind::Identifier && !written.starts_with('_'))
                 .then(|| {
                     (
@@ -252,6 +269,18 @@ impl Problem<'_> {
             }
             _ => delete(removal_range(node, file)),
         }
+    }
+
+    fn remove_parameter(&self) -> Option<Refactoring> {
+        let file = self.selection.file;
+        let name = tsrs_astnav::get_token_at_position(file, self.start);
+        let parameter = name.parent()?;
+        if parameter.kind() != Kind::Parameter || parameter.name() != Some(name) {
+            return None;
+        }
+        let edits = without_parameter(self.selection, name, parameter)?;
+        let title = format!("Remove unused '{}'", text_of(name, file));
+        Some(Refactoring::across_files(title, CodeActionKind::QUICK_FIX, file, edits))
     }
 
     fn make_async(&self) -> Option<Fix> {
@@ -406,15 +435,10 @@ impl Problem<'_> {
     fn declare_property(&self) -> Option<Fix> {
         let file = self.selection.file;
         let name = self.node();
-        let access = name.parent()?;
-        if access.kind() != Kind::PropertyAccessExpression
-            || access.as_property_access_expression().expression.kind() != Kind::ThisKeyword
-            || name.kind() != Kind::Identifier
-            || !is_script_with_types(file)
-        {
+        let (access, class, is_static) = own_access(name)?;
+        if !is_script_with_types(file) {
             return None;
         }
-        let class = ast::find_ancestor(access, ast::is_class_like)?;
         let first = *class.members().first()?;
         let kind = access
             .parent()
@@ -432,7 +456,12 @@ impl Problem<'_> {
             format!("Declare property '{}'", name.text()),
             vec![Edit::insert(
                 at,
-                format!("{}: {kind};{}{indentation}", name.text(), new_line_of(text)),
+                format!(
+                    "{}{}: {kind};{}{indentation}",
+                    if is_static { "static " } else { "" },
+                    name.text(),
+                    new_line_of(text)
+                ),
             )],
         ))
     }
@@ -451,12 +480,31 @@ impl Problem<'_> {
         let statement = ast::find_ancestor(call, |node| {
             node.parent().is_some_and(|parent| parent.kind() == Kind::SourceFile)
         })?;
+        let parameters = self.parameters_for(call, file.as_node())?;
+        let text = self.text();
+        let new_line = new_line_of(text);
+        let unit = indentation_unit(text);
+        let function = format!(
+            "{new_line}{new_line}function {}({parameters}) {{{new_line}{unit}throw new Error(\"Not implemented\");{new_line}}}",
+            name.text(),
+        );
+        Some((
+            format!("Create function '{}'", name.text()),
+            vec![Edit::insert(end_of(statement), function)],
+        ))
+    }
+
+    /// Parameters that take the arguments of the call. None if it spreads one.
+    pub fn parameters_for(&self, call: P<Node>, scope: P<Node>) -> Option<String> {
+        let file = self.selection.file;
         let mut parameters: Vec<String> = Vec::new();
         for (i, &argument) in call.arguments().iter().enumerate() {
             if argument.kind() == Kind::SpreadElement {
                 return None;
             }
-            let base = if argument.kind() == Kind::Identifier {
+            let base = if argument.kind() == Kind::Identifier
+                && !matches!(argument.text(), "undefined" | "arguments" | "eval")
+            {
                 argument.text().to_string()
             } else {
                 format!("arg{i}")
@@ -464,27 +512,17 @@ impl Problem<'_> {
             let taken = |name: &str| {
                 parameters.iter().any(|p| p == name || p.starts_with(&format!("{name}:")))
             };
-            let base = if taken(&base) { format!("{base}{i}") } else { base };
+            let numbered = (i..).map(|n| format!("{base}{n}"));
+            let base = std::iter::once(base.clone()).chain(numbered).find(|name| !taken(name))?;
             parameters.push(if is_script_with_types(file) {
-                let kind = printed_type(self.selection, argument, file.as_node())
+                let kind = printed_type(self.selection, argument, scope)
                     .unwrap_or_else(|| "unknown".to_string());
                 format!("{base}: {kind}")
             } else {
                 base
             });
         }
-        let text = self.text();
-        let new_line = new_line_of(text);
-        let unit = indentation_unit(text);
-        let function = format!(
-            "{new_line}{new_line}function {}({}) {{{new_line}{unit}throw new Error(\"Not implemented\");{new_line}}}",
-            name.text(),
-            parameters.join(", "),
-        );
-        Some((
-            format!("Create function '{}'", name.text()),
-            vec![Edit::insert(end_of(statement), function)],
-        ))
+        Some(parameters.join(", "))
     }
 
     /// A directive on the line before, where a comment can go.
