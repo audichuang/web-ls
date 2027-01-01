@@ -2476,3 +2476,24 @@ fn outline_of_control_flow() {
         ["@for (user of users)", "let user", "p", "#field", "@empty", "i", "@let total"]
     );
 }
+
+/// The template has the helper types then, which are in `@angular/core` otherwise.
+#[test]
+fn templates_without_installed_packages() {
+    let card = "import { Component } from '@angular/core';
+@Component({ selector: 'app-card', templateUrl: './card.component.html' })
+export class CardComponent { user = { name: 'a' }; users = [this.user]; save(event: Event) {} }
+";
+    let template = "/*|*/<app-other #other [value]=\"user\" (done)=\"save($event)\" *ngIf=\"user\">{{ user.name | own | date }}</app-other>
+<input #field [value]=\"field.value\" (click)=\"save($event)\" />
+@for (item of users; track item.name) { {{ item.name }} {{ other }} }
+<p (click)=\"save($event.nope)\">{{ user.nmae }} {{ usr }} {{ field.nope }}</p>";
+    let package = r#"{"dependencies":{"@angular/core":"22.4.0"}}"#;
+    let found = errors(Project::new(&[
+        ("package.json", package),
+        ("tsconfig.json", CONFIG),
+        ("card.component.ts", card),
+        ("card.component.html", template),
+    ]));
+    assert_eq!(found, ["2339 nmae", "2551 usr"]);
+}

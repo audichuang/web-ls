@@ -467,3 +467,27 @@ fn a_change_of_the_configuration_or_of_angular() {
         project.close();
     }
 }
+
+/// The `@angular/core` that a template imports is not always the one in `node_modules`.
+#[test]
+fn angular_by_a_path_of_the_configuration() {
+    for paths in [
+        "\"@angular/core\": [\"./own/core.d.ts\"]",
+        "\"@angular/*\": [\"./own/*\"]",
+        "\"*\": [\"./missing/*\", \"./own/all/*\"]",
+    ] {
+        let base = CONFIG.replacen("\"lib\"", &format!("\"paths\": {{ {paths} }}, \"lib\""), 1);
+        let config = "{\"extends\": \"./base.json\", \"angularCompilerOptions\": { \"strictTemplates\": true }}";
+        let found = errors(Project::new(&[
+            ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
+            ("own/core.d.ts", DECLARATIONS),
+            ("own/all/@angular/core/index.d.ts", DECLARATIONS),
+            ("base.json", &base),
+            ("tsconfig.json", config),
+            ("kid.ts", KID),
+            ("page.ts", PAGE),
+            ("page.html", "/*|*/<input #field>{{ field.nope }}{{ field.value }}\n"),
+        ]));
+        assert_eq!(found, ["2339 nope"], "{paths}");
+    }
+}

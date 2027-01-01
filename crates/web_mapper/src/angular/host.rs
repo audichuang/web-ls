@@ -232,7 +232,7 @@ impl Host {
         if let Some((_, member)) = output {
             return format!(
                 // Angular does not know the type parameters here.
-                "__VLS_Emitted<{}[{}]>",
+                "__VLS_Types.__VLS_Emitted<{}[{}]>",
                 self.instance(),
                 quoted(member)
             );
@@ -252,9 +252,11 @@ impl Host {
         };
         match &self.inherits {
             Some(class) if has_outputs => {
-                format!("__VLS_Or<__VLS_OutputOf<__VLS_With<{class}>, {name}>, {event}>")
+                format!(
+                    "__VLS_Types.__VLS_Or<__VLS_Types.__VLS_OutputOf<__VLS_Types.__VLS_With<{class}>, {name}>, {event}>"
+                )
             }
-            Some(class) => format!("__VLS_AnyOutput<{class}, never, {name}, {event}>"),
+            Some(class) => format!("__VLS_Types.__VLS_AnyOutput<{class}, never, {name}, {event}>"),
             None => event,
         }
     }
