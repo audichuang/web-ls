@@ -149,7 +149,7 @@ struct Overlay {
 /// need a CSS Module.
 #[derive(Default)]
 struct Postponed {
-    scripts: Vec<Box<str>>,
+    scripts: FxHashSet<Box<str>>,
     has_styles: bool,
     has_modules: bool,
 }
@@ -161,12 +161,16 @@ impl Postponed {
         self.has_modules |= is_css_module(path);
     }
 
+    fn is_ready(&self, script: &str) -> bool {
+        self.has_styles && (self.has_modules || !is_plain_script(script))
+    }
+
     fn take_ready(&mut self) -> Vec<Box<str>> {
         if !self.has_styles {
             return Vec::new();
         }
         let has_modules = self.has_modules;
-        self.scripts.extract_if(.., |path| has_modules || !is_plain_script(path)).collect()
+        self.scripts.extract_if(|path| has_modules || !is_plain_script(path)).collect()
     }
 }
 
@@ -265,7 +269,7 @@ impl Index {
                     continue;
                 }
                 if kind == FileKind::Script {
-                    self.postponed.lock().unwrap().scripts.push(path.into());
+                    self.postponed.lock().unwrap().scripts.insert(path.into());
                 } else {
                     self.postponed.lock().unwrap().found(&path);
                     self.update(&path);
@@ -400,16 +404,23 @@ impl Index {
         for path in changed {
             let parent = tspath::get_directory_path(&path);
             let is_file = self.fs.file_exists(&path);
-            if FileKind::from_path(&path).is_some() {
+            if let Some(kind) = FileKind::from_path(&path) {
                 let is_scanned = is_file && self.is_scanned(&parent);
                 if is_scanned {
                     self.note(&path);
                 }
-                if is_scanned || self.overlay(&path).is_some() {
+                let mut postponed = self.postponed.lock().unwrap();
+                let is_read = kind != FileKind::Script || postponed.is_ready(&path);
+                if is_scanned && is_read || self.overlay(&path).is_some() {
                     paths.push(path);
                     continue;
                 }
                 self.state.write().unwrap().remove(&path);
+                if is_scanned {
+                    postponed.scripts.insert(path);
+                    continue;
+                }
+                postponed.scripts.remove(&path);
             }
             if self.is_scanned(&path) {
                 if !is_file && self.fs.directory_exists(&path) {
@@ -636,7 +647,8 @@ impl Index {
     /// The TypeScript files without JSX, whether the index has read them or not.
     pub fn plain_scripts(&self) -> Vec<Box<str>> {
         self.refresh();
-        let mut paths = self.postponed.lock().unwrap().scripts.clone();
+        let mut paths: Vec<Box<str>> =
+            self.postponed.lock().unwrap().scripts.iter().cloned().collect();
         let state = self.state.read().unwrap();
         paths.extend(state.files.keys().map(|path| Box::from(&**path)));
         drop(state);
