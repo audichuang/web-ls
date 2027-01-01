@@ -15,7 +15,7 @@ use web_syntax::Span;
 use web_syntax::css::NodeKind;
 use web_syntax::markup::{self, Element, Language};
 
-use super::{Declaration, Origin, Scope, Scopes, pipes, pipes_in, split, string};
+use super::{Declaration, Origin, Scope, Scopes, pipes, pipes_in, string};
 use crate::document::Document;
 use crate::imports::{Imported, imported};
 use crate::rename::in_inline_template;
@@ -26,6 +26,30 @@ type Result<T> = std::result::Result<T, String>;
 
 pub const IN_PACKAGE: &str =
     "You cannot rename elements that are defined in a 'node_modules' folder.";
+
+/// The parts between separators that are not in brackets or strings.
+fn split(text: &str, separator: char) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut depth = 0;
+    let mut quote = None;
+    for (i, c) in text.char_indices() {
+        match (quote, c) {
+            (Some(open), _) if c == open => quote = None,
+            (None, '"' | '\'' | '`') => quote = Some(c),
+            (None, '(' | '[' | '{' | '<') => depth += 1,
+            (None, ')' | ']' | '}' | '>') => depth -= 1,
+            (None, _) if c == separator && depth == 0 => {
+                parts.push(text[start..i].trim());
+                start = i + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    parts.push(text[start..].trim());
+    parts.retain(|part| !part.is_empty());
+    parts
+}
 
 /// A class of the project and its script.
 #[derive(Clone)]

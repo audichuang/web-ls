@@ -98,7 +98,11 @@ fn add_options(
             Some(name) => &[name],
             None => &[],
         };
-        let bases = bases.iter().filter(|&&name| is_string_literal_like(name));
+        // What starts with `//` is on another host, as in `web_ls`. Reading it fails.
+        let is_file = |name: &&P<SyntaxNode>| {
+            is_string_literal_like(**name) && !name.text().starts_with("//")
+        };
+        let bases = bases.iter().filter(is_file);
         let bases: Vec<String> = bases.map(|name| name.text().to_string()).collect();
         let options = property(root, "angularCompilerOptions");
         let own = properties(options).filter_map(|(name, value)| match value.kind() {

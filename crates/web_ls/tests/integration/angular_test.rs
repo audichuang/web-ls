@@ -2431,6 +2431,11 @@ fn names_of_other_components() {
 const LIBRARY: &str = "export declare class NgClass { set ngClass(value: any); static ɵdir: i0.ɵɵDirectiveDeclaration<NgClass, \"[ngClass]\", never, { \"ngClass\": { \"alias\": \"ngClass\"; \"required\": false; }; }, {}, never, never, true, never>; }
 export declare class UpperCasePipe { transform(value: string): string; static ɵpipe: i0.ɵɵPipeDeclaration<UpperCasePipe, \"uppercase\", true>; }
 ";
+/// Since Angular 19, which has `linkedSignal`, components are standalone if they do not say so.
+const LATEST_CORE: &str = "export declare function Component(options: any): (target: any) => any
+export declare function NgModule(options: any): (target: any) => any
+export declare const linkedSignal: any
+";
 const PACKAGE: &str = r#"{ "dependencies": { "@angular/core": "1", "@angular/common": "1" } }"#;
 const VERSION: &str = r#"{ "name": "@angular/core", "version": "21.0.0" }"#;
 
@@ -2449,7 +2454,7 @@ export default class Page {{ count = 1 }}
 
 pub fn page_project(files: &[(&str, &str)]) -> Project {
     let mut all = vec![
-        ("node_modules/@angular/core/index.d.ts", CORE),
+        ("node_modules/@angular/core/index.d.ts", LATEST_CORE),
         ("node_modules/@angular/core/package.json", VERSION),
         ("node_modules/@angular/common/index.d.ts", LIBRARY),
         (

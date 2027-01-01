@@ -189,6 +189,174 @@ fn plain_text(file: P<SourceFile>, string: P<SyntaxNode>) -> Option<Span> {
     is_plain.then(|| Span::new(start, end))
 }
 
+/// What is in a view of its own, such as in `<ng-template>` and `@if`: Angular checks that only with `Options::FULL`.
+/// In the order of the source.
+fn add_in_views(source: &str, nodes: &[Node], is_embedded: bool, result: &mut Vec<Span>) {
+    for node in nodes {
+        match node {
+            Node::Interpolation(span) => result.extend(is_embedded.then_some(*span)),
+            Node::Element(element) => {
+                let is_directive = |name: Span| name.text(source).starts_with('*');
+                let is_inner =
+                    is_embedded || element.attributes.iter().any(|&(name, _)| is_directive(name));
+                result.extend(is_inner.then_some(element.tag));
+                for &(name, value) in &element.attributes {
+                    if is_embedded || is_inner && !is_directive(name) {
+                        result.push(Span { start: name.start, end: value.unwrap_or(name).end });
+                    }
+                }
+                let is_view = is_inner || element.tag.text(source) == "ng-template";
+                add_in_views(source, &element.children, is_view, result);
+            }
+            Node::Block { name, parameters, children } => {
+                result.extend(parameters.filter(|_| is_embedded));
+                // The parts of `@defer` are checked with what it is in, and only `@case` can be in `@switch`.
+                let is_same =
+                    matches!(*name, "switch" | "defer" | "placeholder" | "loading" | "error");
+                add_in_views(source, children, is_embedded || !is_same, result);
+            }
+        }
+    }
+}
+
+/// What a template uses that has to be in the scope of its component.
+pub struct TemplateNames {
+    pub elements: Vec<TemplateElement>,
+    /// The names of pipes.
+    pub pipes: Vec<Span>,
+}
+
+pub struct TemplateElement {
+    pub tag: Span,
+    /// What selectors see of it.
+    pub tokens: Vec<String>,
+    /// The names of properties that are bound. Not those that are always right, or only in some versions of Angular.
+    pub bound: Vec<Span>,
+    /// Whether it is in an element with `ngNonBindable`, where nothing is bound.
+    pub is_text: bool,
+}
+
+/// The names in each of the templates that a file, which is one or a module, has.
+pub fn template_names(file: P<SourceFile>, source: &str) -> Vec<TemplateNames> {
+    let files = std::iter::once(file).chain(file.supplemental_source_files().iter().copied());
+    let mut pipes: Vec<Span> = files.flat_map(|file| used_pipes(file, source)).collect();
+    let names = parsed(file, source).into_iter().map(|(source, nodes)| {
+        // The text goes up to the end of this template.
+        let (own, others) = pipes.iter().partition(|pipe| pipe.end as usize <= source.len());
+        pipes = others;
+        let mut names = TemplateNames { elements: Vec::new(), pipes: own };
+        add_elements(source, &nodes, false, &mut names);
+        if !Options(file.parse_options().mapper_options).has(Options::FULL) {
+            let mut views = Vec::new();
+            add_in_views(source, &nodes, false, &mut views);
+            let is_checked = |name: Span| {
+                let before = views.partition_point(|view| view.start <= name.start);
+                before.checked_sub(1).is_none_or(|last| views[last].end < name.end)
+            };
+            names.elements.retain(|element| is_checked(element.tag));
+            names.pipes.retain(|&pipe| is_checked(pipe));
+        }
+        names
+    });
+    names.collect()
+}
+
+/// The names of the pipes that the translation of a template calls, see `Writer::piped`.
+fn used_pipes(file: P<SourceFile>, source: &str) -> Vec<Span> {
+    let mut result = Vec::new();
+    for segment in file.span_map().map_or_default(|map| map.segments()) {
+        let (before, rest) = file.text().split_at(segment.virtual_start as usize);
+        let is_name =
+            before.ends_with("__VLS_pipe_") || segment.kind == Kind::ATOM && rest.starts_with(')');
+        let name = Span { start: segment.original_start, end: segment.original_end };
+        if is_name && is_identifier(name.text(source)) && !result.contains(&name) {
+            result.push(name);
+        }
+    }
+    result
+}
+
+/// Adds the elements, and takes away the pipes in what is only text.
+fn add_elements(source: &str, nodes: &[Node], is_text: bool, names: &mut TemplateNames) {
+    for node in nodes {
+        match node {
+            Node::Interpolation(span) if is_text => {
+                names.pipes.retain(|pipe| pipe.start < span.start || pipe.end > span.end);
+            }
+            Node::Interpolation(_) => {}
+            Node::Element(element) => {
+                let mut bound = Vec::new();
+                for &(name, value) in &element.attributes {
+                    if is_text {
+                        let end = value.unwrap_or(name).end;
+                        names.pipes.retain(|pipe| pipe.start < name.start || pipe.end > end);
+                    } else {
+                        bound.extend(bound_name(source, name, value));
+                    }
+                }
+                names.elements.push(TemplateElement {
+                    tag: element.tag,
+                    tokens: tokens(source, element, &selected(source, element)),
+                    bound,
+                    is_text,
+                });
+                let is_text = is_text
+                    || element.attributes.iter().any(|own| own.0.text(source) == "ngNonBindable");
+                add_elements(source, &element.children, is_text, names);
+            }
+            Node::Block { parameters, children, .. } => {
+                if let Some(span) = parameters.filter(|_| is_text) {
+                    names.pipes.retain(|pipe| pipe.start < span.start || pipe.end > span.end);
+                }
+                add_elements(source, children, is_text, names);
+            }
+        }
+    }
+}
+
+/// The name of the property that an attribute is bound to. None if any name is right, or if it depends on the version
+/// of Angular.
+fn bound_name(source: &str, attribute: Span, value: Option<Span>) -> Option<Span> {
+    let text = attribute.text(source);
+    let inside = |start, end| text.strip_prefix(start)?.strip_suffix(end);
+    let brackets = if inside("[(", ")]").is_some() {
+        2
+    } else if inside("[", "]").is_some() {
+        1
+    } else if is_text(text) && value.is_some_and(|value| value.text(source).contains("{{")) {
+        0
+    } else {
+        return None;
+    };
+    let span = Span { start: attribute.start + brackets, end: attribute.end - brackets };
+    let name = span.text(source);
+    let is_plain = name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        && !["aria-", "data-", "on"].iter().any(|prefix| name.starts_with(prefix))
+        && !matches!(name, "class" | "style");
+    is_plain.then_some(span)
+}
+
+/// The templates in a file that is one or a module, each with the source up to its end.
+fn parsed(file: P<SourceFile>, source: &str) -> Vec<(&str, Vec<Node>)> {
+    let extension = std::path::Path::new(file.file_name()).extension();
+    let templates = if extension.is_some_and(|extension| extension == "html") {
+        vec![Span::new(0, source.len())]
+    } else {
+        let classes = file.statements().nodes().iter();
+        classes
+            .filter(|class| class.kind() == SyntaxKind::ClassDeclaration)
+            .flat_map(|class| class.modifier_nodes())
+            .filter_map(|&node| plain_text(file, template_of(node)?))
+            .collect()
+    };
+    let parsed = templates.into_iter().map(|span| {
+        let source = &source[..span.end as usize];
+        (source, Parser { source, pos: span.start as usize, open: Vec::new() }.parse())
+    });
+    parsed.collect()
+}
+
 /// The string in `@Component({ template: "..." })`.
 fn template_of(decorator: P<SyntaxNode>) -> Option<P<SyntaxNode>> {
     if decorator.kind() != SyntaxKind::Decorator {
@@ -1730,26 +1898,18 @@ impl<'a> Writer<'a> {
         {
             return None;
         }
-        let mut host = vec![tag.to_string()];
+        let host = tokens(source, element, &selected);
         let mut directives = vec![any_element(), interface("Element", tag)];
         let mut component = Vec::new();
         let own = if tag.contains('-') { &mut component } else { &mut directives };
         own.push(interface("Component", tag));
         let mut native = Vec::new();
-        for (name, value) in &selected {
+        for (name, _) in &selected {
             let directive = interface("Directive", name);
             if is_native(name) {
                 native.push(directive.clone());
             }
             directives.push(directive);
-            host.push(angular_selector::attribute(name, ""));
-            if value.is_empty() {
-                continue;
-            }
-            host.push(angular_selector::attribute(name, value));
-            if name.eq_ignore_ascii_case("class") {
-                host.extend(value.split_whitespace().map(angular_selector::class));
-            }
         }
         self.code.push(&format!("type __VLS_Host = {};\n", union(&host)));
         let found = |names: &[String]| format!("__VLS_Found<{}, __VLS_Host>", union(names));
@@ -2039,6 +2199,7 @@ fn selected<'a>(source: &'a str, element: &Element) -> Vec<(Cow<'a, str>, &'a st
         } else if !(name.starts_with(['*', '#', '@', '[', '('])
             || name == "i18n"
             || name.starts_with("i18n-")
+            || name.starts_with("ref-")
             || tag == "ng-template" && name.starts_with("let-"))
         {
             let value = value.map_or("", |value| value.text(source));
@@ -2055,6 +2216,22 @@ fn selected<'a>(source: &'a str, element: &Element) -> Vec<(Cow<'a, str>, &'a st
     written.retain(|(name, _)| !bound.contains(name));
     written.extend(bound.into_iter().map(|name| (name, "")));
     written
+}
+
+/// What selectors see of an element with these attributes, see `angular_selector`.
+fn tokens(source: &str, element: &Element, selected: &[(Cow<str>, &str)]) -> Vec<String> {
+    let mut tokens = vec![local_name(element.tag.text(source)).to_string()];
+    for (name, value) in selected {
+        tokens.push(angular_selector::attribute(name, ""));
+        if value.is_empty() {
+            continue;
+        }
+        tokens.push(angular_selector::attribute(name, value));
+        if name.eq_ignore_ascii_case("class") {
+            tokens.extend(value.split_whitespace().map(angular_selector::class));
+        }
+    }
+    tokens
 }
 
 /// What the names of elements, inputs and outputs are good for. They complete as HTML.

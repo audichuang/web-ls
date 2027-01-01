@@ -112,7 +112,7 @@ pub fn template_interface(template: &str) -> String {
 }
 
 /// The template files that a class at the top of a script names in its decorator.
-fn templates_of(file: P<SourceFile>, class: P<SyntaxNode>) -> Vec<String> {
+pub fn templates_of(file: P<SourceFile>, class: P<SyntaxNode>) -> Vec<String> {
     // The component of a test only borrows a template.
     if class.kind() != SyntaxKind::ClassDeclaration || file.file_name().ends_with(".spec.ts") {
         return Vec::new();
@@ -149,9 +149,13 @@ pub fn interface(kind: &str, name: &str) -> String {
 
 /// The names of members in a template and in the class.
 #[derive(Default)]
-struct Members {
-    inputs: Vec<(String, &'static str)>,
-    outputs: Vec<(String, &'static str)>,
+pub struct Members {
+    pub inputs: Vec<(String, &'static str)>,
+    pub outputs: Vec<(String, &'static str)>,
+    /// The names in templates of the inputs that every element needs.
+    pub required: Vec<String>,
+    /// Whether the class can have inputs whose names are not written in it.
+    pub is_open: bool,
     /// Those of the class whose type is not the one that Angular checks.
     unclear: Vec<&'static str>,
     /// What inputs take that is not the type of the property, as members of a type.
@@ -469,7 +473,7 @@ fn decorated(file: P<SourceFile>, module: &str, options: Options, code: &mut Cod
     }
 }
 
-fn classes(file: P<SourceFile>) -> impl Iterator<Item = P<SyntaxNode>> {
+pub fn classes(file: P<SourceFile>) -> impl Iterator<Item = P<SyntaxNode>> {
     file.statements().nodes().iter().copied().filter(|s| s.kind() == SyntaxKind::ClassDeclaration)
 }
 
@@ -576,7 +580,8 @@ fn compiled(file: P<SourceFile>, base: &str, code: &mut Code) -> Option<()> {
     let module = quoted(&module);
     let exports = exports(file);
     for class in classes(file) {
-        let (Some(name), Some(arguments)) = (class.name(), compiled_arguments(class)) else {
+        let (Some(name), Some((kind, arguments))) = (class.name(), compiled_arguments(class))
+        else {
             continue;
         };
         let [_, selector, _, inputs, outputs, ..] = arguments else {
@@ -586,11 +591,11 @@ fn compiled(file: P<SourceFile>, base: &str, code: &mut Code) -> Option<()> {
         // Plain elements match these, too, and the directive may not be in scope.
         selectors.retain(|selector| !selector.tokens.iter().all(|token| is_html(token)));
         let (inputs, outputs) = (compiled_members(*inputs), compiled_members(*outputs));
-        let signals = inputs.iter().map(|&(_, member, is_signal)| (member, is_signal));
-        let all = signals.chain(outputs.iter().map(|&(_, member, _)| (member, true)));
+        let signals = inputs.iter().map(|input| (input.member, input.is_signal));
+        let all = signals.chain(outputs.iter().map(|output| (output.member, true)));
         let mut unclear = unclear(file, class, all);
-        let names = |members: Vec<(String, &'static str, bool)>| -> Vec<_> {
-            members.into_iter().map(|(public, member, _)| (public, member)).collect()
+        let names = |members: Vec<Compiled>| -> Vec<_> {
+            members.into_iter().map(|own| (own.public, own.member)).collect()
         };
         let inputs = names(inputs);
         let listed = list_inputs(class, inputs.iter().map(|(_, member)| *member));
@@ -601,19 +606,20 @@ fn compiled(file: P<SourceFile>, base: &str, code: &mut Code) -> Option<()> {
             inputs,
             outputs: names(outputs),
             listed,
+            ..Default::default()
         };
         let types = exported(class, name, &exports).map(|exported| {
             let class_type = format!("import({module}).{exported}");
             types_of(file, &module, class, &exports, &class_type)
         });
-        let mut names = class.members().iter().filter_map(|member| member.name());
-        let is_component = names.any(|name| name_text(name) == Some("ɵcmp"));
         let class = Class {
             name,
-            interfaces: interfaces_of(&selectors, is_component),
+            interfaces: interfaces_of(&selectors, kind == "ɵcmp"),
             types,
             members: Some(members),
-            parent: parent(file, class, &|class| compiled_arguments(class).is_some()),
+            parent: parent(file, class, &|class| {
+                compiled_arguments(class).is_some_and(|(kind, _)| matches!(kind, "ɵcmp" | "ɵdir"))
+            }),
         };
         push_class(code, file, &class);
     }
@@ -639,7 +645,7 @@ fn accept_any(members: &[&str]) -> String {
 }
 
 /// Adds the inputs and outputs that the options of a class's decorator name: `inputs: ["member: name"]`.
-fn list_members(
+pub fn list_members(
     file: P<SourceFile>,
     class: P<SyntaxNode>,
     class_type: Option<&str>,
@@ -664,9 +670,19 @@ fn list_members(
         } else if let Some(name) = string_option(input, "name")
             && let Some(public) = public_name(Some(input), name)
         {
+            members.is_open |= has_spread(input);
+            if is_required(input) {
+                members.required.push(public.to_string());
+            }
             inputs.push((public.to_string(), name, Some(input)));
         }
     }
+    let count = property(options, "inputs").map_or(0, |_| {
+        let list = option(options, "inputs").map(bare);
+        let list = list.filter(|list| list.kind() == SyntaxKind::ArrayLiteralExpression);
+        list.map_or(usize::MAX, |list| list.elements().len())
+    });
+    members.is_open |= inputs.len() < count;
     let only_listed = list_inputs(class, inputs.iter().map(|input| input.1));
     for &(_, member, options) in inputs.iter().filter(|input| !only_listed.contains(&input.1)) {
         if options.is_some_and(can_transform) || !has_known_type(file, class, member, false) {
@@ -684,14 +700,17 @@ fn list_members(
 }
 
 /// The type arguments of a class's `ɵcmp` or `ɵdir`.
-fn compiled_arguments(class: P<SyntaxNode>) -> Option<&'static [P<SyntaxNode>]> {
+pub fn compiled_arguments(
+    class: P<SyntaxNode>,
+) -> Option<(&'static str, &'static [P<SyntaxNode>])> {
     class.members().iter().find_map(|member| {
         let name = member.name().filter(|_| member.kind() == SyntaxKind::PropertyDeclaration)?;
-        if name.kind() != SyntaxKind::Identifier || !matches!(name.text(), "ɵcmp" | "ɵdir") {
+        let kind = name_text(name)?;
+        if !matches!(kind, "ɵcmp" | "ɵdir" | "ɵpipe" | "ɵmod") {
             return None;
         }
         let declared = member.type_node().filter(|t| t.kind() == SyntaxKind::TypeReference)?;
-        Some(declared.type_arguments())
+        Some((kind, declared.type_arguments()))
     })
 }
 
@@ -741,9 +760,16 @@ pub const HTML_ATTRIBUTES: [&str; 42] = [
     "value",
 ];
 
-/// `{ "member": { "alias": "name"; "required": false; } }`, or `{ "member": "name" }` before Angular 16. With whether
-/// the member is a signal.
-fn compiled_members(map: P<SyntaxNode>) -> Vec<(String, &'static str, bool)> {
+/// An input or output in the types of a package.
+pub struct Compiled {
+    pub public: String,
+    pub member: &'static str,
+    is_signal: bool,
+    pub is_required: bool,
+}
+
+/// `{ "member": { "alias": "name"; "required": false; } }`, or `{ "member": "name" }` before Angular 16.
+pub fn compiled_members(map: P<SyntaxNode>) -> Vec<Compiled> {
     if map.kind() != SyntaxKind::TypeLiteral {
         return Vec::new();
     }
@@ -754,22 +780,30 @@ fn compiled_members(map: P<SyntaxNode>) -> Vec<(String, &'static str, bool)> {
     let members = map.members().iter().filter_map(|&member| {
         let (name, value) = property(member)?;
         if value.kind() != SyntaxKind::TypeLiteral {
-            return Some((string_type(value)?.to_string(), name, false));
+            let public = string_type(value)?.to_string();
+            return Some(Compiled { public, member: name, is_signal: false, is_required: false });
         }
         let option = |name| {
             let mut options = value.members().iter().filter_map(|&option| property(option));
             options.find_map(|(key, value)| (key == name).then_some(value))
         };
-        let is_signal = option("isSignal").is_some_and(|value| {
-            value.kind() == SyntaxKind::LiteralType
-                && value.as_literal_type_node().literal.kind() == SyntaxKind::TrueKeyword
-        });
-        Some((string_type(option("alias")?)?.to_string(), name, is_signal))
+        let is_true = |name| {
+            option(name).is_some_and(|value| {
+                value.kind() == SyntaxKind::LiteralType
+                    && value.as_literal_type_node().literal.kind() == SyntaxKind::TrueKeyword
+            })
+        };
+        Some(Compiled {
+            public: string_type(option("alias")?)?.to_string(),
+            member: name,
+            is_signal: is_true("isSignal"),
+            is_required: is_true("required"),
+        })
     });
     members.collect()
 }
 
-fn string_type(node: P<SyntaxNode>) -> Option<&'static str> {
+pub fn string_type(node: P<SyntaxNode>) -> Option<&'static str> {
     if node.kind() != SyntaxKind::LiteralType {
         return None;
     }
@@ -777,7 +811,7 @@ fn string_type(node: P<SyntaxNode>) -> Option<&'static str> {
     ast::is_string_literal_like(literal).then(|| literal.text())
 }
 
-fn name_text(name: P<SyntaxNode>) -> Option<&'static str> {
+pub fn name_text(name: P<SyntaxNode>) -> Option<&'static str> {
     (name.kind() == SyntaxKind::Identifier || ast::is_string_literal_like(name))
         .then(|| name.text())
 }
@@ -834,7 +868,7 @@ fn has_known_type(
     !takes_signal
 }
 
-fn text_of(file: P<SourceFile>, node: P<SyntaxNode>) -> &'static str {
+pub fn text_of(file: P<SourceFile>, node: P<SyntaxNode>) -> &'static str {
     let end = node.end().source_offset().unwrap_or_default() as usize;
     &file.text()[get_token_pos_of_node(node, file, false) as usize..end]
 }
@@ -1096,6 +1130,18 @@ pub fn decorator(node: P<SyntaxNode>) -> Option<(&'static str, P<SyntaxNode>)> {
     Some((callee.text(), call))
 }
 
+/// Whether the options of an input say that every element needs it. Not if some are written elsewhere: they can have
+/// another name for it.
+fn is_required(options: P<SyntaxNode>) -> bool {
+    option(options, "required").is_some_and(|value| value.kind() == SyntaxKind::TrueKeyword)
+        && !has_spread(options)
+}
+
+/// Whether an object has properties that are written elsewhere.
+fn has_spread(object: P<SyntaxNode>) -> bool {
+    object.properties().iter().any(|own| own.kind() == SyntaxKind::SpreadAssignment)
+}
+
 /// Whether the argument of `@Input()` has a `transform`, or can have one that is declared elsewhere.
 fn can_transform(argument: P<SyntaxNode>) -> bool {
     if argument.kind() != SyntaxKind::ObjectLiteralExpression {
@@ -1113,7 +1159,7 @@ pub fn option(options: P<SyntaxNode>, name: &str) -> Option<P<SyntaxNode>> {
 }
 
 /// Can be `{ name }`, too, whose value is written elsewhere.
-fn property(options: P<SyntaxNode>, name: &str) -> Option<P<SyntaxNode>> {
+pub fn property(options: P<SyntaxNode>, name: &str) -> Option<P<SyntaxNode>> {
     if options.kind() != SyntaxKind::ObjectLiteralExpression {
         return None;
     }
@@ -1129,7 +1175,7 @@ pub fn string_option(options: P<SyntaxNode>, name: &str) -> Option<&'static str>
 }
 
 /// Without parentheses and `as const`.
-fn bare(node: P<SyntaxNode>) -> P<SyntaxNode> {
+pub fn bare(node: P<SyntaxNode>) -> P<SyntaxNode> {
     ast::skip_outer_expressions(node, ast::OuterExpressionKinds::All)
 }
 
@@ -1141,6 +1187,12 @@ fn public_name(options: Option<P<SyntaxNode>>, name: &'static str) -> Option<&'s
     }
 }
 
+/// Whether the options of an input are all there.
+fn is_written(options: P<SyntaxNode>) -> bool {
+    ast::is_string_literal_like(options)
+        || options.kind() == SyntaxKind::ObjectLiteralExpression && !has_spread(options)
+}
+
 /// What an input with these options takes, if that is not the type of its property.
 fn taken(
     file: P<SourceFile>,
@@ -1149,14 +1201,6 @@ fn taken(
     class_type: Option<&str>,
     options: Option<P<SyntaxNode>>,
 ) -> Option<String> {
-    let is_written = options.is_none_or(|options| {
-        ast::is_string_literal_like(options)
-            || options.kind() == SyntaxKind::ObjectLiteralExpression
-                && options
-                    .properties()
-                    .iter()
-                    .all(|property| property.kind() != SyntaxKind::SpreadAssignment)
-    });
     match options.and_then(|options| property(options, "transform")) {
         // A transform takes other types than the member has.
         Some(_) => {
@@ -1167,13 +1211,13 @@ fn taken(
                 .filter(|&declared| is_closed(declared));
             Some(declared.map_or("any", |node| text_of(file, node)).to_string())
         }
-        None if is_written => accepted_type(file, class, member, class_type?),
+        None if options.is_none_or(is_written) => accepted_type(file, class, member, class_type?),
         // Options from elsewhere can have a transform.
         None => Some("any".to_string()),
     }
 }
 
-fn members(file: P<SourceFile>, class: P<SyntaxNode>, class_type: Option<&str>) -> Members {
+pub fn members(file: P<SourceFile>, class: P<SyntaxNode>, class_type: Option<&str>) -> Members {
     let mut result = Members::default();
     for &member in class.members() {
         let is_property = matches!(
@@ -1191,6 +1235,7 @@ fn members(file: P<SourceFile>, class: P<SyntaxNode>, class_type: Option<&str>) 
                 None => public_name(argument, name),
             };
             let Some(public) = public.map(str::to_string) else {
+                result.is_open |= decorator == "Input";
                 continue;
             };
             match decorator {
@@ -1202,10 +1247,14 @@ fn members(file: P<SourceFile>, class: P<SyntaxNode>, class_type: Option<&str>) 
                     {
                         result.unclear.push(name);
                     }
+                    result.is_open |= !argument.is_none_or(is_written);
                     let accepted = taken(file, class, name, class_type, argument);
                     if let Some(accepted) = accepted {
                         let key = quoted(name);
                         let _ = write!(result.accepted, "{key}: {accepted}; ");
+                    }
+                    if argument.is_some_and(is_required) {
+                        result.required.push(public.clone());
                     }
                     result.inputs.push((public, name));
                 }
@@ -1224,18 +1273,29 @@ fn members(file: P<SourceFile>, class: P<SyntaxNode>, class_type: Option<&str>) 
         let Some(mut callee) = call.expression() else {
             continue;
         };
+        let mut is_required = false;
         if callee.kind() == SyntaxKind::PropertyAccessExpression
             && callee.name().is_some_and(|name| name.text() == "required")
             && let Some(object) = callee.expression()
         {
             callee = object;
+            is_required = true;
         }
         if callee.kind() != SyntaxKind::Identifier {
             continue;
         }
-        let Some(public) = public_name(call.arguments().last().copied(), name) else {
+        let is_input = matches!(callee.text(), "input" | "model");
+        // What comes before the options is the value that it starts with, or is made from.
+        let has_value =
+            !is_required && matches!(callee.text(), "input" | "model" | "outputFromObservable");
+        let options = call.arguments().get(usize::from(has_value)).copied();
+        let Some(public) = public_name(options, name) else {
+            result.is_open |= is_input;
             continue;
         };
+        if is_required && is_input {
+            result.required.push(public.to_string());
+        }
         match callee.text() {
             "input" => result.inputs.push((public.to_string(), name)),
             "model" => {
