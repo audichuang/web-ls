@@ -129,6 +129,22 @@ export declare class Panel {
 }
 
 #[test]
+fn a_script_with_a_template_that_changes() {
+    // Without a CSS Module the index reads such a script only while it is open.
+    let spec = "@Component({ template: '<p class=\"card\"></p>' })\nclass Host {}\n";
+    let project = Project::new(&[
+        ("a.css", ".card { color: red }\n"),
+        ("a.spec.ts", spec),
+        ("page.html", "<p class=\"ca/*|*/rd\"></p>\n"),
+    ]);
+    let found = references(&project);
+    assert_eq!(found.len(), 2);
+    project.change_on_disk("a.spec.ts", Some(spec));
+    assert_eq!(references(&project), found);
+    project.close();
+}
+
+#[test]
 fn a_css_module_in_a_new_directory() {
     let mut project = Project::new(&[
         ("old/a.module.css", ".card { color: red }\n"),
