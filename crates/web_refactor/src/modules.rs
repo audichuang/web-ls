@@ -236,9 +236,10 @@ pub fn convert_export(selection: &Selection) -> Option<Refactoring> {
         });
         let Some(declaration) = declaration else {
             // `import("./a").then(m => m.name)` and `ns.name`; other uses go through an import.
-            let is_member = reference.parent().is_some_and(|parent| {
-                matches!(parent.kind(), Kind::PropertyAccessExpression | Kind::QualifiedName)
-                    && parent.expression() != Some(reference)
+            let is_member = reference.parent().is_some_and(|parent| match parent.kind() {
+                Kind::PropertyAccessExpression => parent.expression() != Some(reference),
+                Kind::QualifiedName => parent.as_qualified_name().right == reference,
+                _ => false,
             });
             if is_member {
                 return None;

@@ -724,11 +724,28 @@ fn unfinished_code() {
             None,
         ),
         ("refactor.rewrite", "Convert to template", "f('a' /*|*/+ b + '", Some("f(`a${b}`")),
+        ("refactor.rewrite", "Convert to template", "f('a' /*|*/+ b + '中", Some("f(`a${b}中`")),
+        (
+            "refactor.rewrite",
+            "Convert named",
+            "import { /*|*/g } from import.meta;\ng();\n",
+            Some("import * as meta1 from import.meta;\nmeta1.g();\n"),
+        ),
     ] {
         let result = refactor_files(&[("a.ts", source)], kind, title);
         let text =
             result.map(|files| files.into_iter().find(|(name, _)| name == "a.ts").unwrap().1);
         assert_eq!(text.as_deref(), expected, "{source}");
+    }
+}
+
+/// `ns.C` as a type is a use of the name that the conversion cannot rewrite.
+#[test]
+fn convert_export_used_as_a_qualified_type() {
+    for user in ["let x: ns.C;\n", "let x: ns.C =", "import D = ns.C;\n"] {
+        let user = format!("import * as ns from './a';\n{user}");
+        let files = [("a.ts", "export class /*|*/C {}\n"), ("b.ts", user.as_str())];
+        assert_eq!(refactor_files(&files, "refactor.rewrite", "Convert"), None, "{user}");
     }
 }
 
