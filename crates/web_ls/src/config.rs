@@ -554,7 +554,9 @@ fn explain_option(option: &'static CommandLineOption) -> String {
         DefaultValueDescription::Message(value) => Some(value.localize(&[])),
         _ => None,
     };
-    if let Some(default) = default.filter(|default| !default.is_empty()) {
+    if option.name == "strict" {
+        text += "\n\nDefault: `false` before TypeScript 6, then `true`";
+    } else if let Some(default) = default.filter(|default| !default.is_empty()) {
         let _ = write!(text, "\n\nDefault: `{}`", default.replace('`', ""));
     }
     text + &format!(
