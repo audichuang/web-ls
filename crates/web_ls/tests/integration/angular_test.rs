@@ -1125,6 +1125,144 @@ fn structural_directives_without_strict_templates() {
 }
 
 #[test]
+fn values_without_strict_null_checks() {
+    // The names of conditions have a type without `strict`, too.
+    let config = CONFIG.replacen("\"strict\":true", "\"strict\":false", 1).replacen(
+        '{',
+        "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ",
+        1,
+    );
+    let template = "<p *ngIf=\"user$ | async as a\">{{ a.nope }}</p>@if (user$ | async; as b) { {{ b.nope }} }
+        <p *ngIf=\"{ c: 1 } as c\">{{ c.nope }}</p>@if (users; as d) { {{ d.nope }}{{ d[0].nope }} }";
+    let template = format!("/*|*/{template}\n");
+    assert_eq!(errors(declared(&template, CLASS, CARD, &config)), ["2339 nope"; 5]);
+    // The same if `strict` is not set, with TypeScript 5. There is no hint about the generated code either.
+    let config = config.replacen("\"strict\":false,", "", 1);
+    let project = Project::new(&[
+        ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
+        ("node_modules/@angular/common/index.d.ts", COMMON),
+        ("node_modules/typescript/package.json", r#"{"version":"5.9.3"}"#),
+        ("tsconfig.json", &config),
+        (TEMPLATE, &template),
+        (COMPONENT.0, CLASS),
+        ("card.ts", CARD),
+    ]);
+    let report: lsproto::RelatedFullDocumentDiagnosticReport =
+        project.typed(Method::TEXT_DOCUMENT_DIAGNOSTIC, "");
+    let codes: Vec<_> =
+        report.items.iter().filter_map(|item| item.code.as_ref()?.integer).collect();
+    assert_eq!(codes, [2339; 5]);
+    project.close();
+}
+
+#[test]
+fn names_of_conditions() {
+    let config =
+        CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
+    let class = CLASS.replace("  count = 1\n", "  count = 1\n  lookup(): unknown { return 1 }\n  show(mode: 'edit' | 'view') {}\n  load() { return Promise.resolve(1) }\n  later: Promise<number> | null = null\n");
+    for strict in ["\"strict\":true", "\"strict\":false"] {
+        let config = config.replacen("\"strict\":true", strict, 1);
+        for (template, expected) in [
+            // The name can be that of the value, also of one around it.
+            ("@if (user; as user) { {{ user.name }}{{ user.nope }} }", vec!["2339 nope"]),
+            ("<p *ngIf=\"user as user\">{{ user.name }}{{ user.nope }}</p>", vec!["2339 nope"]),
+            (
+                "@if (user$ | async; as user) { @if (user.name; as user) { {{ user.nope }} } }",
+                vec!["2339 nope"],
+            ),
+            // A handler runs later, and knows what the condition says.
+            (
+                "@if (find(); as one) { <p (click)=\"select(one)\"></p> }<p *ngIf=\"user\" (click)=\"select(user)\"></p>",
+                vec![],
+            ),
+            ("@if (hidden.match(/(a+)/); as parts) { {{ parts.nope }} }", vec!["2339 nope"]),
+            ("@if (user && /a+/; as part) { {{ user.name }}{{ part.nope }} }", vec!["2339 nope"]),
+            // The other inputs are not about the name.
+            ("<p *ngIf=\"map as map; else map['a']\">{{ map['a'] }}</p>", vec![]),
+            (
+                "<p *ngIf=\"users[0] as users; else users[0]\">{{ users.name }}{{ users[0] }}</p>",
+                if strict.ends_with("true") { vec!["7053 users[0]"] } else { vec![] },
+            ),
+            // Angular's variable has the type `string`.
+            ("@if (count ? 'edit' : 'view'; as mode) { {{ show(mode) }} }", vec!["2345 mode"]),
+            (
+                "<p *ngIf=\"count ? 'edit' : 'view' as mode\">{{ show(mode) }}</p>",
+                vec!["2345 mode"],
+            ),
+            // Without `async`.
+            (
+                "@if (load(); as one) { {{ one }} }<p *ngIf=\"load() as one\">{{ one }}</p>",
+                if strict.ends_with("true") { vec!["2801 load()"; 2] } else { vec![] },
+            ),
+            (
+                "@if (count && load(); as one) { {{ one }} }",
+                if strict.ends_with("true") { vec!["2801 load()"] } else { vec![] },
+            ),
+            ("@if (later; as one) { {{ one }} }<p *ngIf=\"later as one\">{{ one }}</p>", vec![]),
+            // A value that says nothing.
+            ("<p *ngIf=\"take(1, 'a')\"></p>", vec!["1345 take(1, 'a')"]),
+            ("@if (take(1, 'a'); as one) { {{ one }} }", vec!["1345 take(1, 'a')"]),
+            ("@if (user && /[/]/; as part) { {{ user.name }}{{ part.nope }} }", vec!["2339 nope"]),
+            (
+                "@if (user.nope; as one) { {{ one }} }",
+                if strict.ends_with("true") {
+                    vec!["2531 user", "2339 nope"]
+                } else {
+                    vec!["2339 nope"]
+                },
+            ),
+            // Still being written: shown once.
+            ("@if (users. | async; as one) { {{ one }} }", vec!["1003 "]),
+            // The rest of the template still has its problems.
+            ("@if (users. | async; as one) { }{{ count.nope }}", vec!["1003 ", "2339 nope"]),
+            // Like in Angular, only `@if` narrows what is unknown.
+            ("@if (lookup(); as one) { {{ one.toString() }} }", vec![]),
+            (
+                "<p *ngIf=\"lookup(); let one\">{{ one.toString() }}</p>",
+                if strict.ends_with("true") { vec!["18046 one"] } else { vec![] },
+            ),
+            (
+                "@if (count) { } @else if (user$ | async; as one) { {{ one.nope }} } @else { {{ count }} }",
+                vec!["2339 nope"],
+            ),
+            (
+                "<p *ngIf=\"users.length as total; else none\">{{ total.nope }}</p><ng-template #none />",
+                vec!["2339 nope"],
+            ),
+        ] {
+            let template = format!("/*|*/{template}\n");
+            let found = errors(declared(&template, &class, CARD, &config));
+            assert_eq!(found, expected, "{strict} {template}");
+        }
+        // What the value has is written in the template.
+        for usage in [
+            "<p *ngIf=\"{ item: user$ | async } as all\">{{ all./*|*/item }}</p>",
+            "<p *ngIf=\"{ item: user } as all\">{{ all./*|*/item }}</p>",
+            "@if ({ item: user$ | async }; as all) { {{ all./*|*/item }} }",
+        ] {
+            let project = declared(usage, &class, CARD, &config);
+            let edit: lsproto::WorkspaceEdit =
+                project.typed(Method::TEXT_DOCUMENT_RENAME, r#","newName":"total""#);
+            let expected = usage.replace("/*|*/", "").replace("item", "total");
+            assert_eq!(project.apply(edit), [(TEMPLATE.to_string(), expected)], "{strict}");
+            project.close();
+        }
+        for usage in [
+            "<p *ngIf=\"/*|*/find() as one\">{{ one }}</p>",
+            "@if (/*|*/find(); as one) { {{ one }} }",
+        ] {
+            let project = declared(usage, &class, CARD, &config);
+            let response: lsproto::ReferencesResponse = project.typed(
+                Method::TEXT_DOCUMENT_REFERENCES,
+                r#","context":{"includeDeclaration":false}"#,
+            );
+            assert_eq!(project.show(response.locations), [format!("{TEMPLATE}:1:find")], "{usage}");
+            project.close();
+        }
+    }
+}
+
+#[test]
 fn calls_without_strict_templates() {
     // The parameters of a method of an `any` are not known, but a variable is still not to be changed.
     let template = "<p *appLet=\"count as a\" (click)=\"a = 1\">{{ a.toFixed('2') }}{{ select(count) }}</p>

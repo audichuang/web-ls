@@ -231,6 +231,13 @@ fn diagnostic_directives(output: &Output) -> Vec<MappedDiagnosticDirective> {
             position = segment.virtual_end;
         }
         diagnostic_directives.push(ignore(position, end));
+        let mut position = 0;
+        while let Some(start) = output.code.text[position..].find(angular::UNCHECKED.0) {
+            let start = position + start;
+            let length = output.code.text[start..].find(angular::UNCHECKED.1);
+            position = length.map_or(output.code.text.len(), |length| start + length);
+            diagnostic_directives.push(ignore(start as u32, position as u32));
+        }
     } else {
         diagnostic_directives.push(ignore(0, end));
     }
