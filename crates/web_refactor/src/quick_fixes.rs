@@ -242,6 +242,12 @@ impl Problem<'_> {
                 }),
             Kind::TypeParameter => {
                 let parent = node.parent()?;
+                if parent.kind() == Kind::InferType {
+                    return Some((
+                        format!("Replace 'infer {}' with 'unknown'", node.name()?.text()),
+                        vec![Edit::replace(start_of(parent, file), end_of(parent), "unknown")],
+                    ));
+                }
                 let parameters = parent.type_parameters();
                 if parameters.len() == 1 {
                     let open = self.text()[..start_of(node, file) as usize].rfind('<')? as u32;

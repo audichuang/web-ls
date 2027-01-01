@@ -42,6 +42,11 @@ fn fixes() {
         ("Prefix 'x'", "export function f(x: number) {}\n", "export function f(_x: number) {}\n"),
         ("Remove unused 'T'", "export function f<T>() {}\n", "export function f() {}\n"),
         (
+            "Replace 'infer U' with 'unknown'",
+            "export type A<T> = T extends (infer U)[] ? 1 : 2;\n",
+            "export type A<T> = T extends (unknown)[] ? 1 : 2;\n",
+        ),
+        (
             "Make the containing",
             "export function f(): number {\n  await 1;\n  return 1;\n}\n",
             "export async function f(): Promise<number> {\n  await 1;\n  return 1;\n}\n",
