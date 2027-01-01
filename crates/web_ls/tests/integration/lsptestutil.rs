@@ -352,14 +352,9 @@ pub fn acknowledge_registrations() -> ServerRequestHandler {
 }
 
 pub fn test_server_options(cwd: &str, files: &[(&str, &str)]) -> ServerOptions {
-    let fs: Arc<dyn tsrs_vfs::FS> =
-        Arc::new(tsrs_vfs::bundled::wrap_fs(tsrs_vfs::vfstest::from_map(
-            files.iter().map(|&(path, text)| match text.strip_prefix("symlink:") {
-                Some(target) => (path, tsrs_vfs::vfstest::symlink(target)),
-                None => (path, text.into()),
-            }),
-            false,
-        )));
+    let fs: Arc<dyn tsrs_vfs::FS> = Arc::new(tsrs_vfs::bundled::wrap_fs(
+        tsrs_vfs::vfstest::from_map(files.iter().copied(), false),
+    ));
     ServerOptions {
         in_: Box::new(NullReader),
         out: Box::new(NullWriter),

@@ -101,7 +101,7 @@ export class Page { title = ''; read(card: Card) { return card.header } }
         let project = Project::new(&[
             ("package.json", r#"{"dependencies":{"@angular/core":"22.0.0","card":"1.0.0"}}"#),
             ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
-            ("node_modules/card", "symlink:/p/node_modules/.pnpm/card@1.0.0/node_modules/card"),
+            ("node_modules/card", "link:/p/node_modules/.pnpm/card@1.0.0/node_modules/card"),
             (
                 "node_modules/.pnpm/card@1.0.0/node_modules/card/package.json",
                 r#"{"name":"card","types":"index.d.ts","dependencies":{"@angular/core":"22.0.0"}}"#,
@@ -415,7 +415,7 @@ export class Page { read(kid: Kid) { return kid.size } }
         ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
         ("tsconfig.json", &config),
         ("shared/kid.ts", kid),
-        ("kid.ts", "symlink:/p/shared/kid.ts"),
+        ("kid.ts", "link:/p/shared/kid.ts"),
         ("page.ts", page),
         ("page.html", "<app-kid [si/*|*/ze]=\"1\" />"),
     ]);

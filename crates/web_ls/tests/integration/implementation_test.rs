@@ -18,9 +18,9 @@ fn assert_few_searches(files: &[(&str, &str)], references: usize) {
     let project = Project::new(files);
     let timed = |method, extra, expected| {
         let start = Instant::now();
-        let found: lsproto::ReferencesResponse = project.typed(method, extra);
+        let found: lsproto::Value = project.request(method, extra).expect("the request failed");
         let time = start.elapsed();
-        assert_eq!(found.locations.unwrap().len(), expected);
+        assert!(matches!(found, lsproto::Value::Array(all) if all.len() == expected));
         time
     };
     let (mut one_search, mut all_searches) = (Duration::MAX, Duration::MAX);
