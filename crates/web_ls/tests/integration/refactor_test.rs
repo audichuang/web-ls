@@ -1,3 +1,5 @@
+use tsrs_lsproto::Method;
+
 use crate::harness::Project;
 
 /// The files after the refactoring whose title starts with `title`, or None if it is not offered.
@@ -735,4 +737,70 @@ fn missing_imports() {
         .unwrap(),
         [("a.ts".to_string(), "import { B, a } from \"./lib\";\n\na; new B();\n".to_string())]
     );
+}
+
+/// The actions of `kind` for `selected` and the errors of the file, first in a new program and then after other
+/// requests for `earlier`.
+fn before_and_after(source: &str, earlier: &str, kind: &str, selected: &str) -> [String; 2] {
+    let source = format!("/*|*/{source}");
+    [false, true].map(|asks_earlier| {
+        let mut project =
+            Project::new(&[("lib.ts", "export const value = 1;\n"), ("a.ts", source.as_str())]);
+        if asks_earlier {
+            project.select(earlier);
+            project.request(Method::TEXT_DOCUMENT_HOVER, "").unwrap();
+            project.code_actions("refactor.extract", "[]");
+        }
+        project.select(selected);
+        let actions: Vec<(String, Vec<(String, String)>)> = project
+            .code_actions(kind, "[]")
+            .into_iter()
+            .map(|action| (action.title, project.apply(action.edit.unwrap())))
+            .collect();
+        let errors = project.request(Method::TEXT_DOCUMENT_DIAGNOSTIC, "").unwrap();
+        project.close();
+        format!("{actions:?}\n{errors:?}")
+    })
+}
+
+#[test]
+fn earlier_requests_add_no_missing_import() {
+    // A decorator is not valid here, and the check of the file does not visit its name.
+    let source = "function f(@value: number) {}\n";
+    let [before, after] = before_and_after(source, "value", "source.addMissingImports", "f");
+    assert_eq!(before, after);
+}
+
+#[test]
+fn refactorings_change_no_diagnostic() {
+    for (source, selected) in [
+        // Nor does it visit the module's name without its first quote.
+        ("import { foo } from ./a';\nfoo();\n", "a"),
+        // The hint that nothing reads `x` stays.
+        ("function f() {\n  let x = 0;\n  x = 1;\n  return 2 + 3;\n}\n", "2 + 3"),
+    ] {
+        let [before, after] = before_and_after(source, selected, "refactor.extract", "f");
+        assert_eq!(before, after, "{source}");
+    }
+}
+
+#[test]
+fn errors_stay_the_same_when_asked_again() {
+    let source = "/*|*/function f(a?: { b: number }) { a.b; a(); if (a.b) {} }\n";
+    let project = Project::new(&[("a.ts", source)]);
+    let ask = || project.request(Method::TEXT_DOCUMENT_DIAGNOSTIC, "").unwrap();
+    let first = ask();
+    assert_eq!(ask(), first);
+    project.close();
+}
+
+#[test]
+fn earlier_requests_change_no_type() {
+    for (source, earlier, selected) in [
+        ("const name = 1\nconst name1 = a.name\n(name1)\n", "name1)", "a.name\n(name1)"),
+        ("const a = b + 1(a * 2, a);\n", "a * 2", "a"),
+    ] {
+        let [before, after] = before_and_after(source, earlier, "refactor.extract", selected);
+        assert_eq!(before, after, "{source}");
+    }
 }

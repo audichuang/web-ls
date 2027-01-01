@@ -280,6 +280,12 @@ impl Project {
         self.end = self.start;
     }
 
+    /// Selects the first `part` of the file.
+    pub fn select(&mut self, part: &str) {
+        self.start = self.text(&self.path).find(part).expect("the file has no such part");
+        self.end = self.start + part.len();
+    }
+
     /// Sends a request at the cursor; `extra` holds more members of the params.
     pub fn request(&self, method: Method, extra: &str) -> Result<Value, String> {
         let text = self.text(&self.path);

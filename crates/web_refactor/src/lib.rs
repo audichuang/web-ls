@@ -14,9 +14,12 @@ mod quick_fixes;
 mod signature;
 mod types;
 
+use std::ops::DerefMut;
+
 use tsrs_ast::{self as ast, Kind, Node, SourceFile};
+use tsrs_checker::Checker;
 use tsrs_core::collections::OrderedMap;
-use tsrs_core::context::Context;
+use tsrs_core::context::{CheckerLifetime, Context, with_checker_lifetime};
 use tsrs_core::{P, TextRange};
 use tsrs_ls::LanguageService;
 use tsrs_ls::lsconv::file_name_to_document_uri;
@@ -83,6 +86,23 @@ pub(crate) struct Selection<'a> {
     pub file: P<SourceFile>,
     pub start: u32,
     pub end: u32,
+}
+
+impl Selection<'_> {
+    /// The checker that reports the errors of the file, after it did. What a checker infers for a part of a file can
+    /// depend on the parts it looked at before, so on one that other requests use, the same type is not always the same.
+    /// There is only one: drop it before the next call.
+    pub fn checker_of_types(&self) -> Option<impl DerefMut<Target = Checker> + use<>> {
+        // A cancelled check costs the checker, so do not start with another one.
+        if self.ctx.is_canceled() {
+            return None;
+        }
+        let ctx = with_checker_lifetime(self.ctx, CheckerLifetime::Diagnostics);
+        let mut checker = self.ls.get_program().get_type_checker_for_file(&ctx, self.file);
+        // Errors and hints, such as of unused variables: a question about a name counts as a use of it.
+        checker.get_suggestion_diagnostics(&ctx, self.file);
+        (!checker.was_canceled()).then_some(checker)
+    }
 }
 
 pub fn code_actions(

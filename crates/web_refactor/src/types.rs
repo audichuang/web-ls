@@ -132,8 +132,7 @@ pub fn infer_return_type(selection: &Selection) -> Option<Refactoring> {
     };
     let head = text[..head_end as usize].trim_end();
     let result = {
-        let program = selection.ls.get_program();
-        let mut checker = program.get_type_checker_for_file(selection.ctx, file);
+        let mut checker = selection.checker_of_types()?;
         let signature = checker.get_signature_from_declaration_exported(function);
         let kind = checker.get_return_type_of_signature_exported(signature);
         printed(selection, &mut checker, kind, function)?
@@ -187,8 +186,7 @@ pub fn generate_accessors(selection: &Selection) -> Option<Refactoring> {
     let kind = match property.type_node() {
         Some(kind) => Some(text_of(kind, file).to_string()),
         None if is_typed => {
-            let program = selection.ls.get_program();
-            let mut checker = program.get_type_checker_for_file(selection.ctx, file);
+            let mut checker = selection.checker_of_types()?;
             let kind = checker.get_type_at_location(name);
             Some(printed(selection, &mut checker, kind, property)?)
         }
@@ -305,8 +303,7 @@ pub fn to_optional_chain(selection: &Selection) -> Option<Refactoring> {
     }
     {
         // Another falsy value than null and undefined is not what `?.` stops at.
-        let program = selection.ls.get_program();
-        let mut checker = program.get_type_checker_for_file(selection.ctx, file);
+        let mut checker = selection.checker_of_types()?;
         if !operands[first..last].iter().all(|&operand| only_nullish(&mut checker, operand)) {
             return None;
         }
