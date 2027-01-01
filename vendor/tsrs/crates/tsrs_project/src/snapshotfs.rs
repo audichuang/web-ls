@@ -1137,6 +1137,8 @@ pub struct SourceFS {
     seen_files: Option<Arc<SyncMap<Path, String>>>,
     // A cloned program's host takes over the previous host's seen files (`set_seen_files`).
     inherited_seen_files: OnceLock<Option<Arc<SyncMap<Path, String>>>>,
+    // tsrs-only: and its missing directories. Go loses them, so what is installed after an edit is not found.
+    inherited_missing_directories: OnceLock<Option<Arc<SyncSet<Path>>>>,
     source: Arc<dyn FileSource>,
     // `freeze` replaces the builder with the finished snapshot's file system. The builder stays referenced, emptied
     // by `SnapshotFSBuilder::release`.
@@ -1160,6 +1162,7 @@ pub(crate) fn new_source_fs(
         missing_directories,
         seen_files,
         inherited_seen_files: OnceLock::new(),
+        inherited_missing_directories: OnceLock::new(),
         source,
         frozen_source: OnceLock::new(),
     }
@@ -1194,6 +1197,20 @@ impl SourceFS {
         assert!(
             self.inherited_seen_files.set(seen_files).is_ok(),
             "set_seen_files can only be called once"
+        );
+    }
+
+    fn missing_directories_ref(&self) -> Option<&Arc<SyncSet<Path>>> {
+        self.inherited_missing_directories.get().unwrap_or(&self.missing_directories).as_ref()
+    }
+
+    // tsrs-only: see `inherited_missing_directories`.
+    pub(crate) fn inherit_missing_directories(&self, previous: &SourceFS) {
+        assert!(
+            self.inherited_missing_directories
+                .set(previous.missing_directories_ref().cloned())
+                .is_ok(),
+            "inherit_missing_directories can only be called once"
         );
     }
 
@@ -1241,7 +1258,7 @@ impl SourceFS {
         if self.seen_files_ref().is_some_and(|s| s.load(path).is_some()) {
             return true;
         }
-        if let Some(missing_directories) = &self.missing_directories
+        if let Some(missing_directories) = self.missing_directories_ref()
             && !missing_directories.is_empty()
         {
             let mut path = path.clone();
@@ -1318,7 +1335,7 @@ impl FS for SourceFS {
         let exists = self.source_ref().fs().directory_exists(path);
         if !exists
             && self.is_tracking()
-            && let Some(missing_directories) = &self.missing_directories
+            && let Some(missing_directories) = self.missing_directories_ref()
         {
             missing_directories.add((self.to_path)(path));
         }

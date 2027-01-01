@@ -2167,12 +2167,10 @@ impl ProjectCollectionBuilder {
                     project.program_update_kind = result.update_kind;
                     project.program_last_update = self.new_snapshot_id;
                     if result.update_kind == ProgramUpdateKind::Cloned {
-                        project
-                            .host
-                            .as_ref()
-                            .unwrap()
-                            .source_fs
-                            .set_seen_files(old_host.as_ref().unwrap().source_fs.seen_files());
+                        let source_fs = &project.host.as_ref().unwrap().source_fs;
+                        let old_source_fs = &old_host.as_ref().unwrap().source_fs;
+                        source_fs.set_seen_files(old_source_fs.seen_files());
+                        source_fs.inherit_missing_directories(old_source_fs);
                     }
                     if result.update_kind == ProgramUpdateKind::NewFiles {
                         files_changed = true;
