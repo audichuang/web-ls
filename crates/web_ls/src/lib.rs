@@ -49,12 +49,14 @@ use web_syntax::markup::Language;
 
 use crate::document::Document;
 use crate::project::{Libraries, Project};
+use crate::tailwind::Designs;
 
 #[derive(Default)]
 pub struct WebExtension {
     encoding: OnceLock<PositionEncoding>,
     index: OnceLock<Arc<Index>>,
     libraries: Arc<Libraries>,
+    designs: Arc<Designs>,
     snippets: OnceLock<bool>,
     /// The open HTML files whose scripts the TypeScript server has.
     scripts: Mutex<FxHashSet<String>>,
@@ -67,6 +69,7 @@ pub struct WebExtension {
 pub(crate) struct Workspace {
     pub index: Arc<Index>,
     pub libraries: Arc<Libraries>,
+    pub designs: Arc<Designs>,
     pub encoding: PositionEncoding,
     /// Whether the client can place the cursor inside of completed text.
     pub snippets: bool,
@@ -89,6 +92,7 @@ impl WebExtension {
         Some(Workspace {
             index: Arc::clone(self.index.get()?),
             libraries: Arc::clone(&self.libraries),
+            designs: Arc::clone(&self.designs),
             encoding: self.encoding.get().copied().unwrap_or(PositionEncoding::Utf16),
             snippets: self.snippets.get().copied().unwrap_or_default(),
         })
@@ -310,7 +314,8 @@ impl WebExtension {
             return None;
         }
         let (message, method) = (scripts::request(uri, req), req.method);
-        let restore = move |result| scripts::restore(&document, method, result);
+        let workspace = workspace.clone();
+        let restore = move |result| scripts::restore(&workspace, &document, method, result);
         Some(Dispatch::Redirect(Box::new(message), Some(Box::new(restore))))
     }
 
@@ -340,6 +345,44 @@ impl WebExtension {
         let document = workspace.document_with_text(&path, text.into())?;
         routes::link_at(&document.text, document.offset(position))?;
         Some((workspace, document))
+    }
+
+    /// What of a file can have colors: also the template and styles in a script, and a script with classes of Tailwind.
+    fn colored_document(workspace: &Workspace, path: &str) -> Option<Document> {
+        if is_plain_script(path) {
+            let text = workspace.index.text(path).filter(|text| text.contains("@Component"))?;
+            return workspace.inline_document(path, text);
+        }
+        let is_script = FileKind::from_path(path) == Some(FileKind::Script);
+        if is_script && !workspace.uses_tailwind(path) {
+            return None;
+        }
+        workspace.document(path)
+    }
+
+    /// What this crate checks of a file the TypeScript server has: a component, the template and styles in a script, or
+    /// a script with JSX.
+    fn checked_document(
+        workspace: &Workspace,
+        ls: &LanguageService,
+        uri: &DocumentUri,
+    ) -> Option<Document> {
+        let path = path_of(uri)?;
+        let kind = FileKind::from_path(&path)?;
+        // The classes of JSX in an HTML file are found in the file itself.
+        if kind == FileKind::Script
+            && !is_plain_script(&path)
+            && (scripts::is_of_html(&path) || !workspace.uses_tailwind(&path))
+        {
+            return None;
+        }
+        let text = ls.get_program_and_file(uri).1.original_text();
+        if is_plain_script(&path) {
+            return text
+                .contains("@Component")
+                .then(|| workspace.inline_document(&path, text.into()))?;
+        }
+        workspace.document_with_text(&path, text.into())
     }
 
     /// The document of a request the TypeScript server handles, if this crate indexes it.
@@ -457,13 +500,14 @@ impl Workspace {
                 formatting::format(document, self.is_angular(document), params.options).to_json()
             }
             Method::TEXT_DOCUMENT_DIAGNOSTIC => {
-                let items = check::diagnostics(document);
+                let items = check::diagnostics(self, document);
                 lsproto::RelatedFullDocumentDiagnosticReport { items, ..Default::default() }
                     .to_json()
             }
             Method::TEXT_DOCUMENT_CODE_ACTION => {
                 let params = req.unmarshal_params::<lsproto::CodeActionParams>()?;
-                let actions = check::fixes(document, params.range, params.context.only.as_deref());
+                let only = params.context.only.as_deref();
+                let actions = check::fixes(self, document, params.range, only);
                 lsproto::CodeActionResponse { command_or_code_action_array: Some(actions) }
                     .to_json()
             }
@@ -692,6 +736,8 @@ impl Extension for WebExtension {
         vec![
             "**/*.{css,pcss,postcss,scss,less,html,htm,vue,svelte,astro}".to_string(),
             "**/*.{ts,tsx,js,jsx,mts,cts,mjs,cjs}".to_string(),
+            // What a package depends on.
+            "**/package.json".to_string(),
         ]
     }
 
@@ -740,17 +786,24 @@ impl Extension for WebExtension {
         }
         // Clients ask about colors in every language; the TypeScript server does not know these requests.
         if req.method == lsproto::TEXT_DOCUMENT_COLOR_PRESENTATION_INFO.method {
-            let colors = req.params.as_ref().map_or(Value::Null, color::presentations);
-            return Ok(Dispatch::Respond(Box::new(move || Ok(colors))));
+            let params = req.params.clone().unwrap_or_default();
+            return Ok(Dispatch::Respond(Box::new(move || {
+                let colors = color::presentations(&params);
+                if !workspace.uses_tailwind(&path) {
+                    return Ok(colors);
+                }
+                Ok(match Self::colored_document(&workspace, &path) {
+                    Some(document) => color::in_class(&document, &params, colors),
+                    None => colors,
+                })
+            })));
         }
         if req.method == lsproto::TEXT_DOCUMENT_DOCUMENT_COLOR_INFO.method {
             return Ok(Dispatch::Respond(Box::new(move || {
-                let document = FileKind::from_path(&path)
-                    .filter(|kind| *kind != FileKind::Script)
-                    .and_then(|_| workspace.document(&path));
+                let document = Self::colored_document(&workspace, &path);
                 Ok(document.map_or_else(
                     || Value::Array(Vec::new()),
-                    |document| Workspace::document_colors(&document),
+                    |document| workspace.document_colors(&document),
                 ))
             })));
         }
@@ -849,11 +902,12 @@ impl Extension for WebExtension {
             let code_action = Some(action);
             actions.push(lsproto::CommandOrCodeAction { code_action, ..Default::default() });
         }
-        if let Some(path) = path_of(&params.text_document.uri)
-            && FileKind::from_path(&path) == Some(FileKind::Markup)
-            && let Some(document) = self.workspace().and_then(|own| own.document(&path))
+        if let Some(workspace) = self.workspace()
+            && let Some(document) =
+                Self::checked_document(&workspace, ls, &params.text_document.uri)
         {
-            actions.extend(check::fixes(&document, params.range, params.context.only.as_deref()));
+            let only = params.context.only.as_deref();
+            actions.extend(check::fixes(&workspace, &document, params.range, only));
         }
         match self.index.get() {
             Some(index) => lint::code_actions(ctx, ls, index, params, actions),
@@ -890,26 +944,12 @@ impl Extension for WebExtension {
             },
             diagnostics,
         );
-        // The styles of components, whose scripts and templates the language service checks.
-        if let Some(path) = path_of(uri)
-            && FileKind::from_path(&path) == Some(FileKind::Markup)
-            && let Some(workspace) = self.workspace()
+        // The styles and classes of components, whose scripts and templates the language service checks.
+        if let Some(workspace) = self.workspace()
+            && let Some(document) = Self::checked_document(&workspace, ls, uri)
         {
-            let (_, file) = ls.get_program_and_file(uri);
-            if let Some(document) = workspace.document_with_text(&path, file.original_text().into())
-            {
-                diagnostics.extend(check::diagnostics(&document));
-                diagnostics.extend(workspace.missing_pipes(&document));
-            }
-        }
-        if let Some(path) = path_of(uri).filter(|path| is_plain_script(path))
-            && let Some(workspace) = self.workspace()
-        {
-            let text = ls.get_program_and_file(uri).1.original_text();
-            if text.contains("@Component")
-                && let Some(document) = workspace.inline_document(&path, text.into())
-            {
-                diagnostics.extend(check::diagnostics(&document));
+            diagnostics.extend(check::diagnostics(&workspace, &document));
+            if document.kind == FileKind::Markup {
                 diagnostics.extend(workspace.missing_pipes(&document));
             }
         }
