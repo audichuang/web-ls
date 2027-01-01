@@ -195,7 +195,8 @@ pub struct Project {
     pub(crate) config_file_path: Path,
 
     pub(crate) dirty: bool,
-    pub(crate) dirty_file_path: Path,
+    // tsrs-only: Go keeps one path and builds the program again when a second file changed. Empty: build it again.
+    pub(crate) dirty_file_paths: Vec<Path>,
 
     pub(crate) host: Option<Arc<CompilerHostImpl>>,
     pub command_line: Option<P<ParsedCommandLine>>,
@@ -408,7 +409,7 @@ fn new_project(
         config_file_name: String::new(),
         config_file_path: Path::default(),
         dirty: true,
-        dirty_file_path: Path::default(),
+        dirty_file_paths: Vec::new(),
         host: None,
         command_line: None,
         command_line_with_typings_files: Arc::new(OnceLock::new()),
@@ -554,7 +555,7 @@ impl Project {
         self.command_line_with_typings_files = Arc::new(OnceLock::new());
         self.potential_project_references = None;
         self.dirty = true;
-        self.dirty_file_path = Path::default();
+        self.dirty_file_paths.clear();
     }
 
     // project.go:443
@@ -663,31 +664,45 @@ impl Project {
         // quarter of a slab would take a slab of its own: 1 MiB of the compressed-pointer range per program (#1357).
         let region = Region::new(64 << 10);
         let region_scope = region.enter();
-        let reuse = !self.dirty_file_path.0.is_empty()
+        let reuse = !self.dirty_file_paths.is_empty()
             && self.program.is_some_and(|program| Some(program.command_line()) == command_line);
         if reuse {
             let old_program = self.program.unwrap();
-            let (program, dirty_file, cloned) = old_program.update_program(
-                &program_ctx,
-                &self.dirty_file_path,
-                Arc::<CompilerHostImpl>::clone(&host),
-                Some(create_checker_pool),
-                Some(create_module_resolver),
-            );
-            new_program_result = program.unwrap_or_else(|err| panic!("{err}"));
-            program_cloned = cloned;
+            let mut latest = old_program;
+            let mut dirty_files = Vec::new();
+            for path in &self.dirty_file_paths {
+                let (program, dirty_file, cloned) = latest.update_program(
+                    &program_ctx,
+                    path,
+                    Arc::<CompilerHostImpl>::clone(&host),
+                    Some(Arc::clone(&create_checker_pool)),
+                    Some(Arc::clone(&create_module_resolver)),
+                );
+                let program = program.unwrap_or_else(|err| panic!("{err}"));
+                if !std::ptr::eq(latest, old_program) {
+                    // SAFETY: made by this loop, which has gone on to the next; nothing else has seen it.
+                    unsafe { tsrs_compiler::free_program(latest) };
+                }
+                latest = program;
+                dirty_files.extend(dirty_file);
+                program_cloned = cloned;
+                if !cloned {
+                    break;
+                }
+            }
+            new_program_result = latest;
             let (parse_cache, journal) = host.builder_parse_cache_journal();
             let content_mapped_parse_cache = host.builder_content_mapped_parse_cache();
             if program_cloned {
                 update_kind = ProgramUpdateKind::Cloned;
                 for &file in new_program_result.source_files() {
-                    // Use pointer identity: dirtyFile is the exact instance UpdateProgram acquired,
-                    // and it is the only file whose refcount is already accounted for.
-                    if Some(file) != dirty_file
+                    // Use pointer identity: dirtyFiles are the exact instances UpdateProgram acquired,
+                    // and they are the only files whose refcount is already accounted for.
+                    if !dirty_files.contains(&file)
                         && !file.is_content_mapper_failure_stub()
                         && !file.is_content_mapper_supplemental()
                     {
-                        // UpdateProgram acquired the changed file only, so we need to ref everything else
+                        // UpdateProgram acquired the changed files only, so we need to ref everything else
                         if file.content_mapper().is_empty() {
                             journal.ref_(&parse_cache, parse_cache_key_for_file(file));
                         } else {
@@ -710,17 +725,19 @@ impl Project {
                         }
                     }
                 }
-            } else if let Some(dirty_file) = dirty_file {
+            } else {
                 // UpdateProgram always acquires the dirty file before deciding whether it can
-                // reuse the old program. If it falls back to a full rebuild, release that
-                // speculative acquire so the rebuilt program is the only remaining owner.
-                if dirty_file.content_mapper().is_empty() {
-                    journal.deref(&parse_cache, &parse_cache_key_for_file(dirty_file));
-                } else {
-                    journal.deref_content_mapped(
-                        &content_mapped_parse_cache,
-                        &content_mapped_parse_cache_key_for_file(dirty_file),
-                    );
+                // reuse the old program. If it falls back to a full rebuild, release these
+                // speculative acquires so the rebuilt program is the only remaining owner.
+                for dirty_file in dirty_files {
+                    if dirty_file.content_mapper().is_empty() {
+                        journal.deref(&parse_cache, &parse_cache_key_for_file(dirty_file));
+                    } else {
+                        journal.deref_content_mapped(
+                            &content_mapped_parse_cache,
+                            &content_mapped_parse_cache_key_for_file(dirty_file),
+                        );
+                    }
                 }
             }
         } else {
@@ -881,7 +898,7 @@ impl Cloneable for Project {
             config_file_path: self.config_file_path.clone(),
 
             dirty: self.dirty,
-            dirty_file_path: self.dirty_file_path.clone(),
+            dirty_file_paths: self.dirty_file_paths.clone(),
 
             host: self.host.clone(),
             command_line: self.command_line,

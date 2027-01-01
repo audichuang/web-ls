@@ -39,6 +39,9 @@ They add:
 20. `LanguageService::declare_members`, which declares members in a class and imports their types, and
    `Checker::get_base_constructors`; a setter with a pattern as its parameter can be declared
 21. going to implementations: the searches of one request share what they have in common
+22. references, renames and moved files also search the other configs that a `tsconfig.json` lists for the same sources;
+    they stay loaded while a file of theirs or of a config next to them is open
+23. a project that is behind by several changed files follows them one by one instead of being built again
 
 ## Change a patch
 

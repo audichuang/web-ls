@@ -657,7 +657,7 @@ impl ProjectCollectionBuilder {
             if summary.has_excessive_non_create_watch_events() {
                 value.change(&mut |p: &mut Project| {
                     p.dirty = true;
-                    p.dirty_file_path = Path::default();
+                    p.dirty_file_paths.clear();
                     logger.logf(format_args!("Marking project as dirty due to excessive watch changes: {}", p.id()));
                 });
                 return true;
@@ -743,7 +743,7 @@ impl ProjectCollectionBuilder {
         }
         value.change(&mut |project: &mut Project| {
             project.dirty = true;
-            project.dirty_file_path = Path::default();
+            project.dirty_file_paths.clear();
             logger.logf(format_args!(
                 "Marking project as dirty due to content mapper configuration changes: {}",
                 project.id()
@@ -845,6 +845,35 @@ impl ProjectCollectionBuilder {
             }
         }
 
+        // tsrs-only: what a search loaded for the files that are open stays for the next one. Without this, each file that
+        // is opened would unload it, and a config that is parsed again leaves the old one in memory.
+        let mut retain_configs: Set<Path> = Set::default();
+        loop {
+            let count = to_remove_projects.borrow().len();
+            let mut projects = Vec::new();
+            self.configured_projects.range(|entry| {
+                projects
+                    .extend(entry.value().filter(|_| !to_remove_projects.borrow().has(&entry.key().0)));
+                true
+            });
+            for (solution, siblings, _) in
+                self.solution_siblings(projects, ProjectLoadKind::Find, logger)
+            {
+                retain_configs.add(solution);
+                for (_, path, _) in siblings {
+                    if let Some(sibling) =
+                        self.configured_projects.load(&ConfiguredProjectID(path.clone()))
+                    {
+                        retain_configured_project_and_references(&sibling.value().unwrap());
+                    }
+                    retain_configs.add(path);
+                }
+            }
+            if to_remove_projects.borrow().len() == count {
+                break;
+            }
+        }
+
         let to_remove: Vec<Path> = to_remove_projects.borrow().keys().iter().cloned().collect();
         for project_path in to_remove {
             if retain.is_some_and(|r| r.has(&project_path)) {
@@ -858,7 +887,7 @@ impl ProjectCollectionBuilder {
             }
         }
         self.update_inferred_project_roots(inferred_project_files, logger);
-        self.config_file_registry_builder.cleanup();
+        self.config_file_registry_builder.cleanup(&retain_configs);
     }
 
     // projectcollectionbuilder.go:590
@@ -1068,6 +1097,14 @@ impl ProjectCollectionBuilder {
         loop {
             let work = wg.borrow_mut().pop();
             match work {
+                // tsrs-only: what the siblings reference belongs to the tree, too.
+                None if project_tree_request.solution_siblings => {
+                    let loaded = self.load_solution_siblings(project_tree_request, logger);
+                    if loaded.is_empty() {
+                        break;
+                    }
+                    wg.borrow_mut().extend(loaded.into_iter().map(ProjectTreeWork::Project));
+                }
                 None => break,
                 Some(ProjectTreeWork::Project(project_id)) => {
                     if let Some(entry) = self.configured_projects.load(&project_id) {
@@ -1145,6 +1182,140 @@ impl ProjectCollectionBuilder {
         }
     }
 
+    // tsrs-only: a `tsconfig.json` without files can list several configs for the same sources, such as those of the
+    // application, the tests and the editor. They do not reference each other, so the tree above does not lead from
+    // one to the others. Returns the solutions that list some of `projects`, all configs of theirs that can have the same
+    // files, and which of `projects` they list.
+    #[expect(clippy::type_complexity, reason = "only its two callers take it apart")]
+    fn solution_siblings(
+        &self,
+        projects: Vec<Shared<Project>>,
+        load_kind: ProjectLoadKind,
+        logger: &LogTree,
+    ) -> Vec<(Path, Vec<(String, Path, P<ParsedCommandLine>)>, Vec<Shared<Project>>)> {
+        let nearest_config = |file_name: &str| {
+            let path = (self.to_path)(file_name);
+            self.config_file_registry_builder
+                .get_config_file_name_for_file(file_name, &path, logger)
+        };
+        let acquire = |name: &str, path: &Path| {
+            self.config_file_registry_builder.find_or_acquire_config_for_file(
+                name,
+                path,
+                path,
+                load_kind,
+                logger,
+            )
+        };
+        let mut solutions: Vec<(Path, P<ParsedCommandLine>, Vec<Shared<Project>>)> = Vec::new();
+        for project in projects {
+            let Some(options) = project.command_line.and_then(|config| config.compiler_options())
+            else {
+                continue;
+            };
+            if options.disable_solution_searching.is_true() {
+                continue;
+            }
+            // The nearest config above that lists this one.
+            let mut name = nearest_config(project.config_file_name());
+            let solution = loop {
+                if name.is_empty() {
+                    break None;
+                }
+                let path = (self.to_path)(&name);
+                if let Some(config) = acquire(&name, &path)
+                    && config
+                        .resolved_project_reference_paths()
+                        .iter()
+                        .any(|name| (self.to_path)(name) == project.config_file_path)
+                {
+                    break Some((path, config));
+                }
+                let above = nearest_config(&tspath::get_directory_path(&name));
+                // The directory above the root is the root.
+                name = if above == name { String::new() } else { above };
+            };
+            let Some((solution_path, solution)) = solution else {
+                continue;
+            };
+            if solution.compiler_options().unwrap().disable_referenced_project_load.is_true() {
+                continue;
+            }
+            match solutions.iter_mut().find(|(path, ..)| *path == solution_path) {
+                Some((.., listed)) => listed.push(project),
+                None => solutions.push((solution_path, solution, vec![project])),
+            }
+        }
+        let with_siblings = |(solution_path, solution, listed): (
+            Path,
+            P<ParsedCommandLine>,
+            Vec<Shared<Project>>,
+        )| {
+            let siblings = solution.resolved_project_reference_paths().iter();
+            let siblings = siblings.filter_map(|name| {
+                let path = (self.to_path)(name);
+                let config = acquire(name, &path)?;
+                // A composite project lists all files that belong to it.
+                let can_share_files = !config.compiler_options().unwrap().composite.is_true()
+                    || config.file_names_by_path().keys().any(|file| {
+                        listed.iter().any(|project| {
+                            project.contains_file(file)
+                                && !project.is_source_from_project_reference(file)
+                        })
+                    });
+                can_share_files.then(|| (name.clone(), path, config))
+            });
+            (solution_path, siblings.collect(), listed)
+        };
+        solutions.into_iter().map(with_siblings).collect()
+    }
+
+    // tsrs-only: returns the projects that were not loaded before.
+    fn load_solution_siblings(
+        &self,
+        project_tree_request: &ProjectTreeRequest,
+        logger: &LogTree,
+    ) -> Vec<ConfiguredProjectID> {
+        let mut newly_loaded = Vec::new();
+        let mut projects: Vec<Shared<Project>> = Vec::new();
+        self.configured_projects.range(|entry| {
+            projects.extend(entry.value().filter(|project| {
+                project_tree_request.is_all_projects()
+                    || project_tree_request.is_project_referenced(&project.config_file_path)
+            }));
+            true
+        });
+        for (_, mut siblings, mut loaded) in
+            self.solution_siblings(projects, ProjectLoadKind::Create, logger)
+        {
+            // The config for the editor often has the files of all others, which are not needed then. A moved file can
+            // also change the configs themselves.
+            siblings.sort_by_key(|(_, _, config)| std::cmp::Reverse(config.file_names().len()));
+            for (name, path, config) in siblings {
+                let has_all_files = |project: &Shared<Project>| {
+                    project.command_line.is_some_and(|other| resolve_alike(&other, &config))
+                        && config
+                            .file_names_by_path()
+                            .keys()
+                            .all(|file| project.contains_file(file))
+                };
+                if !project_tree_request.is_all_projects() && loaded.iter().any(has_all_files) {
+                    continue;
+                }
+                if let Some(entry) =
+                    self.find_or_create_project(&name, &path, ProjectLoadKind::Create, logger)
+                {
+                    if entry.value().is_some_and(|project| project.program.is_none()) {
+                        newly_loaded.push(entry.key());
+                    }
+                    self.update_program(&ProjectEntry::Configured(Arc::clone(&entry)), logger);
+                    loaded.extend(entry.value());
+                }
+            }
+        }
+        newly_loaded
+    }
+
     // projectcollectionbuilder.go:761
     fn ensure_project_tree(
         wg: &RefCell<Vec<ProjectTreeWork>>,
@@ -1214,7 +1385,7 @@ impl ProjectCollectionBuilder {
                     p.typings_watch =
                         p.typings_watch.as_ref().map(|w| w.clone_with(typings_watch_globs));
                     p.dirty = true;
-                    p.dirty_file_path = Path::default();
+                    p.dirty_file_paths.clear();
                 },
             );
         };
@@ -1268,7 +1439,7 @@ impl ProjectCollectionBuilder {
         self.for_each_project(|entry| {
             self.value_of(entry).change(&mut |project: &mut Project| {
                 project.dirty = true;
-                project.dirty_file_path = Path::default();
+                project.dirty_file_paths.clear();
                 logger.logf(format_args!(
                     "Marking project as dirty due to locale change: {}",
                     project.id()
@@ -1307,10 +1478,10 @@ impl ProjectCollectionBuilder {
                 _ => panic!("project {project_id} affected by config change not found"),
             };
             self.value_of(project).change_if(
-                &mut |p: &Project| !p.dirty || !p.dirty_file_path.0.is_empty(),
+                &mut |p: &Project| !p.dirty || !p.dirty_file_paths.is_empty(),
                 &mut |p: &mut Project| {
                     p.dirty = true;
-                    p.dirty_file_path = Path::default();
+                    p.dirty_file_paths.clear();
                     logger.logf(format_args!(
                         "Marking project {project_id} as dirty due to change affecting config"
                     ));
@@ -2179,7 +2350,7 @@ impl ProjectCollectionBuilder {
                         project.program_files_watch = project.clone_watchers();
                     }
                     project.dirty = false;
-                    project.dirty_file_path = Path::default();
+                    project.dirty_file_paths.clear();
                     self.release_dropped_project_references(
                         old_program,
                         Some(result.program),
@@ -2212,35 +2383,39 @@ impl ProjectCollectionBuilder {
         change_type: lsproto::FileChangeType,
         logger: &LogTree,
     ) {
-        let dirty_file_path: RefCell<Path> = RefCell::new(Path::default());
+        // tsrs-only: a program that is only read now and then, such as that of the tests, gets here with the changes of
+        // several files. Following each of this many is still faster than to build the program again.
+        const MAX_DIRTY_FILES: usize = 16;
+        let dirty_file_paths: RefCell<Vec<Path>> = RefCell::default();
         self.value_of(entry).change_if(
             &mut |p: &Project| {
                 let mut dirty = false;
-                if p.program.is_none() || p.dirty && p.dirty_file_path.0.is_empty() {
+                if p.program.is_none() || p.dirty && p.dirty_file_paths.is_empty() {
                     return false;
                 }
 
-                let mut dirty_file_path = dirty_file_path.borrow_mut();
-                *dirty_file_path = p.dirty_file_path.clone();
+                let mut dirty_file_paths = dirty_file_paths.borrow_mut();
+                dirty_file_paths.clone_from(&p.dirty_file_paths);
                 for path in paths {
                     if p.contains_file(path) {
                         dirty = true;
                         if change_type == lsproto::FileChangeType::DELETED {
-                            *dirty_file_path = Path::default();
+                            dirty_file_paths.clear();
                             break;
                         }
                         // package.json changes can affect module resolution and package
                         // identity (e.g. dedup decisions), so they must always trigger
                         // a full rebuild rather than a single-file clone.
                         if tspath::get_base_file_name(path) == "package.json" {
-                            *dirty_file_path = Path::default();
+                            dirty_file_paths.clear();
                             break;
                         }
-                        if dirty_file_path.0.is_empty() {
-                            *dirty_file_path = path.clone();
-                        } else if *dirty_file_path != *path {
-                            *dirty_file_path = Path::default();
-                            break;
+                        if !dirty_file_paths.contains(path) {
+                            if dirty_file_paths.len() == MAX_DIRTY_FILES {
+                                dirty_file_paths.clear();
+                                break;
+                            }
+                            dirty_file_paths.push(path.clone());
                         }
                     } else if let Some(host) = &p.host
                         && (change_type == lsproto::FileChangeType::CREATED
@@ -2249,24 +2424,24 @@ impl ProjectCollectionBuilder {
                                 && host.source_fs.seen_file(path))
                     {
                         dirty = true;
-                        *dirty_file_path = Path::default();
+                        dirty_file_paths.clear();
                         break;
                     }
                 }
-                dirty || p.dirty_file_path != *dirty_file_path
+                dirty || p.dirty_file_paths != *dirty_file_paths
             },
             &mut |p: &mut Project| {
-                let dirty_file_path = dirty_file_path.borrow();
+                let dirty_file_paths = dirty_file_paths.borrow();
                 p.dirty = true;
-                p.dirty_file_path = dirty_file_path.clone();
+                p.dirty_file_paths.clone_from(&dirty_file_paths);
                 if !logger.is_nil() {
-                    if dirty_file_path.0.is_empty() {
+                    if dirty_file_paths.is_empty() {
                         logger.logf(format_args!("Marking project {} as dirty", p.id()));
                     } else {
                         logger.logf(format_args!(
-                            "Marking project {} as dirty due to changes in {}",
+                            "Marking project {} as dirty due to changes in {:?}",
                             p.id(),
-                            dirty_file_path.0
+                            dirty_file_paths
                         ));
                     }
                 }
@@ -2423,6 +2598,22 @@ fn prune_after_cached_match(
 }
 
 // projectcollectionbuilder.go:1419
+// tsrs-only: whether the same import leads to the same file in projects with these configs.
+fn resolve_alike(a: &ParsedCommandLine, b: &ParsedCommandLine) -> bool {
+    let (Some(a), Some(b)) = (a.compiler_options(), b.compiler_options()) else {
+        return false;
+    };
+    a.paths == b.paths
+        && a.paths_base_path == b.paths_base_path
+        && a.allow_js == b.allow_js
+        && a.root_dirs == b.root_dirs
+        && a.custom_conditions == b.custom_conditions
+        && a.get_resolve_package_json_exports() == b.get_resolve_package_json_exports()
+        && a.get_resolve_package_json_imports() == b.get_resolve_package_json_imports()
+        && a.module_suffixes == b.module_suffixes
+        && a.get_module_resolution_kind() == b.get_module_resolution_kind()
+}
+
 fn project_references_equal(a: &[ProjectReference], b: &[ProjectReference]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.path == b.path && a.circular == b.circular)
 }

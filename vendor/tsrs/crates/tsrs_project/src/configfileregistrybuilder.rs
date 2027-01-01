@@ -1020,9 +1020,11 @@ impl ConfigFileRegistryBuilder {
     }
 
     // configfileregistrybuilder.go:814
-    pub(crate) fn cleanup(&self) {
+    // tsrs-only: `retain` names configs to keep that nothing else retains.
+    pub(crate) fn cleanup(&self, retain: &Set<Path>) {
         let mut changed = false;
         self.configs.range(|entry| {
+            let key = entry.key();
             entry.delete_if(|value| {
                 let no_retaining_projects = match value.retaining_projects.as_ref() {
                     Some(projects) => projects.is_empty(),
@@ -1036,8 +1038,10 @@ impl ConfigFileRegistryBuilder {
                     Some(configs) => configs.is_empty(),
                     None => true,
                 };
-                let should_delete =
-                    no_retaining_projects && no_retaining_open_files && no_retaining_configs;
+                let should_delete = no_retaining_projects
+                    && no_retaining_open_files
+                    && no_retaining_configs
+                    && !retain.has(&key);
                 changed = changed || should_delete;
                 should_delete
             });

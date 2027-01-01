@@ -32,6 +32,7 @@ mod rename_test;
 mod routes_test;
 mod script_test;
 mod shutdown_test;
+mod solution_test;
 mod strict_test;
 mod style_test;
 mod svelte_test;

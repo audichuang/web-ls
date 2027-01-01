@@ -178,7 +178,7 @@ impl Project {
         let _ = self.close.close();
     }
 
-    fn text(&self, path: &str) -> &str {
+    pub fn text(&self, path: &str) -> &str {
         &self.files.iter().find(|(p, _)| p == path).expect("no such file").1
     }
 
@@ -223,6 +223,11 @@ impl Project {
         );
     }
 
+    /// Writes a file on disk without a word to the server.
+    pub fn write_unnoticed(&self, name: &str, text: &str) {
+        self.fs.write_file(&format!("/p/{name}"), text).expect("the file can change");
+    }
+
     /// Opens another script as it is on disk, then changes it without saving.
     pub fn edit_script(&self, name: &str, text: &str) {
         let uri = DocumentUri(format!("file:///p/{name}"));
@@ -230,13 +235,19 @@ impl Project {
             lsproto::TEXT_DOCUMENT_DID_OPEN_INFO,
             lsproto::DidOpenTextDocumentParams {
                 text_document: lsproto::TextDocumentItem {
-                    uri: uri.clone(),
+                    uri,
                     language_id: lsproto::LanguageKind("typescript"),
                     version: 1,
                     text: self.fs.read_file(&format!("/p/{name}")).expect("no such file"),
                 },
             },
         );
+        self.replace_script(name, text);
+    }
+
+    /// Changes an opened script without saving.
+    pub fn replace_script(&self, name: &str, text: &str) {
+        let uri = DocumentUri(format!("file:///p/{name}"));
         self.client.send_notification(
             lsproto::TEXT_DOCUMENT_DID_CHANGE_INFO,
             lsproto::DidChangeTextDocumentParams {
@@ -300,6 +311,15 @@ impl Project {
             Some(error) => Err(error.message),
             None => Ok(response.result.unwrap_or_default()),
         }
+    }
+
+    /// Asks about another script, so that the server looks for the project of that one only.
+    pub fn visit(&self, name: &str) {
+        let params = format!(
+            r#"{{"textDocument":{{"uri":"file:///p/{name}"}},"position":{{"line":0,"character":0}}}}"#
+        );
+        let method = Method::TEXT_DOCUMENT_HOVER;
+        assert!(self.client.send_raw_request(method, &params).error.is_none());
     }
 
     pub fn typed<T: Json>(&self, method: Method, extra: &str) -> T {
