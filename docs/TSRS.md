@@ -42,6 +42,9 @@ They add:
 22. references, renames and moved files also search the other configs that a `tsconfig.json` lists for the same sources;
     they stay loaded while a file of theirs or of a config next to them is open
 23. a project that is behind by several changed files follows them one by one instead of being built again
+24. the errors of a file stay what its check found, as in TypeScript's program, so the diagnostics checker can also answer
+    questions about types, and the fixes of a whole file take their errors from it: a checker that answered other requests
+    can have errors that the editor does not show
 
 ## Change a patch
 

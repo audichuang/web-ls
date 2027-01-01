@@ -2045,6 +2045,11 @@ impl Checker {
         suggestions: bool,
     ) -> Vec<P<Diagnostic>> {
         self.check_not_canceled();
+        // web-ls: TypeScript's program keeps the diagnostics of a file. Collected again, they would include errors that
+        // queries have added since, about nodes the check of the file does not visit.
+        if let Some(reported) = self.reported_diagnostics.get(&(source_file, suggestions)) {
+            return reported.clone();
+        }
         let check_unused = self.compiler_options.no_unused_locals.is_true()
             || self.compiler_options.no_unused_parameters.is_true()
             || suggestions;
@@ -2052,11 +2057,14 @@ impl Checker {
         if self.was_canceled {
             return Vec::new();
         }
-        if suggestions {
-            self.suggestion_diagnostics.get_diagnostics_for_file(source_file)
-        } else {
-            self.diagnostics.get_diagnostics_for_file(source_file)
+        let errors = self.diagnostics.get_diagnostics_for_file(source_file);
+        self.reported_diagnostics.entry((source_file, false)).or_insert_with(|| errors.clone());
+        if !suggestions {
+            return errors;
         }
+        let reported = self.suggestion_diagnostics.get_diagnostics_for_file(source_file);
+        self.reported_diagnostics.insert((source_file, true), reported.clone());
+        reported
     }
 
     // checker.go:14204
