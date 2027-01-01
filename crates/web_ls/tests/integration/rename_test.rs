@@ -571,7 +571,8 @@ fn directives_and_their_selectors() {
     assert_eq!(rename(&angular(&[("a.ts", &tree)]), "level").unwrap().len(), 2);
     // `(input)` is the event of the browser; the one of the model is `(inputChange)`.
     let model = "@Component({ selector: 'app-f', template: '' })\nexport class D { value = model('', { alias: 'input' }) }";
-    assert_eq!(run(model, "<app-f (in/*|*/put)=\"a = 2\" />\n").unwrap_err(), UNKNOWN);
+    let refused = run(model, "<app-f (in/*|*/put)=\"a = 2\" />\n").unwrap_err();
+    assert!(refused.contains("'node_modules'"), "{refused}");
 }
 
 #[test]

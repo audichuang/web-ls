@@ -280,6 +280,25 @@ fn inline_templates() {
     }
 }
 
+/// The names of generated code are not for scripts.
+#[test]
+fn completion_in_scripts() {
+    for (script, expected) in [
+        ("import type { /*|*/ } from '@angular/core'\n", "Component"),
+        ("import { Component } from '@angular/core'\nlet a: /*|*/\n", "HTMLElement"),
+    ] {
+        let project = project(&[("a.ts", script), (TEMPLATE, "{{ count }}"), COMPONENT]);
+        let response: lsproto::CompletionResponse =
+            project.typed(Method::TEXT_DOCUMENT_COMPLETION, "");
+        project.close();
+        let labels: Vec<_> =
+            response.list.unwrap().items.into_iter().map(|item| item.label).collect();
+        assert!(labels.iter().any(|label| label == expected), "{script}");
+        let generated: Vec<_> = labels.iter().filter(|label| label.contains("__VLS_")).collect();
+        assert!(generated.is_empty(), "{generated:?}");
+    }
+}
+
 #[test]
 fn inline_template_features() {
     let completion = |source: &str| {
@@ -1918,6 +1937,8 @@ export class Keys<T extends {{ id: number }}, K = string> {{
 }}
 @Component({{ selector: 'app-more', template: '' }})
 export class More<U> extends Rows<U> {{ @Input() other?: U; @Output() others = new EventEmitter<U>() }}
+@Component({{ selector: 'app-meters', template: '' }})
+export class Meters<T> {{ items = input<{{ value: T }}[]>(undefined!); value = input<T>(undefined!) }}
 @Component({{ selector: 'app-tabs', template: '' }})
 export class Tabs<T extends string> {{ @Input() tab!: T; @Input() tabs: T[] = []; @Output() chosen = new EventEmitter<T>() }}
 @Component({{ selector: 'app-field', template: '' }})
@@ -2006,7 +2027,8 @@ export class OnlyPipe<T> {{ transform(items: T[], by: (item: T) => boolean): T[]
         ("<app-rows [by]=\"isUser\" (chosen)=\"text($event)\" />", vec!["2345 $event"]),
         // Two inputs, of the class and of one that it extends, and what comes out of that.
         ("<app-more [items]=\"[{ id: 1 }]\" [other]=\"users[0]\" (chosen)=\"text($event)\" />", vec!["2345 $event", "2741 { id: 1 }"]),
-        ("<app-more [items]=\"users\" (chosen)=\"select($event)\" />", vec![]),
+        ("<app-more [items]=\"users\" (chosen)=\"select($event)\" /><app-more [items]=\"users\" [other]=\"user\" />", vec![]),
+        ("<app-meters [items]=\"[{ value: count }]\" [value]=\"loose ? count : undefined\" />", vec![]),
         // Strings stay what they are if the parameter is for strings. Without brackets they tell it, too.
         ("<app-tabs tab=\"a\" (chosen)=\"count = $event\" />", vec!["2322 count"]),
         ("<app-tabs [tab]=\"'a'\" [tabs]=\"['a', 'b']\" (chosen)=\"text($event)\" />", vec![]),
@@ -2669,4 +2691,83 @@ fn outline_of_control_flow() {
         names,
         ["@for (user of users)", "let user", "p", "#field", "@empty", "i", "@let total"]
     );
+}
+
+/// Problems in the calls that infer type parameters are not shown, but the checker still writes their messages, after each
+/// edit. So correct templates should have none.
+#[test]
+fn inference_has_no_problems() {
+    let card = format!(
+        "{CARD}
+@Directive({{ selector: '[appTable]' }})
+export class Table<T> {{ @Input() source: T[] = []; @Input() by?: (item: T) => unknown }}
+@Directive({{ selector: '[appSort]' }})
+export class Sort {{ @Input() start?: string }}
+@Directive({{ selector: '[baseRow]' }})
+export class BaseRow<T> {{ @Input('baseRowColumns') columns: string[] = []; @Input('baseRowWhen') when?: (item: T) => boolean }}
+@Directive({{ selector: '[row]' }})
+export class Row<T> extends BaseRow<T> {{ @Input('rowColumns') columns: string[] = []; @Input('rowWhen') when?: (item: T) => boolean }}
+"
+    );
+    // A selector that is no input, a class without parameters on the same element, and inputs that got other names.
+    let template = "<p appTable [source]=\"users\"></p><p appTable appSort [source]=\"users\"></p>
+        <p *row=\"let u; columns: ['a']\"></p>";
+    let path = format!("/p/{TEMPLATE}");
+    let options = web_mapper::Options(u32::MAX);
+    let code = web_mapper::generate(&path, template, options).expect("a template has code").code;
+    let source = format!("/*|*/{}\nexport {{}};\n", code.text);
+    assert_eq!(source.matches("= __VLS_make<").count(), 3);
+    let config =
+        CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
+    let found = errors(Project::new(&[
+        ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
+        ("node_modules/@angular/common/index.d.ts", COMMON),
+        ("tsconfig.json", &config),
+        ("card.component.ts", &card),
+        (TEMPLATE, template),
+        COMPONENT,
+        ("generated.ts", &source),
+    ]));
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// To simplify `Exclude<T, U>`, the checker compares `T` with `U`. If `T` is the type that is being compared, that did not
+/// end, and the stack overflow ended the server.
+#[test]
+fn types_that_refer_to_themselves_can_be_compared() {
+    let code = "import type { __VLS_Types } from '@angular/core';
+/*|*/export function f<E, F, K extends string, L extends string>(
+    input: [__VLS_Types.__VLS_InputOf<E, K>, __VLS_Types.__VLS_InputOf<F, L>],
+    output: [__VLS_Types.__VLS_OutputOf<E, K>, __VLS_Types.__VLS_OutputOf<F, L>],
+) { input[0] = input[1]; output[0] = output[1]; }
+";
+    let found = errors(Project::new(&[
+        ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
+        ("tsconfig.json", CONFIG),
+        COMPONENT,
+        ("generated.ts", code),
+    ]));
+    // The checker gives up, like TypeScript.
+    assert_eq!(found, ["2322 input[0]", "2589 input[0] = input[1]", "2322 output[0]"]);
+}
+
+/// The template has the helper types then, which are in `@angular/core` otherwise.
+#[test]
+fn templates_without_installed_packages() {
+    let card = "import { Component } from '@angular/core';
+@Component({ selector: 'app-card', templateUrl: './card.component.html' })
+export class CardComponent { user = { name: 'a' }; users = [this.user]; save(event: Event) {} }
+";
+    let template = "/*|*/<app-other #other [value]=\"user\" (done)=\"save($event)\" *ngIf=\"user\">{{ user.name | own | date }}</app-other>
+<input #field [value]=\"field.value\" (click)=\"save($event)\" />
+@for (item of users; track item.name) { {{ item.name }} {{ other }} }
+<p (click)=\"save($event.nope)\">{{ user.nmae }} {{ usr }} {{ field.nope }}</p>";
+    let package = r#"{"dependencies":{"@angular/core":"22.4.0"}}"#;
+    let found = errors(Project::new(&[
+        ("package.json", package),
+        ("tsconfig.json", CONFIG),
+        ("card.component.ts", card),
+        ("card.component.html", template),
+    ]));
+    assert_eq!(found, ["2339 nmae", "2551 usr"]);
 }

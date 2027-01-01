@@ -929,3 +929,39 @@ fn a_template_of_components_with_other_directives_of_the_same_name() {
         ]
     );
 }
+
+/// A signal input has a symbol in its type that each copy of `@angular/core` declares.
+#[test]
+fn several_copies_of_angular() {
+    let config =
+        CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
+    for own in ["one", "two"] {
+        let component = |name: &str| {
+            format!(
+                "import {{ Component, input }} from '@angular/core'
+@Component({{ selector: '{name}-meter', template: '' }})
+export class Meter<T> {{ count = input.required<number>(); all = input<T[]>([]); item = input<T>(undefined!) }}
+@Component({{ selector: '{name}-page', templateUrl: './page.html', imports: [Meter] }})
+export class Page {{ list = [{{ id: 1 }}] }}
+"
+            )
+        };
+        let template = |name: &str| {
+            let marker = if name == own { "/*|*/" } else { "" };
+            format!(
+                "{marker}<{name}-meter [count]=\"1\" [all]=\"list\" [item]=\"list[0]\" /><{name}-meter [count]=\"'a'\" />"
+            )
+        };
+        let found = errors(Project::new(&[
+            ("tsconfig.json", &config),
+            ("node_modules/@angular/core/index.d.ts", CORE),
+            ("one/node_modules/@angular/core/index.d.ts", CORE),
+            ("two/node_modules/@angular/core/index.d.ts", CORE),
+            ("one/page.ts", &component("one")),
+            ("two/page.ts", &component("two")),
+            ("one/page.html", &template("one")),
+            ("two/page.html", &template("two")),
+        ]));
+        assert_eq!(found, ["2345 'a'"], "{own}");
+    }
+}

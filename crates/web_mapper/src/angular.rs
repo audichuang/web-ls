@@ -37,21 +37,30 @@ mod blocks;
 pub use blocks::Problem;
 use blocks::{Found, LOOP_VARIABLES, Scope};
 
+/// Those about the class of the template or a package that `@angular/core` does not depend on, and the functions. The
+/// others are in `angular_types`.
 const HELPERS: &str = "\
 declare function $any(value: any): any;
 declare function $safeNavigationMigration<T>(value: T): T;
 declare function __VLS_truthy<T>(value: T): Exclude<T, false | 0 | \"\" | null | undefined>;
-type __VLS_Event<K extends string, M, E, H> = K extends keyof M ? M[K] : true extends __VLS_Open<E> ? any : __VLS_Unclaimed<__VLS_Found<\"__VLS_Plain_all\", H>, K, Event>;
-type __VLS_Open<E, S = never> = E extends { via: infer V } ? [V] extends [never] ? true : never : E extends { open: true } ? true : E extends { parent: any; name: infer Q } ? [__VLS_Parent<E, S | Q>] extends [never] ? true : __VLS_Open<__VLS_Parent<E, S | Q>, S | Q> : never;
-type __VLS_Dom<K extends string> = K extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[K] : K extends keyof HTMLElementDeprecatedTagNameMap ? HTMLElementDeprecatedTagNameMap[K] : HTMLElement;
-declare function __VLS_each<T>(list: T): __VLS_Any<T> extends true ? any[] : NonNullable<T> extends Iterable<infer U> ? U[] : any[];
-type __VLS_List<T> = __VLS_Any<typeof __VLS_Class> extends true ? T extends Iterable<any> ? T : any : T;
+type __VLS_ClassOf<C> = C extends abstract new (...args: any) => infer I ? abstract new () => I : C;
+declare function __VLS_make<E>(): __VLS_Types.__VLS_One<E extends { make: infer F } ? F : never>;
+declare function __VLS_unset<E>(): __VLS_Types.__VLS_Or<E extends { make: any } ? { [P in __VLS_Types.__VLS_Names<E>]: any } : never, {}>;
+declare function __VLS_accept<T>(value: T): void;
+declare function __VLS_suggest<T>(value: T): void;
+declare function __VLS_suggest<T>(value: unknown): void;
+declare function __VLS_read<T>(value: T): T extends import(\"@angular/core\").WritableSignal<infer V> ? V : T;
+declare function __VLS_contextGuard<E>(): [__VLS_Types.__VLS_Statics<E>] extends [{ ngTemplateContextGuard: any }] ? __VLS_Types.__VLS_Any<__VLS_Types.__VLS_Statics<E>> extends true ? __VLS_Types.__VLS_AnyContext : __VLS_Types.__VLS_Statics<E>[\"ngTemplateContextGuard\"] : __VLS_Types.__VLS_AnyContext;
+declare function __VLS_contextOf<D, X>(guard: (directive: D, context: any) => context is X): (directive: D) => X;
+declare function __VLS_guard<E, K extends string>(): __VLS_Types.__VLS_Any<E> extends true ? (directive: any, value: any) => boolean : __VLS_Types.__VLS_Or<Extract<__VLS_Types.__VLS_GuardOf<__VLS_Types.__VLS_Statics<E>, K>, (...args: any) => any>, (directive: any, value: any) => boolean>;
+declare function __VLS_never(): never;
+declare const __VLS_shown: boolean;
+declare function __VLS_each<T>(list: T): __VLS_Types.__VLS_Any<T> extends true ? any[] : NonNullable<T> extends Iterable<infer U> ? U[] : any[];
 declare function __VLS_misused(value: () => void): any;
 declare function __VLS_target<T>(target: unknown): asserts target is typeof import(\"@angular/core\") extends { ɵassertType: any } ? T : unknown;
-type __VLS_ClassOf<C> = C extends abstract new (...args: any) => infer I ? abstract new () => I : C;
-type __VLS_Common = typeof import(\"@angular/common\");
-type __VLS_Pipe<K extends string> = __VLS_Common extends { [P in K]: new (...args: any) => { transform: infer F } } ? F : any;
-declare function __VLS_pipe_after<T>(): <R>(result: R) => __VLS_Any<T> extends true ? any : R;
+declare function __VLS_pipe_after<T>(): <R>(result: R) => __VLS_Types.__VLS_Any<T> extends true ? any : R;
+type __VLS_List<T> = __VLS_Types.__VLS_Any<typeof __VLS_Class> extends true ? T extends Iterable<any> ? T : any : T;
+type __VLS_Common = typeof import(\"@angular/common\") & { [name: string]: any };
 ";
 
 /// Those that return what is in the value, which for `any` the checker takes for `unknown`.
@@ -546,8 +555,10 @@ fn translate(
     let mut writer = Writer::new(&parsed.text, options);
     writer.own = own;
     for (name, pipe) in PIPES {
-        let _ =
-            writeln!(writer.code.text, "declare const __VLS_pipe_{name}: __VLS_Pipe<\"{pipe}\">;");
+        let _ = writeln!(
+            writer.code.text,
+            "declare const __VLS_pipe_{name}: __VLS_Types.__VLS_Pipe<__VLS_Common[\"{pipe}\"]>;"
+        );
     }
     let helpers = writer.helpers();
     let mut class = String::new();
@@ -904,8 +915,7 @@ impl<'a> Writer<'a> {
     /// Writes the declarations that expressions use, and returns where they end.
     fn helpers(&mut self) -> usize {
         self.code.push(HELPERS);
-        self.code.push(angular_types::CLASS_HELPERS);
-        self.code.push(angular_types::HELPERS);
+        self.code.push(angular_types::helpers(self.options));
         self.code.text.len()
     }
 
@@ -1072,8 +1082,10 @@ impl<'a> Writer<'a> {
             let is_typed = self.options.has(Options::FULL);
             let after = pipe_before(self.source, pipe).filter(|_| is_typed);
             if let Some(name) = after {
-                let helper = format!("__VLS_pipe_after<{}>()(", self.pipe_type(name));
-                self.code.mapped(&helper, start, Kind::ATOM, Feature::None);
+                // The type argument is not mapped: a problem in it, as without installed packages, would be shown here.
+                self.code.mapped("__VLS_pipe_after", start, Kind::ATOM, Feature::None);
+                self.code.push(&format!("<{}>", self.pipe_type(name)));
+                self.code.mapped("()(", start, Kind::ATOM, Feature::None);
                 self.code.push(" ");
             }
             if PIPES.iter().any(|(pipe, _)| *pipe == name) {
@@ -1087,7 +1099,7 @@ impl<'a> Writer<'a> {
                     let name = if is_identifier(name) { name } else { "" };
                     let pipe = self.pipe_type(name);
                     self.code.push("{}");
-                    self.hidden(&format!(" as __VLS_Transform<{pipe}>"));
+                    self.hidden(&format!(" as __VLS_Types.__VLS_Transform<{pipe}>"));
                 } else {
                     self.code.push("{} as any");
                 }
@@ -1158,7 +1170,11 @@ impl<'a> Writer<'a> {
             let given = self.given_to(element, &classes);
             if given.is_empty() && classes.component.is_empty() {
                 let all = classes.component.iter().chain(&classes.directives);
-                return format!("__VLS_Found<{}, {}>", union(all), union(&classes.tokens));
+                return format!(
+                    "__VLS_Types.__VLS_Found<{}, {}>",
+                    union(all),
+                    union(&classes.tokens)
+                );
             }
             let prefix = format!("__VLS_At{}_", self.code.len());
             // Without inputs a component has the defaults of its type parameters.
@@ -1182,11 +1198,15 @@ impl<'a> Writer<'a> {
         let target = if let Some(exported) = exported_name(self.source, value) {
             let key = quoted(&exported);
             let tokens = union(&self.classes(element).tokens);
-            let found =
-                |kind| format!("__VLS_Found<{}, {tokens}>", quoted(&interface(kind, &exported)));
+            let found = |kind| {
+                format!(
+                    "__VLS_Types.__VLS_Found<{}, {tokens}>",
+                    quoted(&interface(kind, &exported))
+                )
+            };
             let (hosted, others) = (found("Hosted"), found("Export"));
             format!(
-                "__VLS_Exporting<{classes}, {key}> | __VLS_Hosted<{hosted}, {classes}> | {others}, any"
+                "__VLS_Types.__VLS_Exporting<{classes}, {key}> | __VLS_Types.__VLS_Hosted<{hosted}, {classes}> | {others}, any"
             )
         } else {
             let own = match tag {
@@ -1194,13 +1214,13 @@ impl<'a> Writer<'a> {
                 _ if !self.options.has(Options::ELEMENTS) => "any".to_string(),
                 // It can be a component whose selector is not known here.
                 _ if tag.contains('-') && tag != "ng-container" => "any".to_string(),
-                _ => format!("__VLS_Dom<{}>", quoted(tag)),
+                _ => format!("__VLS_Types.__VLS_Dom<{}>", quoted(tag)),
             };
-            format!("__VLS_Components<{classes}>, {own}")
+            format!("__VLS_Types.__VLS_Components<{classes}>, {own}")
         };
         self.write_name(name);
         self.code.push(" = null!");
-        self.hidden(&format!(" as __VLS_Reference<{target}>"));
+        self.hidden(&format!(" as __VLS_Types.__VLS_Reference<{target}>"));
         self.code.push(";\n");
     }
 
@@ -1714,7 +1734,7 @@ impl<'a> Writer<'a> {
         let name = interface("Directive", &names);
         let types = format!("{name}_class");
         self.share(format!(
-            "type {types} = __VLS_Or<__VLS_Found<{}, {}>, any>;\n",
+            "type {types} = __VLS_Types.__VLS_Or<__VLS_Types.__VLS_Found<{}, {}>, any>;\n",
             union(&classes),
             union(&host)
         ));
@@ -1736,7 +1756,11 @@ impl<'a> Writer<'a> {
         let made = format!("__VLS_Structural{}", self.code.len());
         self.make(&made, &types, (!given.is_empty()).then_some(&*given));
         for (input, value) in inputs {
-            self.accept(&format!("__VLS_Input<never, {made}, {}>", quoted(input)), *value, "\"\"");
+            self.accept(
+                &format!("__VLS_Types.__VLS_Input<never, {made}, {}>", quoted(input)),
+                *value,
+                "\"\"",
+            );
         }
         // Only a name can become narrower.
         let conditions: Vec<_> = inputs
@@ -1761,7 +1785,7 @@ impl<'a> Writer<'a> {
                 "const {name}_infer = __VLS_contextOf(__VLS_contextGuard<{types}>());\n"
             ));
             self.code.push(&format!(
-                "const __VLS_context = {name}_infer(null! as __VLS_Instance<{made}>);\n"
+                "const __VLS_context = {name}_infer(null! as __VLS_Types.__VLS_Instance<{made}>);\n"
             ));
         }
         // What is known in the template is not after it.
@@ -1770,10 +1794,12 @@ impl<'a> Writer<'a> {
         for (input, text) in conditions {
             let stop = format!("{}_stop", interface("Directive", &format!("{names} {input}")));
             let input = quoted(input);
-            self.share(format!("declare const {stop}: __VLS_Stop<{types}, {input}>;\n"));
+            self.share(format!(
+                "declare const {stop}: __VLS_Types.__VLS_Stop<{types}, {input}>;\n"
+            ));
             self.share(format!("const {stop}_is = __VLS_guard<{types}, {input}>();\n"));
             let guard = format!(
-                "if (!({text}\n)) {stop}();\nif (!{stop}_is(null! as __VLS_Instance<{made}>, ({text}\n))) __VLS_never();\n"
+                "if (!({text}\n)) {stop}();\nif (!{stop}_is(null! as __VLS_Types.__VLS_Instance<{made}>, ({text}\n))) __VLS_never();\n"
             );
             let start = self.code.len();
             self.code.push(&guard);
@@ -1859,7 +1885,7 @@ impl<'a> Writer<'a> {
             let own = (!self.own.is_empty()).then(|| self.classes(element).component);
             let own = own.and_then(|own| own.into_iter().next());
             let component = own.unwrap_or_else(|| interface("Component", tag));
-            self.code.push(&format!("({{}} as __VLS_Lookup<\"{component}\">)."));
+            self.code.push(&format!("({{}} as __VLS_Types.__VLS_Lookup<\"{component}\">)."));
             self.code.mapped("tag", element.tag, Kind::ATOM, LINK);
             self.code.push(";\n");
             self.hide(start);
@@ -1942,7 +1968,7 @@ impl<'a> Writer<'a> {
         let name = Span { start: attribute.start + brackets, end: attribute.end - brackets };
         if name.start < name.end && is_identifier(name.text(self.source)) {
             let start = self.code.len();
-            self.code.push(&format!("({{}} as __VLS_Members<{classes}>)."));
+            self.code.push(&format!("({{}} as __VLS_Types.__VLS_Members<{classes}>)."));
             self.code.copy(self.source, name, LINK);
             self.code.push(";\n");
             self.hide(start);
@@ -2032,7 +2058,10 @@ impl<'a> Writer<'a> {
                 }
                 // One that is not known has `any` for the parameters, like the type that Angular has for it.
                 Given::Circular => {
-                    self.code.push(&format!("null! as __VLS_InputOf<{name}_of, {}>", quoted(key)));
+                    self.code.push(&format!(
+                        "null! as __VLS_Types.__VLS_InputOf<{name}_of, {}>",
+                        quoted(key)
+                    ));
                 }
                 Given::Reference(code) => {
                     let code = code.trim();
@@ -2044,9 +2073,9 @@ impl<'a> Writer<'a> {
                     } else {
                         "unknown"
                     };
-                    let any = format!("__VLS_InputOf<{name}_of, {}>", quoted(key));
+                    let any = format!("__VLS_Types.__VLS_InputOf<{name}_of, {}>", quoted(key));
                     self.code.push(&format!(
-                        "null! as (__VLS_Any<typeof {code}> extends true ? {any} : typeof {code} extends {known} ? typeof {code} : {any})"
+                        "null! as (__VLS_Types.__VLS_Any<typeof {code}> extends true ? {any} : typeof {code} extends {known} ? typeof {code} : {any})"
                     ));
                 }
             }
@@ -2056,7 +2085,9 @@ impl<'a> Writer<'a> {
             }
         }
         self.code.push("});\n");
-        self.hidden(&format!("type {name} = __VLS_Typed<{name}_of, typeof {name}_made>;\n"));
+        self.hidden(&format!(
+            "type {name} = __VLS_Types.__VLS_Typed<{name}_of, typeof {name}_made>;\n"
+        ));
     }
 
     /// The global interfaces that a name on an element leads to, where `known` has the classes of the project.
@@ -2137,8 +2168,12 @@ impl<'a> Writer<'a> {
         given: Option<&[(String, Given)]>,
     ) {
         self.hidden(&format!("type {prefix}Host = {};\n", union(&classes.tokens)));
-        let found =
-            |names: &[String]| format!("__VLS_With<__VLS_Found<{}, {prefix}Host>>", union(names));
+        let found = |names: &[String]| {
+            format!(
+                "__VLS_Types.__VLS_With<__VLS_Types.__VLS_Found<{}, {prefix}Host>>",
+                union(names)
+            )
+        };
         let own = given.filter(|_| !classes.component.is_empty());
         self.make(&format!("{prefix}Component"), &found(&classes.component), own);
         let own = given.filter(|given| classes.is_telling && !given.is_empty());
@@ -2180,9 +2215,12 @@ impl<'a> Writer<'a> {
             return Some("__VLS_Directives");
         }
         classes.directives.retain(|directive| !classes.native.contains(directive));
-        let rest = format!("__VLS_With<__VLS_Found<{}, __VLS_Host>>", union(&classes.directives));
+        let rest = format!(
+            "__VLS_Types.__VLS_With<__VLS_Types.__VLS_Found<{}, __VLS_Host>>",
+            union(&classes.directives)
+        );
         let rest = if is_made {
-            format!("__VLS_Typed<{rest}, typeof {prefix}Directives_made>")
+            format!("__VLS_Types.__VLS_Typed<{rest}, typeof {prefix}Directives_made>")
         } else {
             rest
         };
@@ -2225,8 +2263,10 @@ impl<'a> Writer<'a> {
         // The error is at this word.
         let span = value.filter(|_| !text.is_empty()).unwrap_or(name);
         self.code.mapped("satisfies", span, Kind::ATOM, Feature::None);
-        self.code
-            .push(&format!(" __VLS_Input<__VLS_Component, {directives}, {}>);\n", quoted(key)));
+        self.code.push(&format!(
+            " __VLS_Types.__VLS_Input<__VLS_Component, {directives}, {}>);\n",
+            quoted(key)
+        ));
         self.hide(start);
         // The type is still good for completion.
         if !is_checked || !self.options.has(Options::INPUTS) {
@@ -2240,9 +2280,9 @@ impl<'a> Writer<'a> {
         let (inner, brackets, check) = if let Some(inner) =
             text.strip_prefix("[(").and_then(|text| text.strip_suffix(")]"))
         {
-            (inner, 2, "__VLS_TwoWay")
+            (inner, 2, "__VLS_Types.__VLS_TwoWay")
         } else if let Some(inner) = text.strip_prefix('[').and_then(|text| text.strip_suffix(']')) {
-            (inner, 1, "__VLS_Input")
+            (inner, 1, "__VLS_Types.__VLS_Input")
         } else {
             ("", 0, "")
         };
@@ -2268,7 +2308,7 @@ impl<'a> Writer<'a> {
                 let selected = selected(self.source, element);
                 self.directives_of(inner, &tokens(self.source, element, &selected))
             };
-            format!("__VLS_Found<{}, __VLS_Host>", union(&found))
+            format!("__VLS_Types.__VLS_Found<{}, __VLS_Host>", union(&found))
         };
         self.member(&classes, name, brackets);
         self.access(Span { start: name.start + brackets, end: name.end - brackets });
@@ -2318,7 +2358,7 @@ impl<'a> Writer<'a> {
         let key = quoted(name.text(self.source));
         if self.options.has(Options::ACCESS) && is_identifier(name.text(self.source)) {
             self.code.push(&format!(
-                "({{}} as __VLS_Or<__VLS_Held<__VLS_Component, {key}>, __VLS_Or<__VLS_Held<__VLS_Directives, {key}>, any>>)."
+                "({{}} as __VLS_Types.__VLS_Or<__VLS_Types.__VLS_Held<__VLS_Component, {key}>, __VLS_Types.__VLS_Or<__VLS_Types.__VLS_Held<__VLS_Directives, {key}>, any>>)."
             ));
             self.code.copy(self.source, name, Feature::None);
             self.code.push(" = null!;\n");
@@ -2368,7 +2408,7 @@ impl<'a> Writer<'a> {
     /// The class of a pipe, which in a test can be one of the same file.
     fn pipe_type(&self, name: &str) -> String {
         match self.own.iter().find(|own| own.pipe.as_deref() == Some(name)) {
-            Some(own) => format!("__VLS_Lookup<{}>", quoted(&own.interface)),
+            Some(own) => format!("__VLS_Types.__VLS_Lookup<{}>", quoted(&own.interface)),
             None => lookup("Pipe", name),
         }
     }
@@ -2390,7 +2430,7 @@ impl<'a> Writer<'a> {
         let events = event_map(target, tag);
         // For Angular `keyup.enter` is no `keyup`, but an event that it does not know.
         let known = format!(
-            "__VLS_Event<{}, {events}, __VLS_Component | __VLS_Directives, __VLS_Host>",
+            "__VLS_Types.__VLS_Event<{}, {events}, __VLS_Component | __VLS_Directives, __VLS_Host>",
             quoted(name)
         );
         // An element with a name of its own can have outputs that are not known here.
@@ -2415,7 +2455,7 @@ impl<'a> Writer<'a> {
         }
         let from = self.code.len();
         self.code.push(&format!(
-            "({{}} as __VLS_Unclaimed<__VLS_Component | __VLS_Directives, {}, {}>).",
+            "({{}} as __VLS_Types.__VLS_Unclaimed<__VLS_Component | __VLS_Directives, {}, {}>).",
             quoted(name),
             event_map(target, tag)
         ));
@@ -2452,8 +2492,11 @@ impl<'a> Writer<'a> {
                 _ => format!("HTMLElementTagNameMap[{}]", quoted(&tag.to_ascii_lowercase())),
             };
             let own = self.event(event, tag);
-            let output_type =
-                if self.options.has(Options::OUTPUTS) { "__VLS_Output" } else { "__VLS_AnyOutput" };
+            let output_type = if self.options.has(Options::OUTPUTS) {
+                "__VLS_Types.__VLS_Output"
+            } else {
+                "__VLS_Types.__VLS_AnyOutput"
+            };
             // `(name)` or `on-name`
             let (before, after) = if text.starts_with('(') { (1, 1) } else { ("on-".len(), 0) };
             let name = Span::new(name.start as usize + before, name.end as usize - after);

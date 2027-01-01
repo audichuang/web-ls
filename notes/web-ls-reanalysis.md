@@ -33,10 +33,25 @@ implementation does not do either.
 - No undeclared names in generated code. The checker compares each to every global name to suggest a similar one, even
   if the problem is not shown: Angular templates went from 14 to 4 ms.
 - Only the helper types that a component uses: 15M of 52M instructions in a small Svelte component.
-- No `keyof` of the global interface for Angular selectors, which has hundreds of names with the packages. Looking each
-  name up with `__VLS_Angular extends { [P in N]: infer V }` keeps the time of an edit; `__VLS_Angular[N & keyof
-  __VLS_Angular]` took it from 8 to 61 ms in ng-matero (Angular Material), and in an application of 996 components the
-  checker gave up with "Excessive complexity" (2859).
+- No `keyof` of the global interface for Angular selectors, which has hundreds of names with the packages.
+  `__VLS_Angular[N & keyof __VLS_Angular]` took an edit from 8 to 61 ms in ng-matero (Angular Material), and in an
+  application of 996 components the checker gave up with "Excessive complexity" (2859). Each name is looked up in
+  `__VLS_Angular & { [name: string]: never }`. With `__VLS_Angular extends { [P in N]: infer V }` the checker went
+  through the whole interface once for each check, because `N` can be any string where the type is declared: 8M
+  instructions of an edit in NiFi.
+- The helper types of Angular templates are declared once for each copy of `@angular/core`, as `__VLS_Types` in that
+  module. Each template had those that it uses, and an edit checks a file as a whole: 8 % of an edit in NiFi and 18 % in
+  paperless-ngx. Global types cost the same, but with two copies of `@angular/core` in a program one got the
+  `InputSignal` of the other. Where the module is not in a known place, or `paths` can lead to another, each template
+  still has its own. So it does for the functions, for the type of its class, and for `@angular/common`, which
+  `@angular/core` cannot import with pnpm.
+- These types are written as `__VLS_Types.__VLS_Or`. With `import __VLS_Or = __VLS_Types.__VLS_Or` the checker keeps what
+  it made under the name of the alias, too, and makes it again: 4M instructions of an edit in paperless-ngx.
+- Calls that infer type parameters should have no problem, although it is not shown: the checker writes its message after
+  every edit, 10M instructions in NiFi.
+- `Exclude` of a type that refers to itself can overflow the stack. To simplify `T extends U ? never : T`, the checker
+  compares `T` with `U`, which here needs the same for the next `T`. TypeScript reports 2589 instead. `never : T & string`
+  is not simplified.
 - No list of all classes in that interface. For the inputs of a base class, each class has a global interface with its
   name. With all of these listed in `__VLS_Angular`, too, every edit took longer, whatever the template: 1.8 ms in
   ng-matero, 5 ms in openMF web-app. Instead, the file of a class that extends one of another file declares that name

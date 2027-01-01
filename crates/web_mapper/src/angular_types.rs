@@ -6,6 +6,7 @@
 //! in the same way, by its path.
 
 use std::fmt::Write as _;
+use std::sync::LazyLock;
 
 use rustc_hash::FxHashMap;
 use tsrs_ast::{self as ast, Kind as SyntaxKind, Node as SyntaxNode, SourceFile};
@@ -20,17 +21,22 @@ use crate::expression::{is_identifier, quoted};
 use crate::vue::markup::is_native;
 use crate::{Options, Output};
 
-/// Types for the generated code of a template. None uses `keyof __VLS_Angular`: with packages it has hundreds of names,
-/// and the checker would build that union again after every edit. `T` is one of the global interfaces, or `any` for an
-/// unknown selector. `C` and `D` are the classes whose selectors match an element, of those that `__VLS_Found` gets the
-/// interfaces of, known or not: the component that its name leads to, and the others. `H` is what the element has, see
-/// `angular_selector`. Which directives are in scope is not known. So the type of a component's input decides, then
-/// those of the directives, each of which a value has to fit (`__VLS_Every`), unless no value would, and an event of the DOM that is also the output of a directive can be either. `E` are classes,
-/// too, those for a structural directive: the variables have types if all of them say which, and one that narrows is enough.
+/// Types for the generated code of a template. They are once in a project, as `__VLS_Types` in the module `@angular/core`:
+/// every edit checks the template's own code again, but not these. Without that module, or if it is somewhere else
+/// (`Options::SHARED`), the code of each template has them. None uses `keyof __VLS_Angular`:
+/// with packages it has hundreds of names, and the checker would build that union again after every edit. So `__VLS_On`
+/// adds `never` for every other name. `T` is one of the global interfaces, or `any` for an unknown selector. `C` and `D`
+/// are the classes whose selectors match an element, of those that `__VLS_Found` gets the interfaces of, known or not: the
+/// component that its name leads to, and the others. `H` is what the element has, see `angular_selector`. Which directives
+/// are in scope is not known. So the type of a component's input decides, then those of the directives, each of which a
+/// value has to fit (`__VLS_Every`), unless no value would, and an event of the DOM that is also the output of a directive
+/// can be either. `E` are classes, too, those for a structural directive: the variables have types if all of them say
+/// which, and one that narrows is enough.
 /// `__VLS_Held` is what has the input `K` as a member, if a value is assigned to that and it has the same name.
 /// `__VLS_Of` has the member that a class, or the nearest of those it extends, has for the public name `K`. A class is
 /// found by its name and type, so one that adds nothing to what it extends finds itself, too: `S` has the classes that
-/// were seen.
+/// were seen. It does not use `Exclude`: if `T` or `never` is the result, the checker first compares `T` with `U` to
+/// simplify the type, which for a type that refers to itself does not end if the class is a type parameter.
 ///
 /// `__VLS_With` adds what the host directives of the classes give the element. `inputs` and `outputs` of such an entry lead
 /// to the public names of the class `via`, which is `never` if it is not found. One that is on the element by its own
@@ -40,23 +46,23 @@ use crate::{Options, Output};
 /// `__VLS_make` is the function that makes an instance of a generic class from the values of its inputs, like the one that
 /// Angular checks: the checker infers the type parameters. `__VLS_unset` has `any` for the inputs without a value. The
 /// class then has that instance, too, as `made`. Of several generic classes with one selector none is made. Its
-/// members that are `computed` from a type parameter are not known then.
+/// members that are `computed` from a type parameter are not known then. It takes `__VLS_Inputs`, what the inputs that the
+/// entry `E` knows have in its instance `I`. One that is only `listed` tells type parameters, but takes anything. So do an
+/// input that is not known and an attribute that is no input: the checker writes the message of a problem in the call
+/// after every edit, though it is not shown, and infers again.
 ///
 /// `__VLS_Reference` is what `#name` stands for: the one of the classes `E`, which are the components of the element or
 /// those that export `K`, or `D` without one. Of several only some can be in scope, so that is `any`. A host directive
 /// without a selector is only on the elements of the classes `O` that name it (`__VLS_Hosted`).
-pub const HELPERS: &str = "\
-declare global { interface __VLS_Angular {} }
-declare function __VLS_make<E>(): __VLS_One<E extends { make: infer F } ? F : never>;
+const HELPERS: &str = "\
 type __VLS_One<F> = [F] extends [never] ? (inputs: any) => any : (F extends unknown ? (f: F) => void : never) extends (f: infer G) => void ? [F] extends [G] ? F : (inputs: any) => any : never;
-declare function __VLS_unset<E>(): E extends { make: any } ? { [P in __VLS_Names<E>]: any } : {};
 type __VLS_Typed<E, I> = __VLS_Any<I> extends true ? E : E extends { make: any } ? E & { made: I } : E;
 type __VLS_Instance<E> = E extends { made: infer I } ? I : __VLS_InstanceOf<E>;
-type __VLS_Lookup<K extends string> = __VLS_Angular extends { [P in K]: infer V } ? V : any;
+type __VLS_On<N extends string> = (__VLS_Angular & { [name: string]: never })[N];
+type __VLS_Lookup<K extends string> = __VLS_Or<__VLS_On<K>, any>;
 type __VLS_Entry<T> = __VLS_Any<T> extends true ? any : T[Exclude<keyof T, \"tag\">];
 type __VLS_Members<E> = __VLS_Public<__VLS_InstanceOf<__VLS_Or<E, any>>> & { [name: string]: any };
 type __VLS_Public<T> = { [P in keyof T]: T[P] };
-type __VLS_On<N extends string> = N extends unknown ? __VLS_Angular extends { [P in N]: infer V } ? V : never : never;
 type __VLS_Fits<S, H> = S extends [infer A, infer N] ? [A] extends [H] ? [Extract<N, [H]>] extends [never] ? true : never : never : never;
 type __VLS_Match<E, H> = E extends { on: infer S } ? [__VLS_Fits<S, H>] extends [never] ? never : E : E;
 type __VLS_Found<N extends string, H> = __VLS_Match<__VLS_Each<__VLS_On<N>>, H>;
@@ -84,30 +90,24 @@ type __VLS_Coerced<M extends string> = { accepted: { [P in M]: any } } | { stati
 type __VLS_Restricted<E, I, M> = M extends string ? M extends __VLS_Unclear<E> ? any : E extends __VLS_Coerced<M> ? any : M extends keyof I ? I[M] extends import(\"@angular/core\").InputSignalWithTransform<any, any> ? any : I : I : never;
 type __VLS_Held<E, K extends string> = E extends { type: abstract new (...args: any) => infer I } ? __VLS_Restricted<E, I, Extract<__VLS_Of<E, \"inputs\", K>, K>> : never;
 type __VLS_Transform<T> = __VLS_Any<T> extends true ? any : __VLS_InstanceOf<__VLS_Entry<T>> extends { transform: infer F } ? F : any;
-declare function __VLS_accept<T>(value: T): void;
-declare function __VLS_suggest<T>(value: T): void;
-declare function __VLS_suggest<T>(value: unknown): void;
-declare function __VLS_read<T>(value: T): T extends import(\"@angular/core\").WritableSignal<infer V> ? V : T;
 type __VLS_Statics<E> = E extends { statics: infer S } ? S : E extends { type: infer S } ? S : any;
-declare function __VLS_contextGuard<E>(): [__VLS_Statics<E>] extends [{ ngTemplateContextGuard: any }] ? __VLS_Any<__VLS_Statics<E>> extends true ? __VLS_AnyContext : __VLS_Statics<E>[\"ngTemplateContextGuard\"] : __VLS_AnyContext;
 type __VLS_AnyContext = (directive: any, context: any) => context is any;
-declare function __VLS_contextOf<D, X>(guard: (directive: D, context: any) => context is X): (directive: D) => X;
 type __VLS_GuardOf<S, K extends string> = S extends { [P in `ngTemplateGuard_${K}`]: infer G } ? G : never;
 type __VLS_Stop<E, K extends string> = __VLS_Any<E> extends true ? () => void : \"binding\" extends __VLS_GuardOf<__VLS_Statics<E>, K> ? () => never : () => void;
-declare function __VLS_guard<E, K extends string>(): __VLS_Any<E> extends true ? (directive: any, value: any) => boolean : __VLS_Or<Extract<__VLS_GuardOf<__VLS_Statics<E>, K>, (...args: any) => any>, (directive: any, value: any) => boolean>;
 type __VLS_Components<E> = E extends { component: true } ? E : never;
 type __VLS_Exporting<E, K extends string> = E extends { exported: infer N } ? K extends N ? E : never : never;
 type __VLS_HostsOf<E> = E extends { hosts: { name: infer H extends string } } ? H : never;
 type __VLS_Hosted<E, O> = E extends { name: `${string}#${__VLS_HostsOf<O>}` } ? E : never;
 type __VLS_Only<N, U = N> = N extends unknown ? [U] extends [N] ? N : never : never;
 type __VLS_Reference<E, D> = [E] extends [never] ? D : [__VLS_Only<E extends { name: infer N } ? N : never>] extends [never] ? any : __VLS_Instance<E>;
-declare function __VLS_never(): never;
-declare const __VLS_shown: boolean;
+type __VLS_Event<K extends string, M, E, H> = K extends keyof M ? M[K] : true extends __VLS_Open<E> ? any : __VLS_Unclaimed<__VLS_Found<\"__VLS_Plain_all\", H>, K, Event>;
+type __VLS_Open<E, S = never> = E extends { via: infer V } ? [V] extends [never] ? true : never : E extends { open: true } ? true : E extends { parent: any; name: infer Q } ? [__VLS_Parent<E, S | Q>] extends [never] ? true : __VLS_Open<__VLS_Parent<E, S | Q>, S | Q> : never;
+type __VLS_Dom<K extends string> = K extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[K] : K extends keyof HTMLElementDeprecatedTagNameMap ? HTMLElementDeprecatedTagNameMap[K] : HTMLElement;
+type __VLS_Pipe<C> = C extends new (...args: any) => { transform: infer F } ? F : any;
 ";
 
-/// Those that the file with the classes needs, too: `make` of a generic class takes `__VLS_Inputs`, what the inputs that
-/// its entry `E` knows have in its instance `I`. One that is only `listed` tells type parameters, but takes anything.
-pub const CLASS_HELPERS: &str = "\
+/// Those that the file with the classes needs, too, for `__VLS_Inputs`.
+const CLASS_HELPERS: &str = "\
 type __VLS_Any<T> = 0 extends 1 & T ? true : false;
 type __VLS_InstanceOf<E> = __VLS_Any<E> extends true ? any : E extends { type: abstract new (...args: any) => infer I } ? I : any;
 type __VLS_Each<T> = T extends unknown ? T[Exclude<keyof T, \"tag\">] : never;
@@ -116,7 +116,8 @@ type __VLS_Accepted<V> = __VLS_Any<V> extends true ? any : V extends import(\"@a
 type __VLS_Same<E, S> = E extends { statics: infer T } ? __VLS_Any<T> extends true ? never : [T, S] extends [S, T] ? E : never : never;
 type __VLS_Parent<E, S> = E extends { parent: infer P } ? P extends { named: infer N; statics: infer T } ? __VLS_Any<T> extends true ? never : Exclude<__VLS_Same<__VLS_Each<N>, T>, { name: S }> : P : never;
 type __VLS_Named<M, K> = K extends string ? M extends { [Q in K]: infer N extends string } ? N : never : never;
-type __VLS_Of<E, L extends string, K, S = never> = E extends { [P in L]: infer M } & { name: infer Q } ? __VLS_Or<__VLS_Named<M, K>, Exclude<__VLS_Of<__VLS_Parent<E, S | Q>, L, K, S | Q>, M[keyof M]>> : never;
+type __VLS_Of<E, L extends string, K, S = never> = E extends { [P in L]: infer M } & { name: infer Q } ? __VLS_Or<__VLS_Named<M, K>, __VLS_Less<__VLS_Of<__VLS_Parent<E, S | Q>, L, K, S | Q>, M[keyof M]>> : never;
+type __VLS_Less<T, U> = T extends U ? never : T & string;
 type __VLS_Unclear<E, S = never> = E extends { unclear: infer U; inputs: infer M; name: infer Q } ? U | Exclude<__VLS_Unclear<__VLS_Parent<E, S | Q>, S | Q>, M[keyof M]> : never;
 type __VLS_Taken<E, I, M, A> = M extends string ? E extends { accepted: { [P in M]: infer A } } ? A : E extends { statics: { [P in `ngAcceptInputType_${M}`]: infer A } } ? A : M extends __VLS_Unclear<E> ? __VLS_Passed<E, M> : M extends keyof I & keyof A ? __VLS_Kept<A[M], I[M]> : __VLS_Accepted<__VLS_Hidden<I, M>> : never;
 type __VLS_Hidden<I, M> = unknown extends I[M] ? any : I[M];
@@ -124,8 +125,33 @@ type __VLS_Passed<E, M extends string, S = never> = E extends { accepted: { [P i
 type __VLS_Kept<A, V> = __VLS_Any<A> extends true ? V : [A] extends [import(\"@angular/core\").InputSignalWithTransform<any, any>] ? __VLS_Accepted<V> : V;
 type __VLS_Names<E, S = never> = E extends { inputs: infer M; name: infer Q } ? keyof M | __VLS_Names<__VLS_Parent<E, S | Q>, S | Q> : never;
 type __VLS_Told<E, I, M, A> = E extends { listed: infer L } ? M extends L & keyof I & keyof A ? __VLS_Kept<A[M], I[M]> : __VLS_Taken<E, I, M, A> : __VLS_Taken<E, I, M, A>;
-type __VLS_Inputs<E, I> = { [P in __VLS_Names<E> & string]: __VLS_Told<E, I, __VLS_Of<E, \"inputs\", P>, __VLS_InstanceOf<E>> };
+type __VLS_Inputs<E, I> = { [P in __VLS_Names<E> & string]: [__VLS_Told<E, any, __VLS_Of<E, \"inputs\", P>, any>] extends [never] ? any : __VLS_Told<E, I, __VLS_Of<E, \"inputs\", P>, __VLS_InstanceOf<E>> } & { [name: string]: any };
 ";
+
+/// How a file with `Options::SHARED` gets those of the `@angular/core` that it imports. They are always written as
+/// `__VLS_Types.__VLS_Or`: by an alias of its own the checker would make each of them again.
+const IMPORT: &str = "import type { __VLS_Types } from \"@angular/core\";\n";
+
+/// What the code of a template needs of the types above.
+pub fn helpers(options: Options) -> &'static str {
+    static OWN: LazyLock<String> = LazyLock::new(|| {
+        let types = namespace(&[HELPERS, CLASS_HELPERS]);
+        format!("declare global {{ interface __VLS_Angular {{}} }}\n{types}")
+    });
+    if options.has(Options::SHARED) { IMPORT } else { &OWN }
+}
+
+/// The last line has the name, too, for `Code::without_unused`.
+fn namespace(types: &[&str]) -> String {
+    format!("declare namespace __VLS_Types {{\n{}}} // __VLS_Types\n", types.concat())
+}
+
+/// Where the types of `@angular/core` are since Angular 12, 13 and 21.
+pub const CORE: [&str; 3] = [
+    "node_modules/@angular/core/core.d.ts",
+    "node_modules/@angular/core/index.d.ts",
+    "node_modules/@angular/core/types/core.d.ts",
+];
 
 /// The global interface with only this class, if its file is a test: only templates in the same file can have it. Often it
 /// stands in for one of the project that has the same selector.
@@ -136,7 +162,7 @@ pub fn own_interface(file_name: &str, class: &str) -> Option<String> {
 /// The type a template has for a selector. A name that is not declared would be slower: the checker compares it to every
 /// global name, to suggest a similar one.
 pub fn lookup(kind: &str, name: &str) -> String {
-    format!("__VLS_Lookup<\"{}\">", interface(kind, name))
+    format!("__VLS_Types.__VLS_Lookup<\"{}\">", interface(kind, name))
 }
 
 /// The global interface for a template file, to which the script of its component adds the class. It is not a member of
@@ -227,6 +253,15 @@ struct Parent {
 }
 
 pub fn declarations(file: P<SourceFile>, options: Options) -> Option<Output> {
+    if CORE.iter().any(|path| file.file_name().ends_with(path)) {
+        let base = tspath::get_base_file_name(file.file_name());
+        let module = quoted(&format!("./{}.js", base.strip_suffix(".d.ts")?));
+        let mut code = Code::default();
+        code.push(&format!(
+            "declare global {{ interface __VLS_Angular {{}} }}\ndeclare module {module} {{\nexport namespace __VLS_Types {{\n{HELPERS}{CLASS_HELPERS}}}\n}}\nexport {{}};\n"
+        ));
+        return Some(Output { code, extension: ".ts", is_checked: false, scripts: Vec::new() });
+    }
     let source = file.text();
     memchr::memmem::find(source.as_bytes(), b"@angular/core")?;
     let base = &*tspath::get_base_file_name(file.file_name());
@@ -241,7 +276,11 @@ pub fn declarations(file: P<SourceFile>, options: Options) -> Option<Output> {
     }
     code.push("}\n");
     if code.text.contains("; make: ") {
-        code.push(CLASS_HELPERS);
+        if options.has(Options::SHARED) {
+            code.push(IMPORT);
+        } else {
+            code.push(&namespace(&[CLASS_HELPERS]));
+        }
     }
     code.push("export {};\n");
     Some(Output { code, extension: ".ts", is_checked: false, scripts: Vec::new() })
@@ -313,7 +352,7 @@ fn types_of(
     let key = key(file, class.name().map_or("", |name| name.text()));
     let instance = format!("{class_type}<{}>", names.join(", "));
     format!(
-        "{any}make: <{}>(inputs: __VLS_Inputs<{own}[{key}], {instance}>) => {instance}; ",
+        "{any}make: <{}>(inputs: __VLS_Types.__VLS_Inputs<{own}[{key}], {instance}>) => {instance}; ",
         declared.join(", ")
     )
 }
