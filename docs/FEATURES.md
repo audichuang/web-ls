@@ -15,7 +15,7 @@ Paths in `url()`, `@import`, `@use`, `href` and `src` lead to their files, and f
 
 ## TypeScript, JavaScript and React
 
-Status: supported. The TypeScript language server of tsrs answers for scripts and for JSX: types, completion, automatic imports, definitions, references, rename and refactorings. `web-ls` connects `className` with stylesheets, CSS Modules and Tailwind CSS, and links with the routes of Next.js (below) ([tests](../crates/web_ls/tests/integration/react_test.rs)). Not supported, as in TypeScript 7: functions of JavaScript that are used as classes (`this.own = 1` in `function A() {}`).
+Status: supported. The TypeScript language server of tsrs answers for scripts and for JSX: types, completion, automatic imports, definitions, references, rename and refactorings. Where a `tsconfig.json` lists several configs for the same sources (application, tests, editor: Nx, the Angular CLI, Vite), references, renames and moved files also reach those of files that are not open ([tests](../crates/web_ls/tests/integration/solution_test.rs)); automatic imports offer what the config of the opened file has. `web-ls` connects `className` with stylesheets, CSS Modules and Tailwind CSS, and links with the routes of Next.js (below) ([tests](../crates/web_ls/tests/integration/react_test.rs)). Not supported, as in TypeScript 7: functions of JavaScript that are used as classes (`this.own = 1` in `function A() {}`).
 
 ## Vue, Svelte and Astro components
 
