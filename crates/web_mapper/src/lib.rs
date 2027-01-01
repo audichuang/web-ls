@@ -5,6 +5,7 @@
 
 mod angular;
 pub mod angular_names;
+mod angular_selector;
 mod angular_types;
 mod astro;
 pub mod binding;
