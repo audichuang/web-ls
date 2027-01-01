@@ -33,6 +33,8 @@ They add:
    `moduleResolution: node`, an import also finds what the `exports` of a package do not list; its error 5102 stays
 18. renaming: the extension can refuse a rename, preparing one tries it, names that only a mapper wrote are refused, and
     so is what the check of the first project refuses
+19. changes on disk: a package installed after an edit, one that is replaced, the configurations and the version of
+    TypeScript that packages have, and the paths of automatic imports after a configuration changed or a file came or went
 
 ## Change a patch
 

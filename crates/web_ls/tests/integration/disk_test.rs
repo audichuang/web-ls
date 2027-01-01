@@ -31,6 +31,13 @@ fn has(items: &[lsproto::CompletionItem], label: &str) -> bool {
     items.iter().any(|item| item.label == label)
 }
 
+fn errors(project: &Project) -> Vec<i32> {
+    let response: lsproto::DocumentDiagnosticResponse =
+        project.typed(Method::TEXT_DOCUMENT_DIAGNOSTIC, "");
+    let items = response.full_document_diagnostic_report.unwrap().items;
+    items.iter().filter_map(|item| item.code.as_ref()?.integer).collect()
+}
+
 #[test]
 fn styles_in_a_directory_that_moves() {
     let mut project = Project::new(&[
@@ -129,6 +136,100 @@ export declare class Panel {
 }
 
 #[test]
+fn a_package_that_is_installed_after_an_edit() {
+    let project = Project::new(&[
+        ("tsconfig.json", r#"{"compilerOptions":{"noLib":true},"files":["a.ts"]}"#),
+        ("node_modules/other/index.d.ts", "export declare const c: 1\n"),
+        (
+            "a.ts",
+            "import { a } from 'pkg'\nimport { c } from './c'\nexport const b = [a, c]/*|*/\n",
+        ),
+        ("c.ts", "export const c = 1\n"),
+    ]);
+    assert_eq!(errors(&project), [2307]);
+    // The program for this is a copy of the last one.
+    project.change_on_disk("c.ts", Some("export const c = 2\n"));
+    assert_eq!(errors(&project), [2307]);
+    project.change_on_disk("node_modules/pkg/index.d.ts", Some("export declare const a: 1\n"));
+    assert_eq!(errors(&project), [] as [i32; 0]);
+    project.close();
+}
+
+#[test]
+fn a_package_whose_installation_is_reported_as_a_change() {
+    // The watcher of the server itself does not tell new files from changed ones.
+    let project = Project::new(&[
+        ("tsconfig.json", r#"{"compilerOptions":{"noLib":true},"files":["a.ts"]}"#),
+        ("node_modules/other/index.d.ts", "export declare const c: 1\n"),
+        ("a.ts", "import { a } from 'pkg'\nexport const b = a/*|*/\n"),
+    ]);
+    assert_eq!(errors(&project), [2307]);
+    let types = ("index.d.ts", "export declare const a: 1\n");
+    project.replace_directory("node_modules/pkg", &[types], 0);
+    assert_eq!(errors(&project), [] as [i32; 0]);
+    project.close();
+}
+
+#[test]
+fn paths_of_new_imports() {
+    let config = |paths: &str| {
+        format!(
+            r#"{{"compilerOptions":{{"noLib":true,"module":"esnext","moduleResolution":"bundler","paths":{{{paths}}}}}}}"#
+        )
+    };
+    let project = Project::new(&[
+        ("tsconfig.json", &config("")),
+        ("lib/deep/tools.ts", "export const hammer = 1\n"),
+        ("src/app/a.ts", "hamm/*|*/\n"),
+    ]);
+    let source = || {
+        let items = completion(&project);
+        let item = items.into_iter().find(|item| item.label == "hammer").expect("no import");
+        item.label_details?.description
+    };
+    assert_eq!(source().as_deref(), Some("../../lib/deep/tools"));
+    project.change_on_disk("tsconfig.json", Some(&config(r#""@lib/*":["./lib/deep/*"]"#)));
+    assert_eq!(source().as_deref(), Some("@lib/tools"));
+    project.close();
+}
+
+#[test]
+fn a_package_that_is_replaced() {
+    // An installation can report so many files that the events are not looked at one by one.
+    for others in [0, 2000] {
+        let project = Project::new(&[
+            ("tsconfig.json", r#"{"compilerOptions":{"noLib":true},"files":["a.ts"]}"#),
+            ("node_modules/pkg/index.d.ts", "export declare const a: 1\n"),
+            ("a.ts", "import { a } from 'pkg'\nexport const b = a/*|*/\n"),
+        ]);
+        assert_eq!(errors(&project), [] as [i32; 0]);
+        let other = ("index.d.ts", "export declare const c: 1\n");
+        project.replace_directory("node_modules/pkg", &[other], others);
+        assert_eq!(errors(&project), [2305], "{others}");
+        project.replace_directory("node_modules/pkg", &[], others);
+        assert_eq!(errors(&project), [2307], "{others}");
+        project.close();
+    }
+}
+
+#[test]
+fn the_configuration_of_a_package() {
+    let base = "node_modules/.pnpm/base/tsconfig.json";
+    let project = Project::new(&[
+        (base, r#"{"compilerOptions":{"strict":false}}"#),
+        (
+            "tsconfig.json",
+            r#"{"extends":"./node_modules/.pnpm/base/tsconfig.json","compilerOptions":{"noLib":true}}"#,
+        ),
+        ("a.ts", "export const a: string = null/*|*/\n"),
+    ]);
+    assert_eq!(errors(&project), [] as [i32; 0]);
+    project.change_on_disk(base, Some(r#"{"compilerOptions":{"strict":true}}"#));
+    assert_eq!(errors(&project), [2322]);
+    project.close();
+}
+
+#[test]
 fn a_script_with_a_template_that_changes() {
     // Without a CSS Module the index reads such a script only while it is open.
     let spec = "@Component({ template: '<p class=\"card\"></p>' })\nclass Host {}\n";
@@ -142,6 +243,110 @@ fn a_script_with_a_template_that_changes() {
     project.change_on_disk("a.spec.ts", Some(spec));
     assert_eq!(references(&project), found);
     project.close();
+}
+
+#[test]
+fn imports_from_a_package_that_is_replaced() {
+    for others in [0, 2000] {
+        let project = Project::new(&[
+            ("tsconfig.json", r#"{"compilerOptions":{"noLib":true}}"#),
+            ("package.json", r#"{"dependencies":{"pkg":"*"}}"#),
+            ("node_modules/pkg/index.d.ts", "export declare const hammer: 1\n"),
+            ("a.ts", "hamm/*|*/\n"),
+        ]);
+        assert!(has(&completion(&project), "hammer"));
+        let other = ("index.d.ts", "export declare const hammock: 1\n");
+        project.replace_directory("node_modules/pkg", &[other], others);
+        let items = completion(&project);
+        assert!(has(&items, "hammock") && !has(&items, "hammer"), "{others}");
+        let types = "export declare const hammertoe: 1\n";
+        project.change_among("node_modules/pkg/index.d.ts", Some(types), others);
+        assert!(has(&completion(&project), "hammertoe"), "{others}");
+        project.replace_directory("node_modules/pkg", &[], others);
+        assert!(!has(&completion(&project), "hammertoe"), "{others}");
+        project.close();
+    }
+}
+
+#[test]
+fn a_link_to_a_package_that_is_replaced() {
+    for others in [0, 2000] {
+        let old = "node_modules/.pnpm/pkg@1/node_modules/pkg";
+        let project = Project::new(&[
+            ("tsconfig.json", r#"{"compilerOptions":{"noLib":true},"files":["a.ts"]}"#),
+            (&format!("{old}/package.json"), r#"{"name":"pkg","version":"1.0.0"}"#),
+            (&format!("{old}/index.d.ts"), "export declare const a: 1\n"),
+            ("node_modules/pkg", &format!("link:/p/{old}")),
+            ("a.ts", "import { a } from 'pkg'\nexport const b = a/*|*/\n"),
+        ]);
+        assert_eq!(errors(&project), [] as [i32; 0]);
+        // Other packages can still use the old version, so it stays.
+        let other = ("index.d.ts", "export declare const c: 1\n");
+        project.replace_directory("node_modules/pkg", &[other], others);
+        assert_eq!(errors(&project), [2305], "{others}");
+        project.close();
+    }
+}
+
+#[test]
+fn an_entry_point_that_a_new_version_of_a_package_adds() {
+    let types = ("index.d.ts", "export declare const a: 1\n");
+    for others in [0, 2000] {
+        let project = Project::new(&[
+            ("tsconfig.json", r#"{"compilerOptions":{"noLib":true},"files":["a.ts"]}"#),
+            ("node_modules/pkg/index.d.ts", types.1),
+            ("a.ts", "import { a } from 'pkg'\nexport { c } from 'pkg/extra'\nexport { a }/*|*/\n"),
+        ]);
+        assert_eq!(errors(&project), [2307]);
+        let extra = ("extra.d.ts", "export declare const c: 1\n");
+        project.replace_directory("node_modules/pkg", &[types, extra], others);
+        assert_eq!(errors(&project), [] as [i32; 0], "{others}");
+        project.close();
+    }
+}
+
+#[test]
+fn a_link_to_a_configuration_that_is_replaced() {
+    let old = "node_modules/.pnpm/base@1/node_modules/base";
+    for others in [0, 2000] {
+        let project = Project::new(&[
+            (&format!("{old}/tsconfig.json"), r#"{"compilerOptions":{"strict":false}}"#),
+            ("node_modules/base", &format!("link:/p/{old}")),
+            (
+                "tsconfig.json",
+                r#"{"extends":"base/tsconfig.json","compilerOptions":{"noLib":true},"files":["a.ts"]}"#,
+            ),
+            ("a.ts", "export const a: string = null/*|*/\n"),
+        ]);
+        assert_eq!(errors(&project), [] as [i32; 0]);
+        let new = ("tsconfig.json", r#"{"compilerOptions":{"strict":true}}"#);
+        project.replace_directory("node_modules/base", &[new], others);
+        assert_eq!(errors(&project), [2322], "{others}");
+        project.close();
+    }
+}
+
+#[test]
+fn a_new_version_of_typescript() {
+    // It decides the default of `strict`.
+    let manifest = |version: &str| format!(r#"{{"name":"typescript","version":"{version}"}}"#);
+    let path = "node_modules/typescript/package.json";
+    for others in [0, 2000] {
+        let project = Project::new(&[
+            ("tsconfig.json", r#"{"compilerOptions":{"noLib":true},"files":["a.ts"]}"#),
+            (path, &manifest("5.9.3")),
+            ("a.ts", "export const a: string = null/*|*/\n"),
+        ]);
+        assert_eq!(errors(&project), [] as [i32; 0]);
+        let new = manifest("6.0.2");
+        project.replace_directory("node_modules/typescript", &[("package.json", &new)], others);
+        assert_eq!(errors(&project), [2322], "{others}");
+        project.change_on_disk(path, Some(&manifest("5.9.3")));
+        assert_eq!(errors(&project), [] as [i32; 0], "{others}");
+        project.replace_directory("node_modules", &[], others);
+        assert_eq!(errors(&project), [2322], "{others}");
+        project.close();
+    }
 }
 
 #[test]
@@ -204,6 +409,65 @@ fn a_directory_that_is_deleted_during_the_scan() {
     let index = index.get_or_init(|| Arc::new(Index::new(fs, &["/p".to_string()])));
     index.scan();
     assert_eq!(class_names(index), [] as [Box<str>; 0]);
+}
+
+#[test]
+fn configurations_that_lead_to_a_package_that_is_replaced() {
+    let config = |strict: bool| format!(r#"{{"compilerOptions":{{"strict":{strict}}}}}"#);
+    let extends =
+        r#"{"extends":"./shared.json","compilerOptions":{"noLib":true},"files":["a.ts"]}"#;
+    // The second is a link to a directory that is not in `node_modules`.
+    for old in ["node_modules/.pnpm/base@1/node_modules/base", "configs/v1"] {
+        let project = Project::new(&[
+            (&format!("{old}/tsconfig.json"), &config(false)),
+            ("node_modules/base", &format!("link:/p/{old}")),
+            ("shared.json", r#"{"extends":"base/tsconfig.json"}"#),
+            ("tsconfig.json", extends),
+            ("a.ts", "export const a: string = null/*|*/\n"),
+        ]);
+        assert_eq!(errors(&project), [] as [i32; 0]);
+        project.replace_directory("node_modules/base", &[("tsconfig.json", &config(true))], 0);
+        assert_eq!(errors(&project), [2322], "{old}");
+        project.close();
+    }
+}
+
+#[test]
+fn paths_of_a_configuration_that_is_replaced() {
+    let old = "node_modules/.pnpm/base@1/node_modules/base";
+    let mut project = Project::new(&[
+        (
+            &format!("{old}/tsconfig.json"),
+            r#"{"compilerOptions":{"paths":{"@lib/*":["/p/lib/*"]}}}"#,
+        ),
+        ("node_modules/base", &format!("link:/p/{old}")),
+        ("tsconfig.json", r#"{"extends":"base/tsconfig.json","compilerOptions":{"noLib":true}}"#),
+        ("lib/tools.ts", "export const hammer = 1\n"),
+        ("src/app/a.ts", "export const b = hamm/*|*/\n"),
+    ]);
+    let import = |project: &mut Project| {
+        let items = completion(project);
+        let item = items.iter().find(|item| item.label == "hammer").expect("it is offered");
+        item.label_details.as_ref()?.description.clone()
+    };
+    assert_eq!(import(&mut project).as_deref(), Some("@lib/tools"));
+    project.replace_directory("node_modules/base", &[("tsconfig.json", "{}")], 0);
+    assert_eq!(import(&mut project).as_deref(), Some("../../lib/tools"));
+    project.close();
+}
+
+#[test]
+fn a_typescript_that_comes_with_all_packages() {
+    let project = Project::new(&[
+        ("tsconfig.json", r#"{"compilerOptions":{"noLib":true},"files":["a.ts"]}"#),
+        ("node_modules/other/index.d.ts", "export {}\n"),
+        ("a.ts", "export const a: string = null/*|*/\n"),
+    ]);
+    assert_eq!(errors(&project), [2322]);
+    let manifest = r#"{"name":"typescript","version":"5.9.3"}"#;
+    project.replace_directory("node_modules", &[("typescript/package.json", manifest)], 0);
+    assert_eq!(errors(&project), [] as [i32; 0]);
+    project.close();
 }
 
 #[test]
