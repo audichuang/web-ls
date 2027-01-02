@@ -37,6 +37,9 @@ They add:
 19. `LanguageService::declare_members`, which declares members in a class and imports their types, and
    `Checker::get_base_constructors`; a setter with a pattern as its parameter can be declared
 20. going to implementations: the searches of one request share what they have in common
+21. the errors of a file stay what its check found, as in TypeScript's program, so the diagnostics checker can also answer
+    questions about types, and the fixes of a whole file take their errors from it: a checker that answered other requests
+    can have errors that the editor does not show
 
 ## Change a patch
 
