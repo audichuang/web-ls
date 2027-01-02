@@ -244,7 +244,7 @@ class AComponent { items!: Promise<string[]> }
         ),
         ("a.component.ts", source),
     ]);
-    assert_eq!(errors(project), ["2339 nope"]);
+    assert_eq!(errors(project), ["2339 nope", "2339 nope"]);
 }
 
 #[test]

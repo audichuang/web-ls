@@ -239,21 +239,26 @@ fn own_classes(file: P<SourceFile>, facts: &AngularFacts, class: &str) -> Vec<Ow
 /// text of the template is.
 pub fn inline_templates(file: P<SourceFile>) -> Vec<(&'static str, usize, Range<usize>)> {
     let mut result = Vec::new();
-    for class in file.statements().nodes() {
-        if class.kind() != SyntaxKind::ClassDeclaration {
-            continue;
-        }
-        let Some(name) = class.name() else {
-            continue;
-        };
+    for (class, span) in inline_classes(file) {
         let is_default =
             class.modifier_nodes().iter().any(|node| node.kind() == SyntaxKind::DefaultKeyword);
+        // `export default class` has no other name for other modules.
+        let name = if is_default { "default" } else { class.name().map_or("", |name| name.text()) };
+        let parameters = class.type_parameters().len();
+        result.push((name, parameters, span.start as usize..span.end as usize));
+    }
+    result
+}
+
+/// The same with the classes, also of those that are in a function.
+pub fn inline_classes(file: P<SourceFile>) -> Vec<(P<SyntaxNode>, Span)> {
+    let mut result = Vec::new();
+    for class in angular_types::all_classes(file) {
         for template in class.modifier_nodes().iter().filter_map(|&node| template_of(node)) {
-            if let Some(span) = plain_text(file, template) {
-                // `export default class` has no other name for other modules.
-                let name = if is_default { "default" } else { name.text() };
-                let parameters = class.type_parameters().len();
-                result.push((name, parameters, span.start as usize..span.end as usize));
+            if class.name().is_some()
+                && let Some(span) = plain_text(file, template)
+            {
+                result.push((class, span));
             }
         }
     }
@@ -577,7 +582,17 @@ fn translate(
     class.push_str("string extends keyof __VLS_Module ? any : ");
     // NodeNext ESM requires the runtime extension even in a type query.
     let path = quoted(&format!("./{module}.js"));
-    for name in classes {
+    if template.is_none() {
+        // The class itself (`inline_classes`): another module could not name one that is not exported.
+        class = match loose_parameters {
+            0 => "__VLS_ClassOf<typeof __VLS_Component>".to_string(),
+            count => {
+                let parameters = vec!["any"; count].join(", ");
+                format!("abstract new () => __VLS_Component<{parameters}>")
+            }
+        };
+    }
+    for name in classes.iter().filter(|_| template.is_some()) {
         let found = match loose_parameters {
             0 => "__VLS_ClassOf<C>".to_string(),
             count => {
@@ -587,7 +602,7 @@ fn translate(
         };
         let _ = write!(class, "__VLS_Module extends {{ {}: infer C }} ? {found} : ", quoted(name));
     }
-    class.push_str("any");
+    class.push_str(if template.is_some() { "any" } else { "" });
     let _ = write!(
         writer.code.text,
         "type __VLS_Module = typeof import({path});\ndeclare const __VLS_Class: {class};\n"

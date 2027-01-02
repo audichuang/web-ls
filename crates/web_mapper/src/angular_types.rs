@@ -542,8 +542,11 @@ fn decorated(file: P<SourceFile>, module: &str, options: Options, code: &mut Cod
         let Some(name) = class.name() else {
             continue;
         };
-        let class_type =
-            exported(class, name, &exports).map(|exported| format!("import({module}).{exported}"));
+        // Only templates in the file of a test look up what that declares, so others do not see what is not exported.
+        let is_test = own_interface(file.file_name(), name.text()).is_some();
+        let class_type = exported(class, name, &exports)
+            .map(|exported| format!("import({module}).{exported}"))
+            .or_else(|| is_test.then(|| own_name(name.text())));
         let known = class_type.as_deref().map(|class_type| Known {
             class_type,
             module: &module,
@@ -609,6 +612,55 @@ fn decorated(file: P<SourceFile>, module: &str, options: Options, code: &mut Cod
             push_class(code, file, &class);
         }
     }
+}
+
+/// The classes with names and a decorator of Angular. A test can declare one in a function.
+pub fn all_classes(file: P<SourceFile>) -> Vec<P<SyntaxNode>> {
+    fn visit(node: P<SyntaxNode>, classes: &mut Vec<P<SyntaxNode>>) {
+        classes.extend(is_declared(node).then_some(node));
+        node.for_each_child(&mut |child| {
+            visit(child, classes);
+            false
+        });
+    }
+    fn is_declared(node: P<SyntaxNode>) -> bool {
+        let is_angular = |&node: &P<SyntaxNode>| {
+            decorator(node).is_some_and(|(name, _)| DECORATORS.contains(&name))
+        };
+        node.kind() == SyntaxKind::ClassDeclaration
+            && node.name().is_some()
+            && node.modifier_nodes().iter().any(is_angular)
+    }
+    let statements = file.statements().nodes();
+    let mut classes: Vec<_> =
+        statements.iter().copied().filter(|&node| is_declared(node)).collect();
+    // Few files have one in a function, and the others need not be read for it.
+    let written = DECORATORS
+        .iter()
+        .map(|name| memchr::memmem::find_iter(file.text().as_bytes(), &format!("@{name}")).count());
+    if written.sum::<usize>() > classes.len() {
+        classes.clear();
+        for &node in statements {
+            visit(node, &mut classes);
+        }
+    }
+    classes
+}
+
+/// The names that the code for a file has for the classes that it declares and does not export.
+pub fn own_names(file: P<SourceFile>) -> Vec<(String, P<SyntaxNode>)> {
+    let exports = exports(file);
+    let own = classes(file).filter_map(|class| {
+        let name = class.name()?;
+        exported(class, name, &exports).is_none().then(|| (own_name(name.text()), class))
+    });
+    own.collect()
+}
+
+const DECORATORS: [&str; 4] = ["Component", "Directive", "Pipe", "NgModule"];
+
+fn own_name(class: &str) -> String {
+    format!("__VLS_Own_{class}")
 }
 
 pub fn classes(file: P<SourceFile>) -> impl Iterator<Item = P<SyntaxNode>> {

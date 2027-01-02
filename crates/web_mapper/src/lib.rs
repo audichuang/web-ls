@@ -245,9 +245,17 @@ pub fn angular_uses(
 /// Translates the templates and host bindings in the file's Angular components.
 pub fn embedded(file: P<SourceFile>, options: u32) -> Vec<MappedResult> {
     let options = Options(options);
-    let own = angular_types::declarations(file, options).into_iter();
-    let own = own.chain(angular::host::generate(file, options));
-    own.chain(angular::inline(file, options)).map(mapped).collect()
+    let own = angular_types::declarations(file, options).map(|output| MappedResult {
+        declarations: angular_types::own_names(file),
+        ..mapped(output)
+    });
+    let hosts = angular::host::generate(file, options).into_iter().map(mapped);
+    let templates = angular::inline(file, options).into_iter().zip(angular::inline_classes(file));
+    let templates = templates.map(|(output, (class, _))| MappedResult {
+        declarations: vec![("__VLS_Component".to_string(), class)],
+        ..mapped(output)
+    });
+    own.into_iter().chain(hosts).chain(templates).collect()
 }
 
 /// What is written like an expression in the templates of a file, which is one or a module, and is only text for Angular, as
@@ -273,6 +281,7 @@ fn mapped(output: Output) -> MappedResult {
         diagnostic_directives: diagnostic_directives(&output),
         text: output.code.text,
         virtual_extension: output.extension.to_string(),
+        declarations: Vec::new(),
     }
 }
 

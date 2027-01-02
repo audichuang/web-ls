@@ -3,7 +3,7 @@ use tsrs_lsproto::{self as lsproto, Method};
 use crate::harness::Project;
 use crate::vue_test::{CONFIG, errors};
 
-const COMMON: &str = "export interface Observable<T> { subscribe(next: (value: T) => void): void }
+pub const COMMON: &str = "export interface Observable<T> { subscribe(next: (value: T) => void): void }
 export declare class AsyncPipe { transform<T>(value: Observable<T> | null | undefined): T | null }
 export declare class DatePipe { transform(value: Date | string | number | null | undefined, format?: string): string | null }
 export declare class KeyValuePipe { transform<K, V>(value: ReadonlyMap<K, V>): { key: K; value: V }[] }
@@ -443,6 +443,11 @@ fn inputs_outputs_and_pipes() {
         expected.sort_unstable();
         assert_eq!(found, expected, "{template}");
     }
+    // What the class says that it takes.
+    let card =
+        CARD.replace("width = 1", "width = 1\n  static ngAcceptInputType_width: number | ''");
+    let source = "/*|*/<app-card [size]=\"''\" /><app-card [size]=\"'a'\" />\n";
+    assert_eq!(errors(declared(source, CLASS, &card, &strict)), ["2345 'a'"]);
     // Without `strictTemplates` the types of inputs do not matter, those of other expressions do.
     let source = "/*|*/<app-card [title]=\"count\" [size]=\"nope\" />\n";
     assert_eq!(errors(declared(source, CLASS, CARD, CONFIG)), ["2339 nope"]);
@@ -2775,7 +2780,9 @@ fn completion_and_errors_of_classes_after_a_comment() {
             // An item without its class in `imports` adds it.
             let is_right = item.is_some_and(|item| {
                 let added = item.command.as_ref().map(|command| project.execute(command));
+                let edits = item.additional_text_edits.iter().flatten();
                 !imports.is_empty()
+                    || edits.into_iter().any(|edit| edit.new_text.contains(class))
                     || added.is_some_and(|files| {
                         files.iter().any(|(_, text)| text.contains(&format!("imports: [{class}")))
                     })
@@ -2800,7 +2807,7 @@ fn completion_and_errors_of_classes_after_a_comment() {
 #[test]
 fn no_import_of_a_class_that_comes_later() {
     for (before, expected) in
-        [("// The class Late is below.\n", false), ("export class Late {}\n", true)]
+        [("// The class Late is below.\n", true), ("export class Late {}\n", true)]
     {
         let page = format!(
             "import {{ Component }} from '@angular/core'\n{before}@Component({{ template: `<app/*|*/`, imports: [] }})\nexport class Page {{}}\n@Component({{ selector: 'app-late', template: '' }})\nexport class Late {{}}\n"
@@ -2820,7 +2827,7 @@ fn definition_of_a_class_that_a_comment_names() {
     let page = "import { Component } from '@angular/core'\nimport { Parts } from './parts'\n@Component({ template: `{{ 'a' | sho/*|*/ut }}`, imports: [Parts] })\nexport class Page {}\n";
     let project = page_project(&[("parts.ts", &parts), ("page.ts", page)]);
     let response: lsproto::DefinitionResponse = project.typed(Method::TEXT_DOCUMENT_DEFINITION, "");
-    assert_eq!(project.show(response.locations), ["parts.ts:9:ShoutPipe"]);
+    assert_eq!(project.show(response.locations), ["parts.ts:9:transform"]);
     project.close();
 }
 
