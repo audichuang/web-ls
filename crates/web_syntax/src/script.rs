@@ -114,7 +114,7 @@ fn closed_pattern_end(code: &[u8], pos: usize) -> Option<usize> {
 }
 
 /// Whether the code ends with a value, so that a `/` after it divides that. A keyword is none if the code `has_keywords`.
-fn is_after_value(code: &str, has_keywords: bool) -> bool {
+pub fn is_after_value(code: &str, has_keywords: bool) -> bool {
     let mut before = code.trim_end();
     loop {
         // `value! / 2`, but `!/a/.test(value)`

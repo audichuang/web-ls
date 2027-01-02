@@ -439,6 +439,28 @@ const VUE: (&str, &str) = ("node_modules/vue/index.d.ts", include_str!("vue.d.ts
 const SVELTE: (&str, &str) = ("node_modules/svelte/index.d.ts", include_str!("svelte.d.ts"));
 
 #[test]
+fn values_that_libraries_have_too() {
+    // `lib.dom.d.ts` has the element `"small"`, and the package the element and the same type.
+    let kit = "export interface Tags { \"small\": 1 }\nexport type Size = \"small\" | \"large\"\n";
+    let own = "import type { Size, Tags } from 'kit'\ninterface Props { size: \"s/*|*/mall\" | \"large\" }\nexport const size: Props[\"size\"] = \"small\"\nexport const other: Size | keyof Tags = \"large\"\n";
+    let files = [
+        ("node_modules/kit/index.d.ts", kit),
+        (
+            "node_modules/kit/package.json",
+            r#"{"name":"kit","version":"1.0.0","types":"index.d.ts"}"#,
+        ),
+        ("a.ts", own),
+    ];
+    assert_eq!(
+        rename(&files, "tiny").unwrap(),
+        [
+            "a.ts: export const size: Props[\"size\"] = \"tiny\"",
+            "a.ts: interface Props { size: \"tiny\" | \"large\" }",
+        ]
+    );
+}
+
+#[test]
 fn components_of_vue() {
     let kit = (
         "node_modules/kit/index.d.ts",
@@ -878,6 +900,15 @@ fn members_in_the_bindings_of_the_host() {
         assert!(changed[0].contains("'[id]': 'other'"), "{changed:?}");
         assert!(changed[1].contains("('open', ['$event', 'other'])"), "{changed:?}");
     }
+    // A regular expression is not code, and a quote in it opens no string.
+    let host = "host: { '[id]': '/my-open/.test(x) && open', '[title]': '/\"/.test(x) ? open : x / open / 2' }";
+    assert_eq!(
+        run(host, "op/*|*/en = 1; x: any").unwrap(),
+        [
+            "a.ts: @Directive({ selector: '[appA]', host: { '[id]': '/my-open/.test(x) && other', '[title]': '/\"/.test(x) ? other : x / other / 2' } })",
+            "a.ts: export class A { other = 1; x: any }",
+        ]
+    );
     // The language service reads a string with escapes.
     let escaped = run("host: { '[id]': 'a(\\'x\\', open)' }", "op/*|*/en = 1").unwrap();
     assert!(escaped[0].contains("'a(\\'x\\', other)'"), "{escaped:?}");
@@ -886,6 +917,12 @@ fn members_in_the_bindings_of_the_host() {
         let refused = run(&format!("host: {{ '[id]': {value} }}"), "op/*|*/en = 1").unwrap_err();
         assert!(refused.contains("host"), "{refused}");
     }
+    for host in ["...{ '[id]': 'open' }", "[key]: 'open'"] {
+        let refused = run(&format!("host: {{ {host} }}"), "op/*|*/en = 1").unwrap_err();
+        assert!(refused.contains("host"), "{refused}");
+    }
+    let changed = run("host: { ...base, [key]: 'x', '[id]': 'open' }", "op/*|*/en = import('./a')");
+    assert!(changed.unwrap()[0].contains("'[id]': 'other'"));
     let listed = run("inputs: ['open']", "op/*|*/en = 1").unwrap_err();
     assert!(listed.contains("listed in the decorator"), "{listed}");
     // The host of a class that extends the one with the member.
@@ -1456,6 +1493,18 @@ fn classes_that_tests_share() {
             "testing/icon.ts: read() { return this.kind }",
         ]
     );
+    // A quote with `\` before it does not close the string, and one after `\\` does.
+    let fake = shared("").replace("template: ``", "templateUrl: './icon.html'");
+    let html = r"{{ 'it\'s ' + type + ' type' }} {{ '\\' + type }}";
+    let files = [
+        ("icon.ts", &*icon),
+        ("testing/icon.ts", &fake),
+        ("testing/icon.html", html),
+        ("page.spec.ts", spec),
+    ];
+    let changed = rename(&angular(&files), "kind").unwrap();
+    let line = r"testing/icon.html: {{ 'it\'s ' + kind + ' type' }} {{ '\\' + kind }}";
+    assert!(changed.iter().any(|own| own == line), "{changed:?}");
     let refused = run("@for (type of types; track type) { {{ type }} }", &[("page.spec.ts", spec)]);
     assert!(refused.unwrap_err().contains("It is not known where icon.ts uses 'type' of Fake"));
     // Its element is the one of the real class.

@@ -235,13 +235,19 @@ fn definition_and_completion() {
         "<p [id]=\"/*|*/\"></p>",
         "@if (/*|*/) { }",
         "{{ 1 &lt; us/*|*/ }}",
+        "@for (a of /*|*/; track a) { }",
+        "@for (a of users; track /*|*/) { }",
+        "@for (a of users; track us/*|*/) { }",
+        "@switch (/*|*/) { }",
+        "@let a = /*|*/;",
+        "@defer (when /*|*/) { }",
     ] {
         let project = self::project(&[(TEMPLATE, template), COMPONENT]);
         let response: lsproto::CompletionResponse =
             project.typed(Method::TEXT_DOCUMENT_COMPLETION, "");
         project.close();
-        let labels: Vec<String> =
-            response.list.unwrap().items.into_iter().map(|item| item.label).collect();
+        let items = response.list.map_or_default(|list| list.items);
+        let labels: Vec<String> = items.into_iter().map(|item| item.label).collect();
         assert!(labels.iter().any(|label| label == "users"), "{template}: {labels:?}");
     }
 }
@@ -1393,7 +1399,8 @@ const STRUCTURAL: &str = "import { Directive, Input, input } from '@angular/core
 interface Context<T> { $implicit: T; appLet: T; index: number }
 @Directive({ selector: '[appLet]' })
 export class Let<T> {
-  private seen = false
+  private seen = false;
+  [Symbol.toStringTag] = 'Let'
   @Input() set appLet(value: T) {}
   @Input() appLetOr?: { other: T }
   static ngTemplateContextGuard<T>(directive: Let<T>, context: unknown): context is Context<T> { return true }
@@ -2104,6 +2111,15 @@ fn names_for_themselves() {
         found.sort();
         assert_eq!(found, expected, "{template}");
     }
+}
+
+#[test]
+fn elements_named_by_operators() {
+    let template = "<input #in [title]=\"nope\"><input #else><p #if></p><i #this></i><b #var></b><u #void></u>
+        <p *ngIf=\"'id' in users\" #typeof #in>{{ count }}</p><ng-template #null let-instanceof>{{ count.nope \
+                    }}</ng-template>";
+    let found = errors(project(&[(TEMPLATE, &format!("/*|*/{template}\n")), COMPONENT]));
+    assert_eq!(found, ["2339 nope", "2339 nope"]);
 }
 
 #[test]

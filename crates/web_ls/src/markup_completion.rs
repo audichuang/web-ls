@@ -693,20 +693,19 @@ impl Request<'_> {
 
     /// The pipes after `value |`.
     fn pipes(&self) -> Result<Option<Items>, lsproto::Error> {
-        let before = &self.text[..self.offset as usize];
+        // Another template of the same script says nothing about this one.
+        let inline = self.document.inline.as_ref().and_then(|(own, _)| own.at(self.offset));
+        let from = inline.map_or(0, |own| own.start as usize);
+        let template = inline.map_or(self.text, |own| own.text(self.text));
+        let before = &self.text[from..self.offset as usize];
         let start = before.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_').len();
         let Some(value) = before[..start].trim_end().strip_suffix('|') else {
             return Ok(None);
         };
-        let quotes = |mark| {
-            value.rsplit(mark).next().is_some_and(|own| own.contains("=\"") || own.contains("='"))
-        };
-        let is_expression =
-            is_in_expression(value) || quotes('<') || value.trim_end().ends_with(')');
-        if !self.is_angular || value.ends_with('|') || !is_expression {
+        if !self.is_angular || !web_mapper::is_before_pipe_name(template, value.len()) {
             return Ok(None);
         }
-        let mut items = self.items(start as u32);
+        let mut items = self.items((from + start) as u32);
         let scope = self.angular_scope();
         for own in &scope.available {
             if let Some(name) = &own.pipe {

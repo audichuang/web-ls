@@ -7,6 +7,8 @@
 //! `user-list.component.ts`. Otherwise every expression has the type `any`.
 
 pub mod host;
+mod pipe_bar;
+mod plain;
 pub mod uses;
 
 use std::borrow::Cow;
@@ -30,6 +32,8 @@ use crate::expression::{camelize, capitalize, closers_with, is_identifier, quote
 use crate::scope::{FreeName, free_names};
 use crate::vue::markup::is_native as is_native_tag;
 use crate::{Options, Output, with_syntax_tree};
+pub use pipe_bar::is_before_pipe_name;
+use plain::{Parser, block_name, is_tag_end};
 use web_syntax::script::angular_pattern_end;
 
 mod blocks;
@@ -940,7 +944,7 @@ impl<'a> Writer<'a> {
         self.code.push("const ");
         let text = name.text(self.source);
         self.reserve(name);
-        if self.is_reserved(text) {
+        if self.is_reserved(text) || OPERATORS.contains(&text) {
             self.code.mapped(&format!("__VLS_{text}"), name, Kind::ALIAS, Feature::All);
         } else {
             self.code.copy(self.source, name, Feature::All);
@@ -1397,7 +1401,9 @@ impl<'a> Writer<'a> {
                     }
                 }
                 let mut keys = Vec::new();
-                for part in parts.iter().skip(1).map(|part| part.trimmed(self.source)) {
+                // With the space at the end: after `track ` completion asks for what is still to be written.
+                for part in parts.iter().skip(1) {
+                    let part = Span { start: part.trimmed(self.source).start, ..*part };
                     let text = part.text(self.source);
                     if text.starts_with("let ") {
                         let list = Span { start: part.start + 4, end: part.end };
@@ -1465,7 +1471,7 @@ impl<'a> Writer<'a> {
             _ => {
                 // `@defer (when condition; prefetch when condition)`
                 for part in self.statements_of(parameters) {
-                    let part = part.trimmed(self.source);
+                    let part = Span { start: part.trimmed(self.source).start, ..part };
                     let mut words = part.text(self.source).split_whitespace();
                     let mut first = words.next();
                     if matches!(first, Some("prefetch" | "hydrate")) {
@@ -2678,6 +2684,10 @@ const KEYWORDS: [&str; 27] = [
 /// Words that cannot be the name of a variable in a class, either.
 const STRICT_KEYWORDS: [&str; 8] =
     ["implements", "interface", "let", "package", "private", "protected", "public", "static"];
+
+/// Words that an element can be named by, as in `<input #in>`, though expressions cannot use that name.
+const OPERATORS: [&str; 11] =
+    ["else", "false", "if", "in", "instanceof", "null", "this", "true", "typeof", "var", "void"];
 
 /// The names in an expression that `is_searched` is true for, and where they start, as in `delete.emit()`.
 fn keyword_names(text: &str, is_searched: impl Fn(&str) -> bool) -> Vec<(usize, &str)> {

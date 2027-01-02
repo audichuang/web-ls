@@ -25,6 +25,20 @@ pub struct Tag {
     pub close: Option<Span>,
 }
 
+/// An element with `ref="name"`.
+pub struct TemplateRef<'a> {
+    pub name: &'a str,
+    pub target: RefTarget<'a>,
+    pub is_repeated: bool,
+}
+
+pub enum RefTarget<'a> {
+    Native(&'a str),
+    /// The index of its tag.
+    Component(usize),
+    Unknown,
+}
+
 pub struct Slot {
     pub name: String,
     pub variable: String,
@@ -38,6 +52,7 @@ pub struct Generator<'a> {
     pub expressions: Vec<Expression>,
     pub tags: Vec<Tag>,
     pub slots: Vec<Slot>,
+    pub refs: Vec<TemplateRef<'a>>,
     /// The text of `<script setup>`.
     pub setup: &'a str,
     pub has_filters: bool,
@@ -45,6 +60,8 @@ pub struct Generator<'a> {
     guards: Vec<String>,
     /// The variable of the component whose slots the current children are.
     parent: Option<String>,
+    /// The number of `v-for` around the current element, its own included.
+    loops: u32,
     counter: u32,
 }
 
@@ -258,10 +275,12 @@ impl<'a> Generator<'a> {
             expressions: Vec::new(),
             tags: Vec::new(),
             slots: Vec::new(),
+            refs: Vec::new(),
             setup: "",
             has_filters: false,
             guards: Vec::new(),
             parent: None,
+            loops: 0,
             counter: 0,
         }
     }
@@ -447,6 +466,7 @@ impl<'a> Generator<'a> {
             .and_then(|attribute| attribute.value);
         if let Some(value) = repeated {
             self.repetition(value);
+            self.loops += 1;
         }
         self.code.push("{\n");
         let parent = self.parent.take();
@@ -463,6 +483,14 @@ impl<'a> Generator<'a> {
             && let Some(parent) = &parent
         {
             self.slot_parameters(element, parent);
+        }
+        if let Some(name) = element.value(source, "ref") {
+            let target = match form {
+                Form::Native => RefTarget::Native(tag),
+                Form::Component => RefTarget::Component(self.tags.len()),
+                _ => RefTarget::Unknown,
+            };
+            self.refs.push(TemplateRef { name, target, is_repeated: self.loops > 0 });
         }
         let mut own = None;
         match form {
@@ -542,6 +570,7 @@ impl<'a> Generator<'a> {
         self.parent = own.or(if form == Form::Fragment { parent.clone() } else { None });
         self.nodes(&element.children);
         self.parent = parent;
+        self.loops -= u32::from(repeated.is_some());
         self.code.push("}\n");
     }
 

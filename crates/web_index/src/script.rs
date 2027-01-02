@@ -66,15 +66,12 @@ pub fn class_expressions(source: &str, expressions: &[Span]) -> Vec<Fact> {
     let mut starts = Vec::with_capacity(expressions.len());
     for &expression in expressions {
         let written = expression.text(source);
-        // The braces of `class={value}` are not those of an object.
-        let braces = u32::from(
-            written.starts_with('{') && !source[..expression.start as usize].ends_with(['"', '\'']),
-        );
+        // The braces of `class={value}` are not those of an object. While it is written the second can be missing.
+        let is_quoted = source[..expression.start as usize].ends_with(['"', '\'']);
+        let value = written.strip_prefix('{').filter(|_| !is_quoted);
         text.push('(');
-        starts.push((text.len() as u32, expression.start + braces));
-        text.push_str(
-            &written[braces as usize..written.len() - (braces as usize).min(written.len())],
-        );
+        starts.push((text.len() as u32, expression.start + u32::from(value.is_some())));
+        text.push_str(value.map_or(written, |value| value.strip_suffix('}').unwrap_or(value)));
         text.push_str("\n);\n");
     }
     let mut facts = parsed("/template.ts", &text, |file| {

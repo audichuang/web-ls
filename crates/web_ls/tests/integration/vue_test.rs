@@ -151,6 +151,13 @@ fn component_types() {
                          /></template>\n",
             vec!["2339 nope", "2345 Child"],
         ),
+        (
+            "Computed.vue",
+            "/*|*/<script lang=\"ts\">\nimport Child from './Child.vue'\nconst key = 'name'\nexport default {\n  \
+                         [key]: 'a',\n  components: { Child },\n  data() { return { n: 1 } },\n}\n</script>\n\
+                         <template>{{ n.nope }}<Child /></template>\n",
+            vec!["2339 nope", "2345 Child"],
+        ),
         // The other script comes first, wherever it is written.
         (
             "Two.vue",
@@ -184,6 +191,105 @@ fn component_types() {
         let files =
             [(name, source), ("Child.vue", CHILD), ("Emits.vue", emits), ("Emits2.vue", emits)];
         assert_eq!(problems(&files), expected, "{source}");
+    }
+}
+
+#[test]
+fn template_refs_have_the_type_of_their_element() {
+    let generic = "<script setup lang=\"ts\" generic=\"T\">\ndefineProps<{ items: T[] }>()\ndefineExpose({ \
+                   first: 1 })\n</script>\n<template><p /></template>\n";
+    for (script, template, expected) in [
+        (
+            "const el = useTemplateRef('el')\nel.value?.align.nope\nel.value.align",
+            "<div ref=\"el\" />",
+            vec!["2339 nope", "18047 el.value"],
+        ),
+        (
+            "const child = useTemplateRef('child')\nchild.value?.reset().toFixed()\nchild.value?.nope",
+            "<Child ref=\"child\" :title=\"child ? 'a' : 'b'\" />",
+            vec!["2339 nope"],
+        ),
+        (
+            "const list = useTemplateRef('list')\nlist.value?.first.toFixed()\nlist.value?.nope",
+            "<Generic ref=\"list\" :items=\"[1]\" />",
+            vec!["2339 nope"],
+        ),
+        (
+            "const rows = useTemplateRef('rows')\nconst items = useTemplateRef('items')\n\
+             rows.value?.[0].align.nope\nitems.value?.[0].reset()",
+            "<div v-for=\"n in 3\"><p ref=\"rows\" /><Child ref=\"items\" title=\"a\" /></div>",
+            vec!["2339 nope", "2531 items.value?.[0]"],
+        ),
+        (
+            "const either = useTemplateRef('either')\neither.value?.hidden\neither.value?.checked",
+            "<input v-if=\"either\" ref=\"either\" /><p v-else ref=\"either\" />",
+            vec!["2339 checked"],
+        ),
+        (
+            "const el = useTemplateRef<HTMLInputElement>('el')\nel.value?.checked",
+            "<p ref=\"el\" />",
+            vec![],
+        ),
+        // The variable is not the component, though its name is one of the tag.
+        (
+            "import MyChild from './Child.vue'\nconst myChild = useTemplateRef('myChild')\n\
+             myChild.value?.reset()\nmyChild.value?.nope",
+            "<my-child ref=\"myChild\" title=\"a\" />",
+            vec!["2339 nope"],
+        ),
+        (
+            "import MyChild from './Child.vue'\nconst myChild = useTemplateRef('myChild')!\n\
+             if (myChild) {\n  const Child = useTemplateRef('a')\n  Child.value\n}",
+            "<my-child ref=\"myChild\" title=\"a\" /><Child :title=\"1\" />",
+            vec!["2322 title"],
+        ),
+        (
+            "defineProps({ el: { type: Object, default: useTemplateRef('el') } })",
+            "<p ref=\"el\" />",
+            vec![],
+        ),
+        (
+            "const lost = useTemplateRef('lost')\nlost.value?.align",
+            "<p ref=\"other\" />",
+            vec!["2339 align"],
+        ),
+    ] {
+        let script = format!(
+            "import {{ useTemplateRef }} from 'vue'\nimport Child from './Child.vue'\nimport Generic from \
+             './Generic.vue'\n{script}"
+        );
+        let source = in_template(&script, template);
+        let files = [("App.vue", source.as_str()), ("Child.vue", CHILD), ("Generic.vue", generic)];
+        assert_eq!(problems(&files), expected, "{script}");
+    }
+}
+
+#[test]
+fn slots_with_the_same_name() {
+    let pane = "<script setup lang=\"ts\">\ndefineProps<{ wide?: boolean }>()\n</script>\n<template>/*|*/<slot \
+                v-if=\"wide\" name=\"title\" :size=\"1\" /><slot v-else name=\"title\" :size=\"2\" /></template>\n";
+    assert_eq!(problems(&[("Pane.vue", pane)]), Vec::<String>::new());
+    let source = in_template(
+        "import Pane from './Pane.vue'",
+        "<Pane><template #title=\"{ size }\">{{ size.nope }}</template></Pane>",
+    );
+    let pane = pane.replace("/*|*/", "");
+    assert_eq!(problems(&[("App.vue", &source), ("Pane.vue", &pane)]), ["2339 nope"]);
+}
+
+#[test]
+fn required_properties_of_an_object() {
+    let card = "<script setup lang=\"ts\">\ndefineProps({\n  user: { type: Object as () => { name: string }, \
+                required: true },\n  size: { type: Number, validator: (value) => value !== 1 },\n  \
+                title: { type: String, required: true, default: '', description: '' },\n})\n</script>\n\
+                <template>/*|*/{{ user.name }}{{ size.toFixed() }}{{ title.length }}</template>\n";
+    assert_eq!(problems(&[("Card.vue", card)]), ["18048 size"]);
+    let card = card.replace("/*|*/", "");
+    for (template, expected) in
+        [("<Card :user=\"{ name: 'a' }\" />", vec![]), ("<Card :size=\"1\" />", vec!["2345 Card"])]
+    {
+        let source = in_template("import Card from './Card.vue'", template);
+        assert_eq!(problems(&[("App.vue", &source), ("Card.vue", &card)]), expected, "{template}");
     }
 }
 

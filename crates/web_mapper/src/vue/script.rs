@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use rustc_hash::FxHashSet;
-use tsrs_ast::{Kind, Node, SourceFile};
+use tsrs_ast::{self as ast, Kind, Node, SourceFile};
 use tsrs_core::P;
 use tsrs_scanner::get_token_pos_of_node;
 use tsrs_spanmap::{Feature, Kind as MapKind};
@@ -55,6 +55,10 @@ pub struct Script {
     /// Names of the `components` option.
     pub components: Vec<String>,
     pub edits: Vec<Edit>,
+    /// The names in calls of `useTemplateRef` without a type argument, and where that goes.
+    pub template_refs: Vec<(&'static str, u32)>,
+    /// Variables of the statements with these calls, which are no components.
+    pub ref_variables: Vec<&'static str>,
     /// The type of the `filters` option of version 2.
     pub filters: Option<String>,
     file: Option<P<SourceFile>>,
@@ -94,10 +98,14 @@ impl Script {
             let start = get_token_pos_of_node(node, file, false);
             range.is_some_and(|(from, to)| start >= from && start < to)
         };
+        let has_template_refs = code.text.contains("useTemplateRef");
         for &statement in file.statements().nodes() {
             if within(setup, statement) {
                 script.declare(statement);
                 script.macros(statement, code);
+                if has_template_refs && script.find_template_refs(statement) {
+                    declared_names(statement, &mut |name| script.ref_variables.push(name.text()));
+                }
                 if statement.kind() == Kind::ImportDeclaration {
                     script.imports.push(statement);
                 }
@@ -150,6 +158,35 @@ impl Script {
 
     fn declare(&mut self, statement: P<Node>) {
         declared_names(statement, &mut |name| self.bindings.push(name.text()));
+    }
+
+    /// Whether the node has a call of `useTemplateRef`, outside of its functions.
+    fn find_template_refs(&mut self, node: P<Node>) -> bool {
+        if ast::is_function_like(node) {
+            return false;
+        }
+        let mut is_found = false;
+        if node.kind() == Kind::CallExpression
+            && let Some(callee) = node.expression()
+            && callee.kind() == Kind::Identifier
+            && callee.text() == "useTemplateRef"
+        {
+            is_found = true;
+            let end = callee.end().source_offset().unwrap_or_default();
+            if node.type_arguments().is_empty()
+                && let Some(name) = node.arguments().first()
+                && name.kind() == Kind::StringLiteral
+                // A macro's argument has moved.
+                && !self.edits.iter().any(|edit| edit.start <= end && end < edit.end)
+            {
+                self.template_refs.push((name.text(), end));
+            }
+        }
+        node.for_each_child(&mut |child| {
+            is_found |= self.find_template_refs(child);
+            false
+        });
+        is_found
     }
 
     /// `export default { ... }` of a component without `<script setup>`.
@@ -242,7 +279,8 @@ impl Script {
     fn component_names(&mut self, options: P<Node>) {
         for &property in options.properties() {
             if property.kind() != Kind::PropertyAssignment
-                || property.name().is_none_or(|name| name.text() != "components")
+                || property.name().and_then(ast::try_get_text_of_property_name).as_deref()
+                    != Some("components")
             {
                 continue;
             }
@@ -328,12 +366,17 @@ impl Script {
                         self.props
                             .push("{ [K in (typeof __VLS_propNames)[number]]?: any }".to_string());
                     } else {
-                        let open = "const __VLS_propOptions = (";
+                        let (open, options) = if argument.kind() == Kind::ObjectLiteralExpression {
+                            (
+                                "const __VLS_propOptions = __VLS_declared(",
+                                "__VLS_PublicOptions<typeof __VLS_propOptions>",
+                            )
+                        } else {
+                            ("const __VLS_propOptions = (", "typeof __VLS_propOptions")
+                        };
                         self.move_out(argument, code, "__VLS_propOptions", open, ");\n");
-                        self.props.push(
-                            "import(\"vue\").ExtractPublicPropTypes<typeof __VLS_propOptions>"
-                                .to_string(),
-                        );
+                        self.props
+                            .push(format!("import(\"vue\").ExtractPublicPropTypes<{options}>"));
                     }
                 }
                 if name.is_none() {

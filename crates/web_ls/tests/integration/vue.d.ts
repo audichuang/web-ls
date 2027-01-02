@@ -20,9 +20,9 @@ export type ComponentPublicInstance<P = {}, B = {}, D = {}, C = {}, M = {}, E ex
   $emit: (event: keyof E, ...args: any[]) => void;
   $attrs: Record<string, unknown>;
 } & { [K in keyof P]: P[K] } & B;
-export type ExtractPublicPropTypes<O> = {
-  [K in keyof O]?: O[K] extends { type: () => infer T } ? T : O[K] extends () => infer T ? T : any;
-};
+type PropValue<O> = O extends { type: () => infer T } ? T : O extends () => infer T ? T : any;
+type Required<O> = { [K in keyof O]: O[K] extends { required: true } ? K : never }[keyof O];
+export type ExtractPublicPropTypes<O> = { [K in Required<O>]: PropValue<O[K]> } & { [K in Exclude<keyof O, Required<O>>]?: PropValue<O[K]> };
 type Data<P, D, M> = P & D & M;
 export declare function defineComponent<P, D, M>(options: {
   name?: string;
@@ -38,10 +38,16 @@ export interface NativeElements {
   button: { onClick?: (event: { clientX: number }) => void };
 }
 export interface GlobalComponents { KeepAlive: new () => { $props: { max?: number }; $slots: { default: () => any } } }
+export type ShallowRef<T = any> = Ref<T>;
+export declare function useTemplateRef<T = unknown, Keys extends string = string>(key: Keys): Readonly<ShallowRef<T | null>>;
+export interface PropOptions<T = any> { type?: PropType<T> | null; required?: boolean; default?: unknown; validator?(value: unknown): boolean }
+export type PropType<T> = { new (...args: any[]): T & {} } | { (): T };
+type ComponentObjectPropsOptions<P = Record<string, unknown>> = { [K in keyof P]: PropOptions<P[K]> | PropType<P[K]> | null };
+export type ComponentPropsOptions<P = Record<string, unknown>> = ComponentObjectPropsOptions<P> | string[];
 declare global {
   function defineProps<T>(): Readonly<T>;
   function defineProps<const T extends string>(names: T[]): { [K in T]?: any };
-  function defineProps<T>(options: T): Readonly<ExtractPublicPropTypes<T>>;
+  function defineProps<T extends ComponentObjectPropsOptions>(options: T): Readonly<ExtractPublicPropTypes<T>>;
   function withDefaults<T, D>(props: T, defaults: D): Omit<T, keyof D> & { [K in keyof T & keyof D]-?: NonNullable<T[K]> };
   function defineEmits<T>(): T;
   function defineEmits(names: string[]): (event: string, ...args: any[]) => void;

@@ -102,10 +102,17 @@ fn host(file: P<SourceFile>, options: P<SyntaxNode>, found: &mut Vec<Expression>
     if host.kind() != SyntaxKind::ObjectLiteralExpression {
         return;
     }
-    for property in host.properties() {
-        let is_binding = property.name().is_some_and(|key| key.text().starts_with(['[', '(']));
-        if let Some(value) = property.initializer().filter(|_| is_binding) {
-            found.push(expression(file, value));
+    for &property in host.properties() {
+        match property.name().and_then(ast::try_get_text_of_property_name) {
+            // `...base` and `[key]: value`: it is not known what they bind.
+            None => found.push(expression(file, property)),
+            Some(key)
+                if key.starts_with(['[', '('])
+                    && property.kind() == SyntaxKind::PropertyAssignment =>
+            {
+                found.extend(property.initializer().map(|value| expression(file, value)));
+            }
+            Some(_) => {}
         }
     }
 }
@@ -142,10 +149,13 @@ fn function(call: P<SyntaxNode>) -> Option<(&'static str, bool)> {
     if callee.kind() == SyntaxKind::Identifier {
         return Some((callee.text(), false));
     }
+    if callee.kind() != SyntaxKind::PropertyAccessExpression
+        || callee.name().is_none_or(|name| name.text() != "required")
+    {
+        return None;
+    }
     let object = callee.expression().filter(|object| object.kind() == SyntaxKind::Identifier)?;
-    (callee.kind() == SyntaxKind::PropertyAccessExpression
-        && callee.name().is_some_and(|name| name.text() == "required"))
-    .then(|| (object.text(), true))
+    Some((object.text(), true))
 }
 
 fn read_member(file: P<SourceFile>, node: P<SyntaxNode>, class: &mut Class) {
