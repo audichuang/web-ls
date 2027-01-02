@@ -406,7 +406,7 @@ impl Workspace {
         let tests = self.scripts_that(|path| {
             super::is_test(path) && self.index.text(path).is_some_and(|text| is_used(&text))
         });
-        let with_tests = [&*scripts, &*tests].concat();
+        let with_tests = [scripts, &*tests].concat();
         let mut found = Vec::new();
         let templates = self.index.files_with_extension(".html");
         let templates = templates.iter().filter_map(|path| {

@@ -3,6 +3,7 @@
 
 mod members;
 
+use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -726,24 +727,31 @@ impl Scope {
 impl Workspace {
     /// What the scripts of the project declare, without those of tests: a stub often has the selector of what it stands in
     /// for.
-    fn scripts(&self) -> Vec<Arc<Facts>> {
-        self.scripts_that(|path| !is_test(path))
+    fn scripts(&self) -> &[Arc<Facts>] {
+        self.known.classes.facts.get_or_init(|| self.scripts_that(|path| !is_test(path)))
     }
 
     /// And with the file itself, if that is a test.
-    fn scripts_for(&self, file: &str) -> Vec<Arc<Facts>> {
-        self.scripts_that(|path| !is_test(path) || path == file)
+    fn scripts_for(&self, file: &str) -> Cow<'_, [Arc<Facts>]> {
+        if is_test(file) {
+            self.scripts_that(|path| !is_test(path) || path == file).into()
+        } else {
+            self.scripts().into()
+        }
     }
 
     /// The scripts that declare modules, without those of tests.
-    fn scripts_with_modules(&self) -> Vec<Box<str>> {
-        self.scripts();
-        let known = self.libraries.angular.scripts.lock().unwrap();
-        let has_module = |facts: &Option<Arc<Facts>>| {
-            facts.as_ref().is_some_and(|facts| facts.modules.iter().any(|own| own.is_module))
-        };
-        let found = known.iter().filter(|(path, facts)| !is_test(path) && has_module(facts));
-        found.map(|(path, _)| path.clone()).collect()
+    fn scripts_with_modules(&self) -> &[Box<str>] {
+        self.known.classes.with_modules.get_or_init(|| {
+            // Not `scripts`: what changed since then is not in the cache.
+            self.scripts_that(|path| !is_test(path));
+            let known = self.libraries.angular.scripts.lock().unwrap();
+            let has_module = |facts: &Option<Arc<Facts>>| {
+                facts.as_ref().is_some_and(|facts| facts.modules.iter().any(|own| own.is_module))
+            };
+            let found = known.iter().filter(|(path, facts)| !is_test(path) && has_module(facts));
+            found.map(|(path, _)| path.clone()).collect()
+        })
     }
 
     fn scripts_that(&self, is_wanted: impl Fn(&str) -> bool) -> Vec<Arc<Facts>> {
@@ -815,13 +823,13 @@ impl Workspace {
             self.index.text(&tspath::combine_paths(directory, &[name, "package.json"]))
         };
         let mut manifests = String::new();
-        let mut names = Vec::new();
+        let mut listed = Vec::new();
         let mut owner = None;
         for directory in &directories {
             if let Some(text) = read(directory, "") {
                 owner.get_or_insert(&**directory);
-                names.extend(dependencies(&text, &["dependencies", "devDependencies"]));
                 manifests.push_str(&text);
+                listed.push(text);
             }
         }
         let owner = owner.unwrap_or_default();
@@ -833,6 +841,10 @@ impl Workspace {
         }
         let mut facts = Facts::default();
         let mut is_standalone = None;
+        let mut names: Vec<_> = listed
+            .iter()
+            .flat_map(|text| dependencies(text, &["dependencies", "devDependencies"]))
+            .collect();
         names.sort_unstable();
         names.dedup();
         for name in names {

@@ -383,7 +383,8 @@ impl WebExtension {
         other: Option<RequestMessage>,
         targets: Vec<angular::Target>,
     ) -> Dispatch {
-        let workspace = workspace.clone();
+        // What is known already can be from before a change while TypeScript searches.
+        let workspace = Workspace { known: Arc::default(), ..workspace.clone() };
         let restore = move |result: Value| {
             let Ok(mut response) = lsproto::ReferencesResponse::from_json(&result) else {
                 return result;
