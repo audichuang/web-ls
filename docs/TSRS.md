@@ -40,6 +40,8 @@ They add:
 21. the errors of a file stay what its check found, as in TypeScript's program, so the diagnostics checker can also answer
     questions about types, and the fixes of a whole file take their errors from it: a checker that answered other requests
     can have errors that the editor does not show
+22. the text of files that only closed projects had is released 30 seconds after the last change
+23. after that, the threads return the memory that was freed to the system
 
 ## Change a patch
 

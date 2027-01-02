@@ -23,11 +23,20 @@ pub struct Queue {
 struct PendingCount {
     count: Mutex<usize>,
     zero: Condvar,
+    // `when_done`. Not in Go.
+    when_done: Mutex<Option<Task>>,
 }
 
 struct WorkerPool {
-    tasks: Mutex<VecDeque<Task>>,
+    tasks: Mutex<Tasks>,
     available: Condvar,
+}
+
+#[derive(Default)]
+struct Tasks {
+    queue: VecDeque<Task>,
+    // How often `return_freed_memory` was called. Not in Go.
+    memory_returns: usize,
 }
 
 #[expect(
@@ -38,7 +47,7 @@ fn worker_pool() -> &'static WorkerPool {
     static POOL: OnceLock<&'static WorkerPool> = OnceLock::new();
     POOL.get_or_init(|| {
         let pool: &'static WorkerPool = Box::leak(Box::new(WorkerPool {
-            tasks: Mutex::new(VecDeque::new()),
+            tasks: Mutex::new(Tasks::default()),
             available: Condvar::new(),
         }));
         for i in 0..WORKER_COUNT {
@@ -46,12 +55,20 @@ fn worker_pool() -> &'static WorkerPool {
                 .name(format!("project-background-{i}"))
                 .stack_size(WORKER_STACK_SIZE)
                 .spawn(move || {
+                    let mut memory_returns = 0;
                     loop {
                         let task = {
                             let mut tasks = pool.tasks.lock().unwrap();
                             loop {
-                                if let Some(task) = tasks.pop_front() {
+                                if let Some(task) = tasks.queue.pop_front() {
                                     break task;
+                                }
+                                if memory_returns != tasks.memory_returns {
+                                    memory_returns = tasks.memory_returns;
+                                    drop(tasks);
+                                    tsrs_core::memsplit::heap_collect(true);
+                                    tasks = pool.tasks.lock().unwrap();
+                                    continue;
                                 }
                                 tasks = pool.available.wait(tasks).unwrap();
                             }
@@ -70,15 +87,26 @@ fn worker_pool() -> &'static WorkerPool {
 // Go `go f()` for work that is not tracked by a Queue (timer callbacks): runs `f` on the shared workers.
 pub(crate) fn go(f: impl FnOnce() + Send + 'static) {
     let pool = worker_pool();
-    pool.tasks.lock().unwrap().push_back(Box::new(f));
+    pool.tasks.lock().unwrap().queue.push_back(Box::new(f));
     pool.available.notify_one();
+}
+
+/// Each worker returns its freed memory to the system (`heap_collect`) once it has no task.
+pub(crate) fn return_freed_memory() {
+    let pool = worker_pool();
+    pool.tasks.lock().unwrap().memory_returns += 1;
+    pool.available.notify_all();
 }
 
 // queue.go:16
 // NewQueue creates a new background queue for managing background tasks execution.
 pub fn new_queue() -> Queue {
     Queue {
-        pending: Arc::new(PendingCount { count: Mutex::new(0), zero: Condvar::new() }),
+        pending: Arc::new(PendingCount {
+            count: Mutex::new(0),
+            zero: Condvar::new(),
+            when_done: Mutex::new(None),
+        }),
         closed: RwLock::new(false),
     }
 }
@@ -110,7 +138,7 @@ impl Queue {
             drop(done);
         });
         let pool = worker_pool();
-        pool.tasks.lock().unwrap().push_back(task);
+        pool.tasks.lock().unwrap().queue.push_back(task);
         pool.available.notify_one();
     }
 
@@ -125,6 +153,19 @@ impl Queue {
                 count = self.pending.zero.wait(count).unwrap();
             }
         });
+    }
+
+    /// Runs `f` on a shared worker once no task is active; until then no thread waits. Replaces an earlier one that did
+    /// not run yet. Not in Go.
+    pub(crate) fn when_done(&self, f: impl FnOnce() + Send + 'static) {
+        // Taken while the count is held, as in `ScopeDone`, so that the last task either sees `f` or ended before.
+        let count = self.pending.count.lock().unwrap();
+        if *count > 0 {
+            *self.pending.when_done.lock().unwrap() = Some(Box::new(f));
+        } else {
+            drop(count);
+            go(f);
+        }
     }
 
     // queue.go:48
@@ -143,6 +184,11 @@ impl Drop for ScopeDone {
         *count -= 1;
         if *count == 0 {
             self.0.zero.notify_all();
+            let when_done = self.0.when_done.lock().unwrap().take();
+            drop(count);
+            if let Some(f) = when_done {
+                go(f);
+            }
         }
     }
 }

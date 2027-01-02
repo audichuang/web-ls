@@ -4652,6 +4652,9 @@ impl project::Client for Server {
     fn get_locale(&self) -> Locale {
         Server::get_locale(self)
     }
+    fn return_freed_memory(&self) {
+        workerpool::return_freed_memory();
+    }
 }
 
 // server.go:98: `_ ata.NpmExecutor = (*Server)(nil)`.
@@ -4777,6 +4780,9 @@ impl project::Client for SessionClient {
     }
     fn get_locale(&self) -> Locale {
         self.with(Locale::DEFAULT, Server::get_locale)
+    }
+    fn return_freed_memory(&self) {
+        workerpool::return_freed_memory();
     }
 }
 

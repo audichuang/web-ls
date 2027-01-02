@@ -42,6 +42,8 @@ pub trait Client: Send + Sync {
     fn set_locale(&self, locale: &str);
     // GetLocale returns the current display locale for diagnostic messages.
     fn get_locale(&self) -> Locale;
+    /// The threads of the client return their freed memory to the system. Not in Go.
+    fn return_freed_memory(&self) {}
 }
 
 // client.go:31 (Go's `compareContentMapperSelectors` is the derived `Ord`: base, then pattern, then extension.)
