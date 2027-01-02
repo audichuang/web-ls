@@ -72,7 +72,11 @@ export async function webLs(binary, root) {
 }
 
 async function vtsls(root, plugins = []) {
-  const settings = { vtsls: { tsserver: { globalPlugins: plugins } } };
+  const settings = {
+    vtsls: { tsserver: { globalPlugins: plugins } },
+    // Another server would answer while the project loads, and that one knows only the open files.
+    typescript: { tsserver: { useSyntaxServer: "never" } },
+  };
   const client = new Client("vtsls", [...bin("@vtsls/language-server/bin/vtsls.js"), "--stdio"], {
     settings,
     timeout: 60000,
