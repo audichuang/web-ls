@@ -471,11 +471,16 @@ declare class Panel {
   picked: i0.EventEmitter<{ id: number }>
   static ɵcmp: i0.ɵɵComponentDeclaration<Panel, \"ui-panel\", [\"uiPanel\"], { \"title\": { \"alias\": \"title\"; \"required\": false; }; \"names\": { \"alias\": \"names\"; \"required\": false; }; \"spot\": { \"alias\": \"spot\"; \"required\": false; }; \"open\": { \"alias\": \"open\"; \"required\": false; }; \"size\": { \"alias\": \"size\"; \"required\": false; }; \"width\": { \"alias\": \"uiWidth\"; \"required\": true; \"isSignal\": true; }; \"page\": { \"alias\": \"page\"; \"required\": false; \"isSignal\": true; }; }, { \"picked\": \"picked\"; \"page\": \"pageChange\"; }, never, [\"*\"], true, never>
 }
+type Tree<T> = (() => T) & ([T] extends [{ root: number }] ? { root: T } : object)
+type Kind<K> = [K] extends [string] ? number : boolean
 declare class Rows<T, K extends string> {
   rows: T[]
   by: (row: T) => K
   label: string
-  static ɵcmp: i0.ɵɵComponentDeclaration<Rows<any, any>, \"ui-old\", never, { \"rows\": \"rows\"; \"by\": \"by\"; \"label\": \"label\"; }, {}, never, never, false>
+  tree: Tree<T>
+  kind: Kind<K>
+  seen: i0.InputSignalWithTransform<Tree<T>, number>
+  static ɵcmp: i0.ɵɵComponentDeclaration<Rows<any, any>, \"ui-old\", never, { \"rows\": \"rows\"; \"by\": \"by\"; \"label\": \"label\"; \"tree\": \"tree\"; \"kind\": \"kind\"; \"seen\": { \"alias\": \"seen\"; \"required\": false; \"isSignal\": true; }; }, {}, never, never, false>
 }
 export declare class Tip {
   uiTip: string
@@ -532,6 +537,10 @@ fn components_of_packages() {
             "<ui-old [rows]=\"users\" [by]=\"find\" [label]=\"count\" /><ui-old [rows]=\"count\" />",
             vec!["2345 count", "2345 count", "2345 find"],
         ),
+        // A type that `any` for the parameter makes narrower.
+        ("<ui-old [tree]=\"find\" [label]=\"count\" />", vec!["2345 count"]),
+        // What does not depend on the parameter, or is the same for all that it can be.
+        ("<ui-old [kind]=\"hidden\" [seen]=\"'a'\" />", vec!["2345 hidden", "2345 'a'"]),
         // A directive has inputs of other names than its selector, and so does the element it is on.
         (
             "<p ui-tip [uiTipDelay]=\"'a'\" (uiTipShown)=\"$event.nope\" [id]=\"count\" (click)=\"$event.no\"></p>",
@@ -1501,6 +1510,12 @@ fn variables_of_structural_directives() {
         ),
         // No such member of the context.
         ("<p *appLet=\"count; let i = nope\">{{ i }}</p>", vec!["2339 nope"]),
+        // An `any` does not tell the type parameter, so what has its type is `any`, too, unless another input tells it.
+        (
+            "<p *appEach=\"let u of $any(users); let i = index\">{{ u.any }}{{ i.nope }}</p><p *appSignal=\"$any(user) as u\">{{ u.any }}</p>
+             <p *appRows=\"let r of users; by: $any(track)\">{{ r.nope }}</p>",
+            vec!["2339 nope", "2339 nope"],
+        ),
         // Directives that do not say what the variables are, or that are not known.
         (
             "<p *appVar=\"count as c; let d\">{{ c.any }}{{ d.any }}{{ nope }}</p><p *appVar=\"nope as c\">{{ c.any }}</p>

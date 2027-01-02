@@ -85,6 +85,7 @@ type __VLS_OutputBy<E, M> = E extends { type: any } ? __VLS_Given<E, __VLS_Insta
 type __VLS_Emits<O, K, E> = [O] extends [never] ? E : K extends keyof HTMLElementEventMap ? any : O;
 type __VLS_Unclaimed<E, K extends string, V> = [__VLS_Of<E, \"outputs\", K>] extends [never] ? V : any;
 type __VLS_Output<C, D, K extends string, E> = __VLS_Or<__VLS_OutputOf<C, K>, __VLS_Emits<__VLS_OutputOf<D, K>, K, __VLS_Unclaimed<C | D, K, E>>>;
+type __VLS_AnyEvent<C, D, K extends string, E> = __VLS_Output<C, D, K, E>;
 type __VLS_AnyOutput<C, D, K extends string, E> = __VLS_Unclaimed<C | D, K, E>;
 type __VLS_Coerced<M extends string> = { accepted: { [P in M]: any } } | { statics: { [P in `ngAcceptInputType_${M}`]: any } };
 type __VLS_Restricted<E, I, M> = M extends string ? M extends __VLS_Unclear<E> ? any : E extends __VLS_Coerced<M> ? any : M extends keyof I ? I[M] extends import(\"@angular/core\").InputSignalWithTransform<any, any> ? any : I : I : never;
