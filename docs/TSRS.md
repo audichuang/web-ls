@@ -42,6 +42,9 @@ They add:
     can have errors that the editor does not show
 22. the text of files that only closed projects had is released 30 seconds after the last change
 23. after that, the threads return the memory that was freed to the system
+24. unlike `tsc` 7, no walk starts at the root for an `include` whose first wildcard is directly below it, such as
+    `/**/*.ts`, but only at the directory of the configuration, and new files count for it only there; TypeScript 6 does
+    the same, except for the drives of Windows
 
 ## Change a patch
 

@@ -83,11 +83,12 @@ fn get_include_base_path(absolute: &str) -> String {
         return tspath::remove_trailing_directory_separator(&tspath::get_directory_path(absolute))
             .to_string();
     };
-    // Go keeps at least the root: `max(strings.LastIndex(...), tspath.GetRootLength(absolute))`.
-    let end = absolute[..wildcard_offset]
-        .rfind(tspath::DIRECTORY_SEPARATOR as char)
-        .unwrap_or(0)
-        .max(tspath::get_root_length(absolute));
+    let end = absolute[..wildcard_offset].rfind(tspath::DIRECTORY_SEPARATOR as char).unwrap_or(0);
+    // web-ls: Go walks the root for a wildcard directly below it. Like TypeScript 6, only walk the project for it:
+    // `/**/*.ts` is most likely a mistake for `./**/*.ts`. `get_wildcard_directories` does the same.
+    if end < tspath::get_root_length(absolute) {
+        return String::new();
+    }
     absolute[..end].to_string()
 }
 

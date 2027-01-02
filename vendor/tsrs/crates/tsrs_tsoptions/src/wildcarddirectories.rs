@@ -49,7 +49,8 @@ pub fn get_wildcard_directories(
             continue;
         }
 
-        let match_ = get_wildcard_directory_from_spec(&spec);
+        let match_ =
+            get_wildcard_directory_from_spec(&spec, &compare_paths_options.current_directory);
         if let Some(match_) = match_ {
             let mut path = match_.path;
             if path.is_empty() {
@@ -121,7 +122,10 @@ fn rooted_directory_path(path: &str) -> String {
     tspath::try_rooted_path_from_absolute(path).unwrap_or_else(|| path.to_string())
 }
 
-fn get_wildcard_directory_from_spec(spec: &str) -> Option<WildcardDirectoryMatch> {
+fn get_wildcard_directory_from_spec(
+    spec: &str,
+    current_directory: &str,
+) -> Option<WildcardDirectoryMatch> {
     // Find the first occurrence of a wildcard character
     if let Some(first_wildcard) = spec.find(['*', '?']) {
         // Find the last directory separator before the wildcard
@@ -129,8 +133,12 @@ fn get_wildcard_directory_from_spec(spec: &str) -> Option<WildcardDirectoryMatch
             spec[..first_wildcard].rfind(tspath::DIRECTORY_SEPARATOR as char)
         {
             let path_text = &spec[..last_sep_before_wildcard];
-            let path =
-                if path_text.is_empty() { String::new() } else { rooted_directory_path(path_text) };
+            // web-ls: only the project is read for a wildcard directly below the root, see `get_include_base_path`.
+            let path = if last_sep_before_wildcard < tspath::get_root_length(spec) {
+                current_directory.to_string()
+            } else {
+                rooted_directory_path(path_text)
+            };
             // Determine if this should be watched recursively:
             // recursive if the wildcard appears in a directory segment (not just the final file segment)
             let recursive = spec
