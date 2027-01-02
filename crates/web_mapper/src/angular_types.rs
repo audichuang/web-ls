@@ -63,6 +63,7 @@ type __VLS_Given<E, I, M> = M extends __VLS_Unclear<E> ? never : M extends keyof
 type __VLS_OutputOf<E, K extends string> = E extends { type: any } ? __VLS_Given<E, __VLS_Instance<E>, __VLS_Known<E, __VLS_Of<E, \"outputs\", K>>> : never;
 type __VLS_Emits<O, K, E> = [O] extends [never] ? E : K extends keyof HTMLElementEventMap ? any : O;
 type __VLS_Output<C, D, K extends string, E> = __VLS_Or<__VLS_OutputOf<C, K>, __VLS_Emits<__VLS_OutputOf<D, K>, K, E>>;
+type __VLS_AnyEvent<C, D, K extends string, E> = __VLS_Output<C, D, K, E>;
 type __VLS_AnyOutput<C, D, K extends string, E> = [__VLS_OutputOf<C, K> | __VLS_OutputOf<D, K>] extends [never] ? E : any;
 type __VLS_Coerced<M extends string> = { accepted: { [P in M]: any } } | { statics: { [P in `ngAcceptInputType_${M}`]: any } };
 type __VLS_Restricted<E, I, M> = M extends string ? M extends __VLS_Unclear<E> ? any : E extends __VLS_Coerced<M> ? any : M extends keyof I ? I[M] extends import(\"@angular/core\").InputSignalWithTransform<any, any> ? any : I : I : never;
@@ -70,8 +71,8 @@ type __VLS_Held<E, K extends string> = E extends { type: abstract new (...args: 
 type __VLS_Settable<H, K extends string, V> = __VLS_Any<H> extends true ? V : K extends keyof H ? (<T>() => T extends Pick<H, K> ? 1 : 2) extends (<T>() => T extends Readonly<Pick<H, K>> ? 1 : 2) ? any : V : V;
 type __VLS_Transform<T> = __VLS_Any<T> extends true ? any : __VLS_InstanceOf<__VLS_Entry<T>> extends { transform: infer F } ? F : any;
 declare function __VLS_accept<T>(value: T): void;
-declare function __VLS_suggest<T>(value: T): void;
-declare function __VLS_suggest<T>(value: unknown): void;
+declare function __VLS_suggest<T>({}: T | {} | null | undefined): void;
+declare function __VLS_suggest<T>({}: unknown): void;
 declare function __VLS_read<T>({}: T): T extends import(\"@angular/core\").WritableSignal<infer V> ? V : T;
 type __VLS_Statics<E> = E extends { statics: infer S } ? S : E extends { type: infer S } ? S : any;
 declare function __VLS_contextGuard<E>(): [__VLS_Statics<E>] extends [{ ngTemplateContextGuard: any }] ? __VLS_Any<__VLS_Statics<E>> extends true ? __VLS_AnyContext : __VLS_Statics<E>[\"ngTemplateContextGuard\"] : __VLS_AnyContext;

@@ -18,6 +18,7 @@ export class Kid {
   @Input() private hidden = ''
   @Input() some: {} = 1
   @Input() weak: { size?: number } = {}
+  @Input() whole: { size: number; other: string } | null = null
   @Output() picked = new EventEmitter<User>()
 }
 ";
@@ -565,6 +566,254 @@ fn completion_after_a_question_mark() {
                 assert_eq!(current_errors(&project), ["1003 "], "{version} {options}");
             }
             project.close();
+        }
+    }
+}
+
+const LOOSE: [(&str, &str); 4] = [
+    ("21.2.0", "\"strictTemplates\": false"),
+    ("21.2.0", "\"fullTemplateTypeCheck\": true"),
+    ("21.2.0", "\"strictTemplates\": false, \"strictDomEventTypes\": true"),
+    ("22.3.0", "\"strictTemplates\": false"),
+];
+
+/// Angular gives all of these the type `any`, which is right for the problems and of no use for the rest.
+#[test]
+fn the_cursor_where_angular_has_any() {
+    for (version, options) in LOOSE {
+        for template in [
+            "{{ user?./*|*/name }}",
+            "{{ user?.name/*|*/ }}",
+            "{{ (user ?? user)?./*|*/name }}",
+            "{{ [user!][0]./*|*/name }}",
+            "{{ [user]?.[0]?./*|*/name }}",
+            "{{ { a: user }.a?./*|*/name }}",
+            "{{ (user | own: 1)./*|*/name }}",
+            "{{ (user | own: user?.id!)?./*|*/name | json }}",
+            "{{ user!./*|*/name }}",
+            "<app-kid (picked)=\"$event./*|*/name\" />",
+            "<app-kid (picked)=\"$event?./*|*/name\" />",
+            "<app-kid [num]=\"[user][0]?./*|*/name\" />",
+            "<ng-container *ngIf=\"user as u\">{{ u./*|*/name }}</ng-container>",
+            "@if ([user!]; as all) { {{ all[0]./*|*/name }} }",
+            "@let one = [user!][0]; {{ one./*|*/name }}",
+        ] {
+            let label = format!("{version} {options} {template}");
+            let project = project_at(version, &config(options), template);
+            assert_eq!(completed(&project), ["id", "name"], "{label}");
+            let definition: lsproto::DefinitionResponse =
+                project.typed(Method::TEXT_DOCUMENT_DEFINITION, "");
+            let found = definition.locations.or(definition.location.map(|location| vec![location]));
+            assert_eq!(project.show(found), ["kid.ts:2:name"], "{label}");
+            let references: lsproto::ReferencesResponse = project.typed(
+                Method::TEXT_DOCUMENT_REFERENCES,
+                r#","context":{"includeDeclaration":true}"#,
+            );
+            let found = project.show(references.locations);
+            assert_eq!(found, ["kid.ts:2:name", "page.html:1:name"], "{label}");
+            // The `?.` stays what it is.
+            let edit: lsproto::WorkspaceEdit =
+                project.typed(Method::TEXT_DOCUMENT_RENAME, r#","newName":"title""#);
+            let renamed = template.replace("/*|*/", "").replace("name", "title") + "\n";
+            let expected = [
+                ("kid.ts".to_string(), KID.replace("name: string }", "title: string }")),
+                ("page.html".to_string(), renamed),
+            ];
+            assert_eq!(project.apply(edit), expected, "{label}");
+            project.close();
+        }
+        let project =
+            project_at(version, &config(options), "<app-kid [whole]=\"{ /*|*/size: 1 }\" />");
+        assert_eq!(completed(&project)[..2], ["size", "other"], "{version} {options}");
+        project.close();
+        for template in
+            ["<input #field>{{ field.val/*|*/ }}", "<input (keyup)=\"$event.target.val/*|*/\">"]
+        {
+            // With the option the type is that of Angular, which knows the element since 20.2.
+            if options.contains("strictDomEventTypes") && template.contains("$event") {
+                continue;
+            }
+            let project = project_at(version, &config(options), template);
+            let found = completed(&project);
+            assert!(found.contains(&"value".to_string()), "{version} {options} {template}");
+            project.close();
+        }
+        for (template, expected) in [
+            ("{{ box?.run?.(/*|*/) }}", "(value: number): string"),
+            ("{{ box?.run?.(1/*|*/)?.length }}", "(value: number): string"),
+            ("{{ user | own: /*|*/1 }}", "(value: User | null, size: number): User"),
+            // In the `?.`, which is something else in the code, the cursor is still in the call around it.
+            ("{{ box!.run!(user?/*|*/.id!) }}", "(value: number): string"),
+        ] {
+            let project = project_at(version, &config(options), template);
+            let help: lsproto::SignatureHelpResponse =
+                project.typed(Method::TEXT_DOCUMENT_SIGNATURE_HELP, "");
+            let signatures = help.signature_help.map_or_default(|help| help.signatures);
+            let labels: Vec<&str> = signatures.iter().map(|one| one.label.as_str()).collect();
+            assert_eq!(labels, [expected], "{version} {options} {template}");
+            project.close();
+        }
+    }
+}
+
+/// Templates in the decorator are translated along with their file. An edit there leaves the `?.` as it is, too.
+/// The name of a parameter is before an argument, also one that is something else in the code.
+#[test]
+fn hints_where_angular_has_any() {
+    for (version, options) in LOOSE {
+        for (template, expected) in [
+            ("{{ box?.run?.(1) }}", "{{ box?.run?.(‹value:›1) }}"),
+            ("{{ [box][0]!.run!(1) }}", "{{ [box][0]!.run!(‹value:›1) }}"),
+            ("{{ user | own: 1 }}", "{{ user | own: ‹size:›1 }}"),
+            ("<app-kid (picked)=\"box!.run!($event)\" />", "=\"box!.run!(‹value:›$event)\" />"),
+            ("<app-kid [num]=\"1\" />", "<app-kid [num]=\"1\" />"),
+        ] {
+            let project = project_at(version, &config(options), &format!("/*|*/{template}"));
+            let mut found = project.with_hints();
+            // The server gives one for each part of the call.
+            while found.contains("›‹") {
+                let (start, end) = (found.find('‹').unwrap(), found.find("›‹").unwrap());
+                found.replace_range(start..end + '›'.len_utf8(), "");
+            }
+            assert!(found.contains(expected), "{version} {options} {found}");
+            project.close();
+        }
+    }
+}
+
+#[test]
+fn edits_in_templates_of_decorators() {
+    for (version, options) in LOOSE {
+        let page = "import { Component } from '@angular/core'
+import type { User } from './kid'
+@Component({ template: `{{ user?.name }}{{ [user][0]?./*|*/name }}{{ user?.nmae }}` })
+export class Page<T> {
+  item!: T
+  user: User | null = null
+}
+";
+        let project = Project::new(&[
+            ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
+            ("node_modules/@angular/core/package.json", &package(version)),
+            ("tsconfig.json", &config(options)),
+            ("kid.ts", KID),
+            ("page.ts", page),
+        ]);
+        assert_eq!(completed(&project), ["id", "name"], "{version} {options}");
+        assert_eq!(current_errors(&project), ["2339 nmae"], "{version} {options}");
+        let edit: lsproto::WorkspaceEdit =
+            project.typed(Method::TEXT_DOCUMENT_RENAME, r#","newName":"title""#);
+        let expected = [
+            ("kid.ts".to_string(), KID.replace("name: string }", "title: string }")),
+            ("page.ts".to_string(), page.replace("/*|*/", "").replace("?.name", "?.title")),
+        ];
+        assert_eq!(project.apply(edit), expected, "{version} {options}");
+        // The actions are those of the script around it.
+        let template = &page[page.find('`').unwrap()..=page.rfind('`').unwrap()];
+        for kind in ["quickfix", "refactor"] {
+            for action in project.code_actions(kind, "[]") {
+                for (_, text) in project.apply(action.edit.expect("it has no edit")) {
+                    assert!(text.contains(&template.replace("/*|*/", "")), "{}", action.title);
+                }
+            }
+        }
+        project.close();
+    }
+}
+
+/// What is looked for is what is edited, also if the arguments with the type `any` choose another overload. A mistake in
+/// the syntax is shown once.
+#[test]
+fn types_for_the_cursor_change_nothing_else() {
+    let script = "import { Component } from '@angular/core'
+interface One { label: string }
+interface Two { label: string }
+@Component({ templateUrl: './page.html' })
+export class Page {
+  pick!: { (value: string): One; (value: number): Two }
+}
+";
+    for (version, options) in LOOSE {
+        let files = |page: &str, template: &str| {
+            Project::new(&[
+                ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
+                ("node_modules/@angular/core/package.json", &package(version)),
+                ("tsconfig.json", &config(options)),
+                ("kid.ts", KID),
+                ("page.ts", page),
+                ("page.html", template),
+            ])
+        };
+        for interface in ["One", "Two"] {
+            let start = format!("interface {interface} {{ ");
+            let script = script.replace(&start, &format!("{start}/*|*/"));
+            let project = files(&script, "{{ pick([1][0]).label }}");
+            let references: lsproto::ReferencesResponse = project.typed(
+                Method::TEXT_DOCUMENT_REFERENCES,
+                r#","context":{"includeDeclaration":false}"#,
+            );
+            let is_found = !project.show(references.locations).is_empty();
+            let edit: lsproto::WorkspaceEdit =
+                project.typed(Method::TEXT_DOCUMENT_RENAME, r#","newName":"title""#);
+            let is_edited = project.apply(edit).iter().any(|(name, _)| name == "page.html");
+            assert_eq!(is_found, is_edited, "{version} {options} {interface}");
+            project.close();
+        }
+        for (template, expected) in [
+            ("<app-kid [num]=\"1 + * 2\" />", vec!["1109 *"]),
+            // What is known in the block is what Angular's code says.
+            ("@if (user && box?.run) { {{ user.id }} }", vec![]),
+            ("{{ (name ?? [1]).nope }}", vec!["2339 nope"]),
+            ("@let run = box?.run; {{ +run }}", vec![]),
+            ("{{ box?.run?.(...[1, 2]) }}{{ user?.greet(name) }}", vec!["2339 greet"]),
+            ("{{ user?.name[name] }}", vec![]),
+            // Pipes are checked with `fullTemplateTypeCheck`.
+            (
+                "{{ { id: name } | own: 1 }}",
+                if options.contains("full") { vec!["2322 id"] } else { vec![] },
+            ),
+        ] {
+            let project = files(PAGE, &format!("/*|*/{template}"));
+            assert_eq!(current_errors(&project), expected, "{version} {options} {template}");
+            project.close();
+        }
+        let project = files(PAGE, "@let /*|*/one = [1]; {{ { one }.one[0] }}");
+        let edit: lsproto::WorkspaceEdit =
+            project.typed(Method::TEXT_DOCUMENT_RENAME, r#","newName":"two""#);
+        let expected = "@let two = [1]; {{ { one: two }.one[0] }}".to_string();
+        assert_eq!(project.apply(edit), [("page.html".to_string(), expected)], "{version}");
+        project.close();
+    }
+}
+
+#[test]
+fn the_cursor_in_classes_that_are_not_exported() {
+    let import = "import { Component, EventEmitter, Input, Output } from '@angular/core'\n";
+    let source = "interface User { id: number; name: string }
+@Component({ selector: 'app-kid', template: '' })
+class Kid { @Input() num = 1; @Output() picked = new EventEmitter<User>() }
+@Component({ selector: 'app-host', template: `TEMPLATE` })
+class Host { user: User | null = null }
+";
+    let in_function = format!("{import}function test() {{\n{source}}}\n");
+    for (version, options) in LOOSE {
+        for template in [
+            "{{ user?./*|*/name }}",
+            "{{ [user!][0]./*|*/name }}",
+            "<app-kid (picked)='$event./*|*/name' />",
+            "@if ([user!]; as all) { {{ all[0]./*|*/name }} }",
+            "<ng-container *ngIf='user as u'>{{ u./*|*/name }}</ng-container>",
+        ] {
+            for source in [&format!("{import}{source}"), &in_function] {
+                let project = Project::new(&[
+                    ("node_modules/@angular/core/index.d.ts", DECLARATIONS),
+                    ("node_modules/@angular/core/package.json", &package(version)),
+                    ("tsconfig.json", &config(options)),
+                    ("host.spec.ts", &source.replace("TEMPLATE", template)),
+                ]);
+                assert_eq!(completed(&project), ["id", "name"], "{version} {options} {template}");
+                project.close();
+            }
         }
     }
 }
