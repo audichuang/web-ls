@@ -27,19 +27,20 @@ use web_syntax::script::angular_pattern_end;
 /// What is between these is there twice, and has its problems in the other place.
 pub const UNCHECKED: (&str, &str) = ("let __VLS_value = ", ";// __VLS_value\n");
 
+/// Parameters for which the source has a value are patterns: an inlay hint would show the name of another one.
 const HELPERS: &str = "\
 type __VLS_Any<T> = 0 extends 1 & T ? true : false;
 declare function $any(value: any): any;
 declare function $safeNavigationMigration<T>(value: T): T;
-declare function __VLS_truthy<T>(value: T): Exclude<T, false | 0 | \"\" | null | undefined>;
+declare function __VLS_truthy<T>({}: T): Exclude<T, false | 0 | \"\" | null | undefined>;
 type __VLS_Event<K extends string> = K extends keyof HTMLElementEventMap ? HTMLElementEventMap[K] : any;
 declare function __VLS_dom<K extends string>(tag: K): K extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[K] : any;
-declare function __VLS_each<T>(list: T): __VLS_Any<T> extends true ? any[] : NonNullable<T> extends Iterable<infer U> ? U[] : any[];
+declare function __VLS_each<T>({}: T): __VLS_Any<T> extends true ? any[] : NonNullable<T> extends Iterable<infer U> ? U[] : any[];
 declare function __VLS_target<K extends keyof HTMLElementTagNameMap>(target: unknown): asserts target is typeof import(\"@angular/core\") extends { ɵassertType: any } ? HTMLElementTagNameMap[K] : unknown;
 type __VLS_ClassOf<C> = C extends abstract new (...args: any) => infer I ? abstract new () => I : C;
 type __VLS_Common = typeof import(\"@angular/common\");
 type __VLS_Pipe<K extends string> = __VLS_Common extends { [P in K]: new (...args: any) => { transform: infer F } } ? F : any;
-declare function __VLS_pipe_after<T>(): <R>(result: R) => __VLS_Any<T> extends true ? any : R;
+declare function __VLS_pipe_after<T>(): <R>({}: R) => __VLS_Any<T> extends true ? any : R;
 ";
 
 /// Those that return what is in the value, which for `any` the checker takes for `unknown`.
@@ -397,7 +398,7 @@ fn translate(
                         text: "this.".to_string(),
                         span: Span { start: span.start, end: span.start },
                         kind: Kind::ATOM,
-                        features: Feature::None,
+                        features: features & Feature::InlayHints,
                     });
                     pieces.push(Piece::Source {
                         text: name.to_string(),
@@ -760,7 +761,7 @@ impl<'a> Writer<'a> {
             from = at;
             if prefix == "this." {
                 // A problem with the whole name starts here.
-                self.code.mapped(prefix, Span::new(at, at), Kind::ATOM, Feature::None);
+                self.code.mapped(prefix, Span::new(at, at), Kind::ATOM, Feature::InlayHints);
             } else {
                 from += self.source[at..].find(|c| !is_word(c)).unwrap_or(self.source.len() - at);
                 let name = Span::new(at, from);
@@ -853,8 +854,20 @@ impl<'a> Writer<'a> {
                 ));
                 self.code.mapped(")", pipe.name, Kind::ATOM, Feature::None);
             }
+            // In parentheses it gets no hint with the name of a parameter: it is not where arguments are.
+            let value = pipe.value.span.trimmed(self.source);
             self.code.push("(");
+            // Around no value they would be a problem of their own.
+            let has_value = value.start < value.end;
+            if has_value {
+                let start = Span { end: value.start, ..value };
+                self.code.mapped("(", start, Kind::ATOM, Feature::None);
+            }
             self.piped(&pipe.value);
+            if has_value {
+                let end = Span { start: value.end, ..value };
+                self.code.mapped(")", end, Kind::ATOM, Feature::None);
+            }
             for argument in &pipe.arguments {
                 self.code.push(", ");
                 self.piped(argument);
