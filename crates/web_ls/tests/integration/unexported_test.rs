@@ -410,3 +410,21 @@ fn inputs_from_a_class_of_the_same_file() {
         );
     assert_eq!(errors(project(&[("host.spec.ts", &source)])), ["2345 1"]);
 }
+
+#[test]
+fn selectors_without_a_name_are_found_next_to_those_of_other_files() {
+    let bar = "import { Directive, Input } from '@angular/core'
+@Directive({ selector: 'SELECTOR' })
+export class Bar { @Input() size = '' }
+";
+    for (own, other) in [(".foo", ".bar"), ("p.foo", "p.bar")] {
+        let template = "/*|*/<p class=\"foo\" [mark]=\"1\"></p><p class=\"bar\" [size]=\"2\"></p>";
+        let foo = format!(
+            "@Directive({{ selector: '{own}' }})\nclass Foo {{ @Input() mark = '' }}\n@Component"
+        );
+        let source = local("imports: [Foo], ", template).replacen("@Component", &foo, 1);
+        let bar = bar.replace("SELECTOR", other);
+        let found = errors(project(&[("host.spec.ts", &source), ("bar.ts", &bar)]));
+        assert_eq!(sorted(found), ["2345 1", "2345 2"], "{own}");
+    }
+}

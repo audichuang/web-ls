@@ -1052,9 +1052,16 @@ fn push_class(code: &mut Code, file: P<SourceFile>, root: &str, class: &Class) {
     let end = class.name.end().source_offset().unwrap_or_default() as usize;
     let span = Span::new(end - name.len().min(end), end);
     for (interface, conditions) in &class.interfaces {
+        let mut extended = String::new();
+        // A class with another selector that is found by no name, or by that of an element, can be in the same one.
+        if root != ROOT && (*interface == any_element() || interface.starts_with("__VLS_Element_"))
+        {
+            code.push(&global(root, interface));
+            extended = format!(" extends globalThis.{interface}");
+        }
         let _ = write!(
             code.text,
-            "interface {root} {{ {interface}: {interface} }}\ninterface {interface} {{\n"
+            "interface {root} {{ {interface}: {interface} }}\ninterface {interface}{extended} {{\n"
         );
         // Every declaration has this one, so that the selector leads to all of them.
         code.mapped("tag", span, Kind::ATOM, Feature::Definition);
