@@ -8,7 +8,7 @@ mod script;
 use std::collections::VecDeque;
 use std::hash::Hasher;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock, Weak};
 
 use memchr::memmem;
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
@@ -217,10 +217,18 @@ impl State {
     }
 }
 
+/// The texts of files that were read, and that some are not there.
+#[derive(Default)]
+pub struct Texts(Mutex<FxHashMap<Box<str>, Option<Arc<str>>>>);
+
 pub struct Index {
     fs: Arc<dyn FS>,
     /// The directories of the workspace.
     roots: Vec<String>,
+    /// What `keep_texts` returned, while that is used.
+    texts: Mutex<Weak<Texts>>,
+    /// Counts the changes on disk and the documents that were closed.
+    changes: AtomicU32,
     state: RwLock<State>,
     overlays: Mutex<FxHashMap<Box<str>, Overlay>>,
     /// Files and directories changed on disk since the last query.
@@ -242,6 +250,8 @@ impl Index {
         Index {
             fs,
             roots: roots.to_vec(),
+            texts: Mutex::default(),
+            changes: AtomicU32::new(0),
             state: RwLock::default(),
             overlays: Mutex::default(),
             changed: Mutex::default(),
@@ -394,6 +404,7 @@ impl Index {
 
     pub fn remove_overlay(&self, path: &str) {
         self.overlays.lock().unwrap().remove(path);
+        self.forget_text(path);
         self.changed.lock().unwrap().insert(path.into());
     }
 
@@ -404,6 +415,7 @@ impl Index {
     /// A file or directory was created, changed or deleted on disk.
     pub fn file_changed(&self, path: &str) {
         let path = path.trim_end_matches('/');
+        self.forget_text(path);
         if path.ends_with("/package.json") {
             self.packages_version.fetch_add(1, Ordering::Release);
         }
@@ -413,6 +425,18 @@ impl Index {
         } else if is_style(path) {
             // Others can import it.
             self.styles_version.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    fn forget_text(&self, path: &str) {
+        self.changes.fetch_add(1, Ordering::SeqCst);
+        let texts = self.texts.lock().unwrap().upgrade();
+        if let Some(texts) = texts {
+            let mut texts = texts.0.lock().unwrap();
+            // It can be a directory, also one with a name like `chart.js`. Of the files in it nothing is reported.
+            if texts.remove(path).flatten().is_none() {
+                texts.clear();
+            }
         }
     }
 
@@ -432,7 +456,34 @@ impl Index {
     }
 
     pub fn text(&self, path: &str) -> Option<Arc<str>> {
-        self.overlay(path).or_else(|| self.fs.read_file(path).map(Arc::from))
+        self.overlay(path).or_else(|| {
+            let read = || self.fs.read_file(path).map(Arc::from);
+            let texts = self.texts.lock().unwrap().upgrade();
+            let Some(texts) = texts else {
+                return read();
+            };
+            if let Some(known) = texts.0.lock().unwrap().get(path) {
+                return known.clone();
+            }
+            let changes = self.changes.load(Ordering::SeqCst);
+            let text = read();
+            let mut texts = texts.0.lock().unwrap();
+            // Otherwise this can be the text from before the change.
+            if self.changes.load(Ordering::SeqCst) == changes {
+                texts.insert(path.into(), text.clone());
+            }
+            text
+        })
+    }
+
+    /// Reads each file only once as long as the result is there: for work that asks for all files again and again.
+    pub fn keep_texts(&self) -> Arc<Texts> {
+        let mut known = self.texts.lock().unwrap();
+        known.upgrade().unwrap_or_else(|| {
+            let texts = Arc::default();
+            *known = Arc::downgrade(&texts);
+            texts
+        })
     }
 
     /// Brings the index up to date with edits. Every query starts with it.

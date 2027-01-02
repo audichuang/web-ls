@@ -133,6 +133,9 @@ fn file_rename_filters() -> Vec<lsproto::FileOperationFilter> {
 // server.go:102 (Go's req field is never read)
 struct PendingClientRequest {
     cancel: CancelFunc,
+    // tsrs-only: a rename is of no use once the text changed (`end_renames`).
+    method: Method,
+    is_outdated: bool,
 }
 
 // server.go:107. Go returns `(msg, err)` where both may be set (an invalid-params error keeps the message).
@@ -1451,6 +1454,61 @@ impl Server {
         }
     }
 
+    // tsrs-only: ends the renames that still run if something changes what they read. Go renames on the dispatch
+    // thread, so there no change is handled before the answer. Here the edits would be for text that the client no
+    // longer has, and not all clients check that.
+    // A change on disk does not end `prepareRename`: its answer is a range in the open document.
+    fn end_renames(&self, is_on_disk: bool, is_changed: impl Fn() -> bool) {
+        let is_ended = |request: &PendingClientRequest| match request.method {
+            Method::TEXT_DOCUMENT_RENAME => !request.is_outdated,
+            Method::TEXT_DOCUMENT_PREPARE_RENAME => !is_on_disk && !request.is_outdated,
+            _ => false,
+        };
+        let pending = || self.pending_client_requests.lock().unwrap();
+        // Finding out can read a file: no answer waits for that.
+        if !pending().values().any(is_ended) || !is_changed() {
+            return;
+        }
+        #[expect(clippy::iter_over_hash_type, reason = "the requests are independent")]
+        for request in pending().values_mut().filter(|request| is_ended(request)) {
+            request.is_outdated = true;
+            request.cancel.call();
+        }
+    }
+
+    fn changes_text(&self, req: &RequestMessage) -> bool {
+        match req.method {
+            Method::TEXT_DOCUMENT_DID_CHANGE | Method::TEXT_DOCUMENT_DID_CLOSE => true,
+            Method::WORKSPACE_DID_CHANGE_WATCHED_FILES => req
+                .unmarshal_params::<lsproto::DidChangeWatchedFilesParams>()
+                .is_ok_and(|params| !self.are_saves(&params.changes)),
+            // Users look at other files while they wait, most often with the text that is on disk.
+            Method::TEXT_DOCUMENT_DID_OPEN => {
+                req.unmarshal_params::<lsproto::DidOpenTextDocumentParams>().is_ok_and(|params| {
+                    let document = params.text_document;
+                    let fs = self.fs.as_ref().filter(|_| document.uri.check().is_ok());
+                    fs.and_then(|fs| fs.read_file(&document.uri.file_name()))
+                        .is_none_or(|text| text != document.text)
+                })
+            }
+            _ => false,
+        }
+    }
+
+    // Whether only open documents were saved: their text is the one from the client, whatever the disk has.
+    fn are_saves(&self, changes: &[lsproto::FileEvent]) -> bool {
+        let Some((session, fs)) = self.session.get().zip(self.fs.as_ref()) else {
+            return false;
+        };
+        let open = session.snapshot().overlays();
+        changes.iter().all(|change| {
+            change.type_ == lsproto::FileChangeType::CHANGED
+                && change.uri.check().is_ok()
+                && open.contains_key(&change.uri.path(fs.use_case_sensitive_file_names()))
+                && self.extension.as_ref().is_none_or(|own| own.has_text(&change.uri))
+        })
+    }
+
     // server.go:968
     fn dispatch_loop(self: &Arc<Self>, ctx: &Context) -> Result<(), Error> {
         let (ctx, lsp_exit) = ctx.with_cancel_cause();
@@ -1472,14 +1530,19 @@ impl Server {
                     context::with_request_id(&request_ctx, &id.string()).with_cancel();
                 request_ctx = c;
                 cancel = Some(cancel_func.clone());
-                self.pending_client_requests
-                    .lock()
-                    .unwrap()
-                    .insert(id.clone(), PendingClientRequest { cancel: cancel_func });
+                let pending_req = PendingClientRequest {
+                    cancel: cancel_func,
+                    method: req.method,
+                    is_outdated: false,
+                };
+                self.pending_client_requests.lock().unwrap().insert(id.clone(), pending_req);
+            } else {
+                let is_on_disk = req.method == Method::WORKSPACE_DID_CHANGE_WATCHED_FILES;
+                self.end_renames(is_on_disk, || self.changes_text(&req));
             }
 
             let lease = project::enter_checker_data_lease(&request_ctx);
-            let result = self.handle_request_or_notification(&request_ctx, &req, shutdown);
+            let result = self.handle_request_or_notification(&request_ctx, &req, shutdown, None);
             drop(lease);
             match result {
                 // Preserve the exit handler's EOF for run(). Cancelling the dispatch
@@ -1499,6 +1562,9 @@ impl Server {
                         let lease = project::enter_checker_data_lease(&request_ctx);
                         let result = do_async_work();
                         drop(lease);
+                        // tsrs-only: work that stopped early can have any error.
+                        let result =
+                            result.map_err(|err| request_ctx.err().map_or(err, Error::from));
                         drop(request_ctx);
                         if let Err(ls_error) = result {
                             s.handle_error(req.id.as_ref(), ls_error, &lsp_exit);
@@ -1666,6 +1732,15 @@ impl Server {
         {
             resp.result = resp.result.map(restore);
         }
+        // tsrs-only (`end_renames`): also one that was done just before the change.
+        let pending = self.pending_client_requests.lock().unwrap();
+        if resp.id.as_ref().and_then(|id| pending.get(id)).is_some_and(|own| own.is_outdated) {
+            let err = Error::from(ErrorCode::CONTENT_MODIFIED);
+            let code = ErrorCode::CONTENT_MODIFIED.0;
+            resp.result = None;
+            resp.error = Some(jsonrpc::ResponseError { code, message: err.message, data: None });
+        }
+        drop(pending);
         self.send(resp.message())
     }
 
@@ -1683,6 +1758,7 @@ impl Server {
         ctx: &Context,
         req: &Arc<RequestMessage>,
         shutdown: bool,
+        decided: Option<Dispatch>, // tsrs-only (extension.rs).
     ) -> Result<Option<AsyncWorkImpl>, Error> {
         let ctx = lsproto::with_client_capabilities(ctx, self.client_capabilities_arc());
         let redirected;
@@ -1691,7 +1767,21 @@ impl Server {
         if let Some(extension) = &self.extension
             && self.session.get().is_some()
         {
-            match extension.dispatch(&ctx, req)? {
+            match decided.map_or_else(|| extension.dispatch(&ctx, req), Ok)? {
+                Dispatch::Later(find) => {
+                    let (s, req) = (Arc::clone(self), Arc::clone(req));
+                    return Ok(Some(Box::new(move || {
+                        s.with_recover(&req, || {
+                            let decided = Some(find()?);
+                            if let Some(err) = ctx.err() {
+                                return Err(err.into());
+                            }
+                            let work =
+                                s.handle_request_or_notification(&ctx, &req, shutdown, decided)?;
+                            work.map_or(Ok(()), |work| work())
+                        })
+                    })));
+                }
                 Dispatch::Redirect(message, restore) => {
                     if let (Some(id), Some(restore)) = (&message.id, restore) {
                         self.redirected.lock().unwrap().insert(id.clone(), restore);
@@ -2140,10 +2230,14 @@ impl Server {
                     if let Some(s) = s.upgrade()
                         && let Some(session) = s.session.get()
                     {
+                        let is_changed = !s.are_saves(&changes);
+                        s.end_renames(true, || is_changed);
                         if let Some(extension) = &s.extension {
                             extension.watched_files_changed(&changes);
                         }
                         session.did_change_watched_files(&background_ctx, &changes);
+                        // One that started meanwhile can have read what was there before.
+                        s.end_renames(true, || is_changed);
                     }
                 });
             let logger: Arc<dyn logging::Logger> = self.logger_arc();
@@ -2334,6 +2428,8 @@ impl Server {
             builtin_watcher.close();
         }
         self.close_api_sessions();
+        // tsrs-only: what a rename still waits for can be incomplete now.
+        self.end_renames(false, || true);
         if let Some(extension) = &self.extension {
             extension.shutdown();
         }
@@ -2613,7 +2709,7 @@ impl Server {
             rename.new_name.clone_from(&info.display_name);
             let response = language_service.provide_rename(ctx, &rename, Some(orchestrator))?;
             let mut edit = response.workspace_edit.unwrap_or_default();
-            extension.renamed(&rename, &mut edit)?;
+            extension.renamed(ctx, &rename, &mut edit)?;
             if edit.changes.is_none_or(|changes| changes.is_empty()) {
                 return Err(user_facing_request_failed_error(
                     "You cannot rename this element.",
@@ -2631,33 +2727,29 @@ impl Server {
 
     // server.go:1924
     fn handle_rename(
-        self: &Arc<Self>,
+        &self,
         ctx: &Context,
+        default_ls: &LanguageService,
         params: &lsproto::RenameParams,
-        req: &RequestMessage,
+        orchestrator: &dyn tsrs_ls::CrossProjectOrchestrator,
     ) -> Result<lsproto::RenameResponse, Error> {
-        let mut response = self.rename(ctx, params, req)?;
+        let mut response = self.rename(ctx, default_ls, params, orchestrator)?;
         // tsrs-only (extension.rs).
         if let Some(extension) = &self.extension
             && let Some(edit) = &mut response.workspace_edit
         {
-            extension.renamed(params, edit)?;
+            extension.renamed(ctx, params, edit)?;
         }
         Ok(response)
     }
 
     fn rename(
-        self: &Arc<Self>,
+        &self,
         ctx: &Context,
+        default_ls: &LanguageService,
         params: &lsproto::RenameParams,
-        req: &RequestMessage,
+        orchestrator: &dyn tsrs_ls::CrossProjectOrchestrator,
     ) -> Result<lsproto::RenameResponse, Error> {
-        check_uri(&params.text_document.uri)?;
-        let (default_ls, orchestrator) = self.get_language_service_and_cross_project_orchestrator(
-            ctx,
-            &params.text_document.uri,
-            req,
-        )?;
         let info = default_ls.get_rename_info(
             ctx,
             &params.new_name,
@@ -2702,12 +2794,11 @@ impl Server {
             return self.handle_will_rename_files_worker(
                 ctx,
                 &rename_files_params,
-                req,
                 true, /*sendRenameFile*/
             );
         }
 
-        default_ls.provide_rename(ctx, params, Some(&*orchestrator))
+        default_ls.provide_rename(ctx, params, Some(orchestrator))
     }
 
     // server.go:1961
@@ -2715,13 +2806,13 @@ impl Server {
         self: &Arc<Self>,
         ctx: &Context,
         params: &lsproto::RenameFilesParams,
-        msg: &RequestMessage,
+        _msg: &RequestMessage,
     ) -> Result<lsproto::WillRenameFilesResponse, Error> {
         for file in &params.files {
             check_uri(&file.old_uri)?;
             check_uri(&file.new_uri)?;
         }
-        self.handle_will_rename_files_worker(ctx, params, msg, false /*sendRenameFile*/)
+        self.handle_will_rename_files_worker(ctx, params, false /*sendRenameFile*/)
     }
 
     // server.go:1968
@@ -2733,10 +2824,9 @@ impl Server {
         reason = "Registered LSP handlers share a Result return type so dispatch propagates failures uniformly."
     )]
     fn handle_will_rename_files_worker(
-        self: &Arc<Self>,
+        &self,
         ctx: &Context,
         params: &lsproto::RenameFilesParams,
-        _req: &RequestMessage,
         send_rename_file: bool,
     ) -> Result<lsproto::WillRenameFilesResponse, Error> {
         if params.files.is_empty() {
@@ -4181,10 +4271,11 @@ fn handlers() -> &'static HandlerMap {
                 ls.provide_vs_references(ctx, &params, Some(&*orchestrator))
             },
         );
-        handlers
-            .register_request_handler(lsproto::TEXT_DOCUMENT_RENAME_INFO, |s, ctx, params, req| {
-                s.handle_rename(ctx, &params, req)
-            });
+        // tsrs-only: not on the dispatch thread, where everything else would wait for it.
+        handlers.register_multi_project_reference_request_handler(
+            lsproto::TEXT_DOCUMENT_RENAME_INFO,
+            |s, ls, ctx, params, orchestrator| s.handle_rename(ctx, ls, &params, &*orchestrator),
+        );
         handlers.register_multi_project_reference_request_handler(
             lsproto::TEXT_DOCUMENT_IMPLEMENTATION_INFO,
             |_, ls, ctx, params, orchestrator| {

@@ -60,7 +60,10 @@ pub fn dispatch(
         let name = new_name.as_deref().unwrap_or(target.name());
         let message = request(&member.uri, member.range.start, name);
         let is_prepared = new_name.is_none();
+        // `finish` needs the texts again.
+        let texts = workspace.clone();
         let restore = move |result: Value| {
+            drop(texts);
             if is_prepared && !matches!(result, Value::Null) {
                 placeholder(target.range, target.name()).to_json()
             } else {
@@ -98,7 +101,7 @@ pub fn finish(
     }
     adjust(workspace, edit);
     workspace.complete_names(edit)?;
-    for (uri, edits) in edit.changes.iter_mut().flatten() {
+    for (uri, edits) in workspace.until_cancelled(edit.changes.iter_mut().flatten()) {
         let document = crate::path_of(uri).and_then(|path| {
             if is_plain_script(&path) {
                 return Some(workspace.other_document(&path, workspace.index.text(&path)?));
@@ -133,7 +136,7 @@ fn check_events(
             return Err(format!("'v-model:{}' also needs an event.", &text[start..end]));
         }
         let name = text[start..end].trim_matches(['"', '\'']);
-        let files = workspace.index.files_with_extension(".vue").into_iter();
+        let files = workspace.until_cancelled(workspace.index.files_with_extension(".vue"));
         let files = files.filter_map(|path| Some((workspace.index.text(&path)?, path)));
         // Most names are not of events, and to read what the scripts declare takes longer.
         let pages: Vec<_> = files.filter(|(text, _)| has_listener(text, name)).collect();
@@ -264,7 +267,7 @@ fn listens(workspace: &Workspace, path: &str, text: &str, event: &str, component
 }
 
 fn adjust(workspace: &Workspace, edit: &mut lsproto::WorkspaceEdit) {
-    for (uri, edits) in edit.changes.iter_mut().flatten() {
+    for (uri, edits) in workspace.until_cancelled(edit.changes.iter_mut().flatten()) {
         adjust_file(workspace, uri, edits.iter_mut());
     }
     for change in edit.document_changes.iter_mut().flatten() {

@@ -4,8 +4,9 @@
 //! So these names are followed here, from the class to every template of the project. A rename that cannot change all of
 //! them is refused: half of one breaks the project.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
+use rustc_hash::FxHashMap;
 use tsrs_core::collections::OrderedMap;
 use tsrs_core::tspath;
 use tsrs_lsproto::{self as lsproto, DocumentUri};
@@ -35,6 +36,38 @@ struct Source {
     path: Box<str>,
     text: Arc<str>,
     class: Class,
+}
+
+/// A script that uses Angular.
+struct Script {
+    path: Box<str>,
+    text: Arc<str>,
+    /// Whether a class of it can extend another one.
+    has_base: bool,
+    classes: OnceLock<Vec<Source>>,
+}
+
+impl Script {
+    fn classes(&self) -> &[Source] {
+        self.classes.get_or_init(|| {
+            let classes = web_mapper::angular_classes(&self.path, &self.text).into_iter();
+            let source =
+                |class| Source { path: self.path.clone(), text: Arc::clone(&self.text), class };
+            classes.map(source).collect()
+        })
+    }
+}
+
+/// What a request has found out.
+#[derive(Default)]
+pub struct Known {
+    scripts: OnceLock<Vec<Script>>,
+    /// What can be used in a template: that of a file, or the one that starts there.
+    available: Mutex<FxHashMap<(Box<str>, Option<u32>), Vec<Arc<Declaration>>>>,
+}
+
+fn has(text: &str, part: &str) -> bool {
+    memchr::memmem::find(text.as_bytes(), part.as_bytes()).is_some()
 }
 
 impl Source {
@@ -619,27 +652,32 @@ fn pipe_names(document: &Document) -> Vec<Span> {
 }
 
 impl Workspace {
+    fn angular_scripts(&self) -> &[Script] {
+        self.known.classes.scripts.get_or_init(|| {
+            let scripts = self.until_cancelled(self.index.plain_scripts());
+            scripts
+                .filter(|path| !path.ends_with(".d.ts") && !path.contains("/node_modules/"))
+                .filter_map(|path| {
+                    let text = self.index.text(&path).filter(|text| has(text, "@angular/core"))?;
+                    let has_base = has(&text, "extends");
+                    Some(Script { path, text, has_base, classes: OnceLock::new() })
+                })
+                .collect()
+        })
+    }
+
     /// The classes in the scripts of the project that mention the name.
     fn classes_with(&self, name: &str) -> Vec<Source> {
-        let has = |text: &str, part: &str| {
-            memchr::memmem::find(text.as_bytes(), part.as_bytes()).is_some()
-        };
-        let scripts = self.index.plain_scripts().into_iter();
-        scripts
-            .filter(|path| !path.ends_with(".d.ts") && !path.contains("/node_modules/"))
-            .filter_map(|path| {
-                let text = self.index.text(&path)?;
-                (has(&text, name) && has(&text, "@angular/core")).then_some((path, text))
-            })
-            .flat_map(|(path, text)| {
-                let classes = web_mapper::angular_classes(&path, &text);
-                classes.into_iter().map(move |class| Source {
-                    path: path.clone(),
-                    text: Arc::clone(&text),
-                    class,
-                })
-            })
-            .collect()
+        let scripts = self.until_cancelled(self.angular_scripts());
+        let scripts = scripts.filter(|own| has(&own.text, name));
+        scripts.flat_map(Script::classes).cloned().collect()
+    }
+
+    /// Those of them that extend a class.
+    fn extending_with(&self, name: &str) -> impl Iterator<Item = &Source> {
+        let scripts = self.until_cancelled(self.angular_scripts());
+        let scripts = scripts.filter(move |own| own.has_base && has(&own.text, name));
+        scripts.flat_map(Script::classes).filter(|own| own.class.base.is_some())
     }
 
     /// The class and those that extend it. An error if it is not known whether one does.
@@ -653,17 +691,17 @@ impl Workspace {
                 continue;
             }
             let others = self.other_names(class);
-            let named = others.iter().chain([class]).flat_map(|name| self.classes_with(name));
+            let named = others.iter().chain([class]).flat_map(|name| self.extending_with(name));
             for own in named {
                 let Some(name) = own.class.base.as_deref() else {
                     continue;
                 };
-                if family.iter().any(|known| known.is(&own)) {
+                if family.iter().any(|known| known.is(own)) {
                     continue;
                 }
                 match self.declared(&own.path, name) {
                     Some(found) if found.name == *class && found.file == base.path => {
-                        family.push(own);
+                        family.push(own.clone());
                     }
                     Some(_) => {}
                     None => {
@@ -689,13 +727,17 @@ impl Workspace {
     /// by name only, so there it would be the wrong one.
     fn check_disguised<'a>(&self, own: impl IntoIterator<Item = &'a Source>) -> Result<()> {
         for own in own {
+            let names = self.other_names(&own.class.name);
+            if names.is_empty() {
+                continue;
+            }
             let scripts = self.scripts();
             let installed = self.installed(&own.path);
             let is_class = |name: &str| {
                 let mut all = scripts.iter().chain(std::iter::once(&installed.facts));
                 all.any(|facts| facts.declarations.iter().any(|own| own.class == name))
             };
-            if self.other_names(&own.class.name).iter().any(|name| is_class(name)) {
+            if names.iter().any(|name| is_class(name)) {
                 return Err(format!(
                     "{} is also imported under the name of another class.",
                     own.show()
@@ -708,11 +750,12 @@ impl Workspace {
     /// The templates that mention the name: files, and those in decorators.
     fn templates_with(&self, name: &str) -> Vec<Document> {
         let has = |text: &str| memchr::memmem::find(text.as_bytes(), name.as_bytes()).is_some();
-        let files = self.index.files_with_extension(".html").into_iter().filter_map(|path| {
+        let files = self.until_cancelled(self.index.files_with_extension(".html"));
+        let files = files.filter_map(|path| {
             let text = self.index.text(&path).filter(|text| has(text))?;
             self.document_with_text(&path, text)
         });
-        let scripts = self.index.plain_scripts().into_iter().filter_map(|path| {
+        let scripts = self.until_cancelled(self.index.plain_scripts()).filter_map(|path| {
             let text = self.index.text(&path).filter(|text| has(text))?;
             self.inline_document(&path, text)
         });
@@ -727,6 +770,23 @@ impl Workspace {
     /// What the component of a template has in its scope. That has all classes of a name: the ones that neither the
     /// component nor its module imports are left out here.
     fn available(&self, document: &Document, offset: u32, scope: &Scope) -> Vec<Arc<Declaration>> {
+        let inline = document.inline.as_ref();
+        let template = inline.map(|(inline, _)| inline.at(offset).map_or(offset, |own| own.start));
+        let key = (Box::from(&*document.path), template);
+        if let Some(known) = self.known.classes.available.lock().unwrap().get(&key) {
+            return known.clone();
+        }
+        let available = self.find_available(document, offset, scope);
+        self.known.classes.available.lock().unwrap().insert(key, available.clone());
+        available
+    }
+
+    fn find_available(
+        &self,
+        document: &Document,
+        offset: u32,
+        scope: &Scope,
+    ) -> Vec<Arc<Declaration>> {
         // A component can use itself.
         let own = if let Some((_, script)) = &document.inline {
             let classes = web_mapper::angular_classes(&document.path, script);
@@ -934,6 +994,9 @@ impl Workspace {
             let member = member.cloned();
             found.push((source, member));
         }
+        if self.ctx.err().is_some() {
+            return Ok(None);
+        }
         let scope = self.angular_scope(document, offset);
         let available = self.available(document, offset, &scope);
         let is_packaged = available.iter().any(|package| {
@@ -1125,7 +1188,7 @@ impl Workspace {
                 _ => Err(refused.clone()),
             }
         };
-        for document in self.templates_with(name) {
+        for document in self.until_cancelled(self.templates_with(name)) {
             let text = &*document.text;
             let mut scopes = Scopes::new(self, &document);
             let uses: Vec<usize> = if is_tag {
@@ -1153,7 +1216,7 @@ impl Workspace {
         edits: &mut Edits,
     ) -> Result<()> {
         let mut found: Vec<(Document, Vec<usize>)> = Vec::new();
-        for path in self.index.plain_scripts() {
+        for path in self.until_cancelled(self.index.plain_scripts()) {
             let text = self.index.text(&path).filter(|text| text.contains(name));
             let Some(text) = text.filter(|_| !path.contains("/node_modules/")) else {
                 continue;
@@ -1178,7 +1241,7 @@ impl Workspace {
             }
             found.push((self.other_document(&path, text), uses));
         }
-        for path in self.index.documents() {
+        for path in self.until_cancelled(self.index.documents()) {
             let text = self.index.text(&path).filter(|text| text.contains(name));
             if let Some(document) = text.and_then(|text| self.document_with_text(&path, text))
                 && !path.contains("/node_modules/")
@@ -1187,7 +1250,7 @@ impl Workspace {
                 found.push((document, uses));
             }
         }
-        for document in self.templates_with(name) {
+        for document in self.until_cancelled(self.templates_with(name)) {
             let mut uses = Vec::new();
             for element in &markup::parse(&document.text, Language::Html).elements {
                 let is_slot = element.tag.text(&document.text) == "ng-content";
@@ -1274,7 +1337,7 @@ impl Workspace {
         let is_known = self.check_disguised(&family);
         // `(nameChange)` and `[(name)]` have a part of the name.
         let shortest = name.strip_suffix("Change").filter(|_| is_output).unwrap_or(name);
-        for document in self.templates_with(shortest) {
+        for document in self.until_cancelled(self.templates_with(shortest)) {
             let text = &*document.text;
             let mut scopes = Scopes::new(self, &document);
             let mut known: Option<(Option<u32>, Vec<Arc<Declaration>>)> = None;
@@ -1435,7 +1498,7 @@ impl Workspace {
         }
         let mut names: Vec<String> =
             exported_names(&own.text).into_iter().map(str::to_string).collect();
-        names.extend(self.other_names(&own.class.name));
+        names.extend_from_slice(self.other_names(&own.class.name));
         self.only_tests_use(&own.path, &own.text, &names, false)
     }
 
@@ -1449,7 +1512,7 @@ impl Workspace {
         }
         let stem = tspath::get_base_file_name(own).trim_end_matches(".ts").to_string();
         let mut is_used = false;
-        for path in self.index.plain_scripts() {
+        for path in self.until_cancelled(self.index.plain_scripts()) {
             if *path == *own || path.contains("/node_modules/") {
                 continue;
             }
@@ -1660,9 +1723,9 @@ impl Workspace {
         }
         let mut known: Vec<String> = family.iter().map(|own| own.class.name.clone()).collect();
         if own.is_shared() {
-            known.extend(family.iter().flat_map(|own| self.other_names(&own.class.name)));
+            known.extend(family.iter().flat_map(|own| self.other_names(&own.class.name)).cloned());
         }
-        for path in paths {
+        for path in self.until_cancelled(paths) {
             let has_class = |text: &str| known.iter().any(|name| text.contains(&**name));
             let text = self.index.text(&path).filter(|text| text.contains(name) && has_class(text));
             let Some(text) = text else {
@@ -1690,7 +1753,7 @@ impl Workspace {
             |own: &Imported| own.original == "*" || known.iter().any(|name| name == own.original);
         // A type is enough to have its members.
         let text = text.replace("import type ", "import ");
-        for own in imported(&text).into_iter().filter(is_possible) {
+        for own in self.until_cancelled(imported(&text)).filter(is_possible) {
             let is_one = |known: &Source| match self.declared(path, own.name) {
                 Some(found) => found.name == known.class.name && found.file == known.path,
                 None => own.original == known.class.name,
@@ -1750,7 +1813,7 @@ impl Workspace {
         let known: Vec<(DocumentUri, Vec<lsproto::TextEdit>)> =
             changes.iter().map(|(uri, edits)| (uri.clone(), edits.clone())).collect();
         let mut edits = Edits(std::mem::take(changes));
-        for (uri, own) in known {
+        for (uri, own) in self.until_cancelled(known) {
             let Some(path) = crate::path_of(&uri) else {
                 continue;
             };
@@ -1765,7 +1828,7 @@ impl Workspace {
             }
             let classes =
                 if is_script { web_mapper::angular_classes(&path, &text) } else { Vec::new() };
-            for edit in own {
+            for edit in self.until_cancelled(own) {
                 let span = Span::new(
                     document.offset(edit.range.start) as usize,
                     document.offset(edit.range.end) as usize,
