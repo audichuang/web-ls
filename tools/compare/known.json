@@ -36,6 +36,15 @@
     "reason": "A path is changed by moving the file."
   },
   {
+    "question": "astro .* rename (class|name#2)|vue .* rename (key|class(#2)?)|angular .* rename (selector|template|templateUrl|styles|imports)(#\\d)?|(react|javascript) .* rename (key|value|className|hidden|ref|onChange|onClick|style|color|type|aria|expanded|title)(#\\d)?",
+    "reason": "Names that a library declares are not renamed: the library would keep the old name."
+  },
+  {
+    "question": "(astro|vue) .* rename (small|large)(#\\d)?",
+    "fact": "\\(library\\)",
+    "reason": "A value is renamed in the project only: a library cannot be changed."
+  },
+  {
     "question": "(typescript|react|javascript|angular) .* (rename|documentHighlight) (ul|li|p|i|b|h2|div|main|button|Provider)(#\\d)?",
     "reason": "The TypeScript compiler's language service does not rename tags of JSX; editing them together works."
   },
