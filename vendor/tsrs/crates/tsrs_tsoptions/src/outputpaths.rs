@@ -89,7 +89,7 @@ pub fn get_common_source_directory(
         if let Some(check) = check_source_files_belong_to_path {
             check(&files(), &options.root_dir);
         }
-    } else if !options.config_file_path.is_empty() {
+    } else if !options.config_file_path.is_empty() && !options.infer_root_dir {
         // If the rootDir is not specified, then the common source directory is the directory of the config file.
         common_source_directory = tspath::get_directory_path(&options.config_file_path);
         if let Some(check) = check_source_files_belong_to_path {

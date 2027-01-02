@@ -145,6 +145,9 @@ pub struct CompilerOptions {
     pub config_file_path: String,
     pub no_dts_resolution: Tristate,
     pub paths_base_path: String,
+    // tsrs-only: without `root_dir`, the common directory of the files counts, as before TypeScript 6, not that of the
+    // configuration.
+    pub infer_root_dir: bool,
     pub diagnostics: Tristate,
     pub extended_diagnostics: Tristate,
     pub generate_cpu_profile: String,

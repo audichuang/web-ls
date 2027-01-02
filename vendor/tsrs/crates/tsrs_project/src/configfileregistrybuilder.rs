@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use rustc_hash::{FxHashMap, FxHashSet};
 use tsrs_core::collections::Set;
 use tsrs_core::tspath::{self, ComparePathsOptions, Path};
-use tsrs_core::{CompilerOptions, P, Tristate};
+use tsrs_core::{P, Tristate};
 use tsrs_module::packagejson;
 use tsrs_tsoptions::{
     self as tsoptions, ExtendedConfigCache as ExtendedConfigCacheTrait, ParseConfigHost,
@@ -225,7 +225,7 @@ impl ConfigFileRegistryBuilder {
                     Some(self as &dyn ExtendedConfigCacheTrait),
                 );
                 entry.command_line = command_line.map(|command_line| {
-                    P::new(self.with_default_of_installed_version(command_line))
+                    P::new(self.with_defaults_of_installed_version(command_line))
                 });
                 self.update_extending_configs(path, entry.command_line, old_command_line);
                 self.update_root_files_watch(file_name, entry);
@@ -237,20 +237,25 @@ impl ConfigFileRegistryBuilder {
         old_command_line != entry.command_line
     }
 
-    // tsrs-only: `strict` is on by default since TypeScript 6. A project that has an older version installed, and does not
-    // set the option, is checked without it.
-    fn with_default_of_installed_version(
+    // tsrs-only: a project that has a version before TypeScript 6 installed keeps the defaults of that version: `strict` is
+    // off, all packages in `@types` are loaded, and `rootDir` follows from the files.
+    fn with_defaults_of_installed_version(
         &self,
         mut command_line: ParsedCommandLine,
     ) -> ParsedCommandLine {
         let options = &mut command_line.parsed_config.compiler_options;
         if let Some(options) = options
-            && options.strict == Tristate::Unknown
             && self
                 .installed_typescript(&tspath::get_directory_path(&options.config_file_path))
                 .is_some_and(|major| major < 6)
         {
-            *options = P::new(CompilerOptions { strict: Tristate::False, ..(**options).clone() });
+            let mut defaults = (**options).clone();
+            if defaults.strict == Tristate::Unknown {
+                defaults.strict = Tristate::False;
+            }
+            defaults.types.get_or_insert_with(|| vec!["*".to_string()]);
+            defaults.infer_root_dir = !defaults.composite.is_true();
+            *options = P::new(defaults);
         }
         command_line
     }

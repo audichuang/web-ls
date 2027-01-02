@@ -22,6 +22,7 @@ mod harness;
 mod hierarchy_test;
 mod implementation_test;
 mod include_test;
+mod installed_types_test;
 mod library_test;
 #[expect(dead_code, reason = "a copy of the client in tsrs_lsp's tests, which use all of it")]
 mod lsptestutil;

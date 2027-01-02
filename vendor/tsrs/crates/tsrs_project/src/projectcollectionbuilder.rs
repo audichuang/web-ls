@@ -2502,7 +2502,9 @@ impl ProjectCollectionBuilder {
                     } else if let Some(host) = &p.host
                         // tsrs-only: a change can be a new file, as the built-in watcher does not tell them apart.
                         && (change_type != lsproto::FileChangeType::DELETED
-                            && host.source_fs.seen_file_or_missing_parent_directory(path)
+                            && (host.source_fs.seen_file_or_missing_parent_directory(path)
+                                || change_type == lsproto::FileChangeType::CREATED
+                                    && p.loads_types_from(path))
                             || change_type == lsproto::FileChangeType::DELETED
                                 && host.source_fs.seen_file(path))
                     {
