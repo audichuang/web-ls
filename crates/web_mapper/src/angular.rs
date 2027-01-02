@@ -1354,12 +1354,15 @@ impl<'a> Writer<'a> {
             self.share(format!(
                 "const {name}_infer = __VLS_contextOf<{types}>()(__VLS_contextGuard<{types}>());\n"
             ));
+            self.share(format!(
+                "const {name}_untold = {name}_infer(__VLS_inputs<{types}>());\nconst {name}_any = __VLS_contextWithout<{types}>()(__VLS_contextGuard<{types}>());\n"
+            ));
             let is_shared = !values.contains("__VLS_value");
             if !is_shared {
                 context = "__VLS_context".to_string();
             }
             let declaration = format!(
-                "const {context} = {name}_infer({{ ...__VLS_inputs<{types}>(), {values}}});\n"
+                "const {context} = __VLS_told({{ {values}}}, {name}_untold, {name}_any)({name}_infer({{ ...__VLS_inputs<{types}>(), {values}}}));\n"
             );
             if is_shared {
                 self.share(declaration);

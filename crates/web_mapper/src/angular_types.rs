@@ -29,7 +29,8 @@ use crate::expression::{is_identifier, quoted};
 /// too, those for a structural directive: the variables have types if all of them say which, and one that narrows is enough.
 /// `__VLS_Of` has the member that a class, or the nearest of those it extends, has for the public name `K`. A class is
 /// found by its name and type, so one that adds nothing to what it extends finds itself, too: `S` has the classes that
-/// were seen.
+/// were seen. A value of the type `any` tells no type parameter. If that leaves the context as it is without any values,
+/// `__VLS_told` has the one with `any` for the parameters instead, like in Angular.
 const HELPERS: &str = "\
 declare global { interface __VLS_Angular {} }
 type __VLS_Lookup<K extends string> = __VLS_Angular extends { [P in K]: infer V } ? V : any;
@@ -65,6 +66,8 @@ type __VLS_ContextInputs<E> = __VLS_Any<E> extends true ? {} : E extends { conte
 declare function __VLS_contextGuard<E>(): __VLS_Any<E> extends true ? (directive: any, context: any) => context is any : [E] extends [{ context: object }] ? __VLS_Statics<E> extends { ngTemplateContextGuard: infer G } ? G : (directive: any, context: any) => context is any : (directive: any, context: any) => context is any;
 declare function __VLS_contextOf<E>(): <D, X>(guard: (directive: D, context: any) => context is X) => (inputs: { [P in keyof __VLS_ContextInputs<E>]: __VLS_ContextInputs<E>[P] extends keyof D ? __VLS_Accepted<D[__VLS_ContextInputs<E>[P]]> : any }) => X;
 declare function __VLS_inputs<E>(): { [P in keyof __VLS_ContextInputs<E>]: any };
+declare function __VLS_contextWithout<E>(): <X>(guard: (directive: E extends { all: infer I } ? I : __VLS_InstanceOf<E>, context: any) => context is X) => X;
+declare function __VLS_told<V, U, A>(values: V, untold: U, all: A): <X>(context: X) => __VLS_Any<V[keyof V]> extends true ? [X, U] extends [U, X] ? A : X : X;
 type __VLS_GuardOf<S, K extends string> = S extends { [P in `ngTemplateGuard_${K}`]: infer G } ? G : never;
 type __VLS_Stop<E, K extends string> = __VLS_Any<E> extends true ? () => void : \"binding\" extends __VLS_GuardOf<__VLS_Statics<E>, K> ? () => never : () => void;
 declare function __VLS_guard<E, K extends string>(): __VLS_Any<E> extends true ? (directive: any, value: any) => boolean : __VLS_Or<Extract<__VLS_GuardOf<__VLS_Statics<E>, K>, (...args: any) => any>, (directive: any, value: any) => boolean>;
@@ -299,8 +302,15 @@ fn push_decorated(
                         &parse(text("selector").unwrap_or_default()),
                         decorator == "Component",
                     ),
-                    types: types.as_ref().map(|types| {
-                        format!("{types}statics: {}{context}", &types["type: ".len()..])
+                    types: types.as_ref().zip(class_type).map(|(types, class_type)| {
+                        let all = match class.type_parameters().len() {
+                            0 => String::new(),
+                            count => {
+                                let any = vec!["any"; count].join(", ");
+                                format!("all: {class_type}<{any}>; ")
+                            }
+                        };
+                        format!("{types}{all}statics: typeof {class_type}; {context}")
                     }),
                     members: Some(members),
                     parent: parent(file, class, &is_directive),

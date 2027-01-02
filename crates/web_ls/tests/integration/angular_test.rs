@@ -1397,6 +1397,12 @@ fn variables_of_structural_directives() {
         ),
         // No such member of the context.
         ("<p *appLet=\"count; let i = nope\">{{ i }}</p>", vec!["2339 nope"]),
+        // An `any` does not tell the type parameter, so what has its type is `any`, too, unless another input tells it.
+        (
+            "<p *appEach=\"let u of $any(users); let i = index\">{{ u.any }}{{ i.nope }}</p><p *appSignal=\"$any(user) as u\">{{ u.any }}</p>
+             <p *appRows=\"let r of users; by: $any(track)\">{{ r.nope }}</p>",
+            vec!["2339 nope", "2339 nope"],
+        ),
         // Directives that do not say what the variables are, or that are not known.
         (
             "<p *appVar=\"count as c; let d\">{{ c.any }}{{ d.any }}{{ nope }}</p><p *appVar=\"nope as c\">{{ c.any }}</p>
