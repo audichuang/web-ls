@@ -30,6 +30,8 @@ export class Page<T extends { id: number }> {
   name = 'a'
   maybe: number | null = null
   user: User | null = null
+  users: User[] | null = null
+  all: User[] = []
   data: unknown
   private secret = ''
   box: { run?(value: number): string } | null = null
@@ -611,6 +613,9 @@ fn the_cursor_where_angular_has_any() {
             "<ng-container *ngIf=\"user as u\">{{ u./*|*/name }}</ng-container>",
             "@if ([user!]; as all) { {{ all[0]./*|*/name }} }",
             "@let one = [user!][0]; {{ one./*|*/name }}",
+            "@for (one of users || []; track one) { {{ one./*|*/name }} }",
+            "@for (one of users ?? []; track one./*|*/name) { }",
+            "<p *ngFor=\"let one of users || []\">{{ one./*|*/name }}</p>",
         ] {
             let label = format!("{version} {options} {template}");
             let project = project_at(version, &config(options), template);
@@ -781,6 +786,13 @@ export class Page {
             ("@let run = box?.run; {{ +run }}", vec![]),
             ("{{ box?.run?.(...[1, 2]) }}{{ user?.greet(name) }}", vec!["2339 greet"]),
             ("{{ user?.name[name] }}", vec![]),
+            // Where the cursor needs no variable, what the checker knows is what counts.
+            ("{{ (all || [])[0].nope }}", vec!["2339 nope"]),
+            // `[]` has a type with it, too, and what is in the block is checked.
+            (
+                "@for (one of users || []; track one) { {{ one.nope }} }",
+                if options.contains("full") { vec!["2339 nope"] } else { vec![] },
+            ),
             // Pipes are checked with `fullTemplateTypeCheck`.
             (
                 "{{ { id: name } | own: 1 }}",

@@ -646,8 +646,17 @@ impl Adapter<'_> {
                     let node = node.as_conditional_expression();
                     return self.is_any(node.when_true) || self.is_any(node.when_false);
                 }
-                // The right side of `??` and `||` can be one that is never used, which the checker knows.
+                // The right side of `??` and `||` can be one that is never used, which only the checker knows. In the
+                // `list || []` of a loop, the cursor needs the items more than the mistakes with them are missed.
                 SyntaxKind::BinaryExpression => match values_of(node) {
+                    [Some(_), Some(value)]
+                        if value.kind() == SyntaxKind::ArrayLiteralExpression
+                            && value.elements().is_empty()
+                            && !self.options.has(Options::LITERALS)
+                            && is_list_of_loop(node) =>
+                    {
+                        return true;
+                    }
                     [Some(value), _] | [None, Some(value)] => value,
                     [None, None] => return false,
                 },
@@ -780,6 +789,21 @@ fn is_pipe(node: P<SyntaxNode>) -> bool {
         .and_then(|callee| inside(callee, SyntaxKind::NonNullExpression))
         .and_then(|callee| inside(callee, SyntaxKind::ParenthesizedExpression))
         .is_some_and(is_comma)
+}
+
+/// Whether it is what `@for` or `*ngFor` goes through.
+fn is_list_of_loop(node: P<SyntaxNode>) -> bool {
+    let mut parent = node.parent();
+    while let Some(node) = parent {
+        match node.kind() {
+            SyntaxKind::ParenthesizedExpression => parent = node.parent(),
+            SyntaxKind::VariableDeclaration => {
+                return node.name().is_some_and(|name| name.text() == "__VLS_list");
+            }
+            _ => return is_call_of(node, "__VLS_each"),
+        }
+    }
+    false
 }
 
 /// What `a ?? b`, `a || b`, `a && b` and `c ? a : b` can be.
