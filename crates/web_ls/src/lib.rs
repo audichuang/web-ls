@@ -261,7 +261,8 @@ impl WebExtension {
         message: RequestMessage,
         declaration: impl FnOnce(&Workspace) -> Option<Arc<angular::Declaration>> + Send + 'static,
     ) -> Dispatch {
-        let workspace = workspace.clone();
+        // What is known already can be from before a change while TypeScript searches.
+        let workspace = Workspace { known: Arc::default(), ..workspace.clone() };
         let restore = move |result: Value| {
             let Some(declaration) = declaration(&workspace) else {
                 return result;

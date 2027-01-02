@@ -61,6 +61,9 @@ impl Script {
 /// What a request has found out.
 #[derive(Default)]
 pub struct Known {
+    /// What the scripts declare, without those of tests.
+    pub(super) facts: OnceLock<Vec<Arc<super::Facts>>>,
+    pub(super) with_modules: OnceLock<Vec<Box<str>>>,
     scripts: OnceLock<Vec<Script>>,
     /// What can be used in a template: that of a file, or the one that starts there.
     available: Mutex<FxHashMap<(Box<str>, Option<u32>), Vec<Arc<Declaration>>>>,
@@ -832,12 +835,13 @@ impl Workspace {
         };
         let mut scripts = vec![path.clone()];
         let classes = web_mapper::angular_classes(&path, &text);
-        scripts.extend(self.scripts_with_modules().into_iter().filter(|path| {
+        let with_modules = self.scripts_with_modules().iter().filter(|path| {
             let text = self.index.text(path);
             text.is_some_and(|text| {
                 classes.iter().any(|class| words(&text, &class.name).next().is_some())
             })
-        }));
+        });
+        scripts.extend(with_modules.cloned());
         let is_imported = |own: &Declaration| {
             // In `imports` of the component, a class of its script hides those of others.
             own.file == path && listed.contains(&own.class)

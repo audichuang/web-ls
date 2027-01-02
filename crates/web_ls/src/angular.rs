@@ -1,6 +1,7 @@
 //! The components, directives and modules of Angular: those of the project from their decorators, those of packages
 //! from the declarations the Angular compiler writes into their types.
 
+use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -511,24 +512,31 @@ fn is_test(path: &str) -> bool {
 
 impl Workspace {
     /// What the scripts of the project declare, without those of tests.
-    fn scripts(&self) -> Vec<Arc<Facts>> {
-        self.scripts_that(|path| !is_test(path))
+    fn scripts(&self) -> &[Arc<Facts>] {
+        self.known.classes.facts.get_or_init(|| self.scripts_that(|path| !is_test(path)))
     }
 
     /// And with the file itself, if that is a test.
-    fn scripts_for(&self, file: &str) -> Vec<Arc<Facts>> {
-        self.scripts_that(|path| !is_test(path) || path == file)
+    fn scripts_for(&self, file: &str) -> Cow<'_, [Arc<Facts>]> {
+        if is_test(file) {
+            self.scripts_that(|path| !is_test(path) || path == file).into()
+        } else {
+            self.scripts().into()
+        }
     }
 
     /// The scripts that declare modules, without those of tests.
-    fn scripts_with_modules(&self) -> Vec<Box<str>> {
-        self.scripts();
-        let known = self.libraries.angular.scripts.lock().unwrap();
-        let has_module = |facts: &Option<Arc<Facts>>| {
-            facts.as_ref().is_some_and(|facts| !facts.modules.is_empty())
-        };
-        let found = known.iter().filter(|(path, facts)| !is_test(path) && has_module(facts));
-        found.map(|(path, _)| path.clone()).collect()
+    fn scripts_with_modules(&self) -> &[Box<str>] {
+        self.known.classes.with_modules.get_or_init(|| {
+            // Not `scripts`: what changed since then is not in the cache.
+            self.scripts_that(|path| !is_test(path));
+            let known = self.libraries.angular.scripts.lock().unwrap();
+            let has_module = |facts: &Option<Arc<Facts>>| {
+                facts.as_ref().is_some_and(|facts| !facts.modules.is_empty())
+            };
+            let found = known.iter().filter(|(path, facts)| !is_test(path) && has_module(facts));
+            found.map(|(path, _)| path.clone()).collect()
+        })
     }
 
     fn scripts_that(&self, is_wanted: impl Fn(&str) -> bool) -> Vec<Arc<Facts>> {
@@ -728,9 +736,9 @@ impl Workspace {
         let own_scripts;
         let owners = if is_test(template) {
             own_scripts = self.scripts_that(|path| path == template);
-            &own_scripts
+            &own_scripts[..]
         } else {
-            &scripts
+            &scripts[..]
         };
         let owner = owners
             .iter()
@@ -788,7 +796,7 @@ impl Workspace {
         wanted: &[&Declaration],
     ) -> Result<FxHashMap<String, lsproto::Command>, lsproto::Error> {
         let mut commands = FxHashMap::default();
-        let text = project.text(&scope.component).map(std::borrow::Cow::Borrowed);
+        let text = project.text(&scope.component).map(Cow::Borrowed);
         let Some(text) = text else {
             return Ok(commands);
         };
