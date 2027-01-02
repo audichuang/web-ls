@@ -50,7 +50,7 @@ type __VLS_Parent<E, S> = E extends { parent: infer P } ? P extends { named: inf
 type __VLS_Named<M, K extends string> = M extends { [Q in K]: infer N extends string } ? N : never;
 type __VLS_Of<E, L extends string, K extends string, S = never> = E extends { [P in L]: infer M } & { name: infer Q } ? __VLS_Or<__VLS_Named<M, K>, Exclude<__VLS_Of<__VLS_Parent<E, S | Q>, L, K, S | Q>, M[keyof M]>> : never;
 type __VLS_Unclear<E, S = never> = E extends { unclear: infer U; inputs: infer M; name: infer Q } ? U | Exclude<__VLS_Unclear<__VLS_Parent<E, S | Q>, S | Q>, M[keyof M]> : never;
-type __VLS_Taken<E, I, M> = M extends string ? E extends { accepted: { [P in M]: infer A } } ? A : M extends __VLS_Unclear<E> ? never : E extends { statics: { [P in `ngAcceptInputType_${M}`]: infer A } } ? A : M extends keyof I ? __VLS_Accepted<I[M]> : any : never;
+type __VLS_Taken<E, I, M> = M extends string ? E extends { accepted: { [P in M]: infer A } } ? A : M extends __VLS_Unclear<E> ? never : E extends { statics: { [P in `ngAcceptInputType_${M}`]: infer A } } ? A : M extends keyof I ? E extends { probe: infer O } ? M extends keyof O ? [__VLS_Accepted<O[M]>] extends [__VLS_Accepted<I[M]>] ? __VLS_Accepted<I[M]> : any : any : __VLS_Accepted<I[M]> : any : never;
 type __VLS_InputOf<E, K extends string> = E extends { type: abstract new (...args: any) => infer I } ? __VLS_Taken<E, I, __VLS_Of<E, \"inputs\", K>> : never;
 type __VLS_Input<C, D, K extends string> = __VLS_Or<__VLS_InputOf<C, K>, __VLS_Or<__VLS_InputOf<D, K>, any>>;
 type __VLS_TwoWay<C, D, K extends string> = __VLS_Input<C, D, K> | import(\"@angular/core\").Signal<__VLS_Input<C, D, K>>;
@@ -643,14 +643,20 @@ fn compiled(file: P<SourceFile>, base: &str, code: &mut Code) -> Option<()> {
         });
         let members = Members { unclear, inputs, outputs: names(outputs), accepted: String::new() };
         // The template does not say what the parameters of a generic class are.
-        let parameters = match class.type_parameters().len() {
-            0 => String::new(),
-            count => format!("<{}>", vec!["any"; count].join(", ")),
-        };
+        let count = class.type_parameters().len();
         let types = exported(class, name, &exports).map(|exported| {
-            format!(
-                "type: abstract new () => import({module}).{exported}{parameters}; statics: typeof import({module}).{exported}; {context}"
-            )
+            let class = format!("import({module}).{exported}");
+            let made = match count {
+                0 => class.clone(),
+                _ => format!("{class}<{}>", vec!["any"; count].join(", ")),
+            };
+            // With `any` a conditional type can take less than with any other type. `__VLS_Taken` compares it to the
+            // one with the constraints, or `unknown`.
+            let probe = match count {
+                0 => String::new(),
+                _ => format!("probe: InstanceType<typeof {class}>; "),
+            };
+            format!("type: abstract new () => {made}; {probe}statics: typeof {class}; {context}")
         });
         let mut names = class.members().iter().filter_map(|member| member.name());
         let is_component = names.any(|name| name_text(name) == Some("ɵcmp"));
