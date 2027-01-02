@@ -474,7 +474,7 @@ impl Adapter<'_> {
                 operator = callee.map(|_| ("", "?."));
                 around = (!self.options.has(Options::WHOLE_CHAINS)).then_some(("(", ")"));
             } else {
-                around = Some(("(0 as any ? ", " : undefined)"));
+                around = Some(("((0 as any) ? ", " : undefined)"));
                 operator = Some(("!", dot));
             }
         } else if value.is_some() {
