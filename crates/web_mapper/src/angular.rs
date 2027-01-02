@@ -715,6 +715,8 @@ impl<'a> Writer<'a> {
         if KEYWORDS.contains(&text) || STRICT_KEYWORDS.contains(&text) {
             self.code.mapped(&format!("__VLS_{text}"), name, Kind::ALIAS, Feature::All);
             self.reserved.push(name);
+        } else if OPERATORS.contains(&text) {
+            self.code.mapped(&format!("__VLS_{text}"), name, Kind::ALIAS, Feature::All);
         } else {
             self.code.copy(self.source, name, Feature::All);
         }
@@ -1708,6 +1710,10 @@ const KEYWORDS: [&str; 27] = [
 /// Words that cannot be the name of a variable in a class, either.
 const STRICT_KEYWORDS: [&str; 8] =
     ["implements", "interface", "let", "package", "private", "protected", "public", "static"];
+
+/// Words that an element can be named by, as in `<input #in>`, though expressions cannot use that name.
+const OPERATORS: [&str; 11] =
+    ["else", "false", "if", "in", "instanceof", "null", "this", "true", "typeof", "var", "void"];
 
 /// The names in an expression that `is_searched` is true for, and where they start, as in `delete.emit()`.
 fn keyword_names(text: &str, is_searched: impl Fn(&str) -> bool) -> Vec<(usize, &str)> {

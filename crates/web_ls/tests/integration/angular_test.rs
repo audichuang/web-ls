@@ -1416,6 +1416,15 @@ fn names_for_themselves() {
 }
 
 #[test]
+fn elements_named_by_operators() {
+    let template = "<input #in [title]=\"nope\"><input #else><p #if></p><i #this></i><b #var></b><u #void></u>
+        <p *ngIf=\"'id' in users\" #typeof #in>{{ count }}</p><ng-template #null let-instanceof>{{ count.nope \
+                    }}</ng-template>";
+    let found = errors(project(&[(TEMPLATE, &format!("/*|*/{template}\n")), COMPONENT]));
+    assert_eq!(found, ["2339 nope", "2339 nope"]);
+}
+
+#[test]
 fn reserved_words_as_variables() {
     let template = "<p *ngFor=\"let import of users; let new = index; let public\" (click)=\"select(import); select(new); select(delete)\">{{ import.nope }}{{ [import.id | date, new.nope] }}{{ public.id }}</p>
         @for (package of users; track package.id) { {{ package.nope }}<b *ngIf=\"package.name as class\">{{ class.nope }}</b> }
