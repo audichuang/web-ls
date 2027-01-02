@@ -14,6 +14,7 @@ use web_mapper::angular_names::{Class, Member, Written};
 use web_syntax::Span;
 use web_syntax::css::NodeKind;
 use web_syntax::markup::{self, Element, Language};
+use web_syntax::script::angular_pattern_end;
 
 use super::{Declaration, Origin, Scope, Scopes, is_test, pipes, pipes_in, split, string};
 use crate::declared::words as identifiers;
@@ -471,12 +472,17 @@ fn message(name: &str) -> String {
 
 /// Where an expression has the member `name` of its class, and whether that is `{ name }`, which is also a key.
 fn members_in(code: &str, name: &str) -> Vec<(usize, bool)> {
+    let mut pattern = 0;
     let mut open = Vec::new();
     let mut quote = None;
     let mut found = Vec::new();
     let mut names = identifiers(code, name).peekable();
     for (at, c) in code.char_indices() {
-        if names.next_if_eq(&at).is_some() && quote.is_none() {
+        let is_name = names.next_if_eq(&at).is_some();
+        if at < pattern {
+            continue;
+        }
+        if is_name && quote.is_none() {
             let before = code[..at].trim_end();
             let after = code[at + name.len()..].trim_start();
             let object = before
@@ -496,6 +502,7 @@ fn members_in(code: &str, name: &str) -> Vec<(usize, bool)> {
         match (quote, c) {
             (Some(own), _) if own == c => quote = None,
             (None, '"' | '\'') => quote = Some(c),
+            (None, '/') => pattern = angular_pattern_end(code, at).unwrap_or_default(),
             (None, '(' | '[' | '{') => open.push(c),
             (None, ')' | ']' | '}') => {
                 open.pop();

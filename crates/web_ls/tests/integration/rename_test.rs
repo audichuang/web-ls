@@ -860,6 +860,15 @@ fn members_in_the_bindings_of_the_host() {
         assert!(changed[0].contains("'[id]': 'other'"), "{changed:?}");
         assert!(changed[1].contains("('open', ['$event', 'other'])"), "{changed:?}");
     }
+    // A regular expression is not code, and a quote in it opens no string.
+    let host = "host: { '[id]': '/my-open/.test(x) && open', '[title]': '/\"/.test(x) ? open : x / open / 2' }";
+    assert_eq!(
+        run(host, "op/*|*/en = 1; x: any").unwrap(),
+        [
+            "a.ts: @Directive({ selector: '[appA]', host: { '[id]': '/my-open/.test(x) && other', '[title]': '/\"/.test(x) ? other : x / other / 2' } })",
+            "a.ts: export class A { other = 1; x: any }",
+        ]
+    );
     // What is not plain text is not read.
     for value in ["'a(\\'x\\', open)'", "'(open) => open'", "'open' + 'x'"] {
         let refused = run(&format!("host: {{ '[id]': {value} }}"), "op/*|*/en = 1").unwrap_err();
