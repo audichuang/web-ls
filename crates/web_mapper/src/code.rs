@@ -61,13 +61,23 @@ fn names(text: &str) -> impl Iterator<Item = &str> {
 #[derive(Clone, Debug)]
 pub enum Piece {
     Text(String),
-    Source { text: String, span: Span, kind: Kind, features: Feature },
+    Source {
+        text: String,
+        span: Span,
+        kind: Kind,
+        features: Feature,
+    },
+    /// See `Code::argument`.
+    Argument {
+        text: String,
+        at: u32,
+    },
 }
 
 impl Piece {
     fn text(&self) -> &str {
         match self {
-            Piece::Text(text) | Piece::Source { text, .. } => text,
+            Piece::Text(text) | Piece::Source { text, .. } | Piece::Argument { text, .. } => text,
         }
     }
 }
@@ -154,7 +164,16 @@ impl Code {
             Piece::Source { text, span, kind, features } => {
                 self.mapped(text, *span, *kind, *features);
             }
+            Piece::Argument { text, at } => self.argument(text, *at),
         }
+    }
+
+    /// What opens an argument whose own problems are not shown, but the name of its parameter is.
+    pub fn argument(&mut self, text: &str, at: u32) {
+        let start = self.len();
+        self.mapped(text, Span { start: at, end: at }, Kind::ATOM, Feature::InlayHints);
+        // What comes next can open something, too.
+        self.unchecked.push(start..self.len() - 1);
     }
 
     /// The source range of generated text inside one copied segment.
@@ -166,6 +185,17 @@ impl Code {
         }
         let to_source = |position: u32| segment.original_start + (position - segment.virtual_start);
         Some((Span { start: to_source(start), end: to_source(end) }, segment.features))
+    }
+
+    /// Where `start..end`, which is at an edge of something that has a source, is in it.
+    #[must_use]
+    pub fn edge_of(&self, start: u32, end: u32) -> Option<Span> {
+        if let Some((span, _)) = self.source_of(start, end) {
+            return Some(span);
+        }
+        let index = self.segments.partition_point(|segment| segment.virtual_end < end);
+        let segment = self.segments.get(index).filter(|segment| segment.virtual_start <= start)?;
+        Some(Span { start: segment.original_start, end: segment.original_end })
     }
 
     /// Leaves out the declarations at the start, one on each line up to `end`, that nothing uses: the checker looks at
@@ -287,7 +317,7 @@ impl Code {
             at - old + new
         };
         let unchecked = self.unchecked.iter();
-        result.unchecked = unchecked.map(|range| moved(range.start)..moved(range.end)).collect();
+        result.unchecked.extend(unchecked.map(|range| moved(range.start)..moved(range.end)));
         result
     }
 
