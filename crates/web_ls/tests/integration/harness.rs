@@ -277,11 +277,6 @@ impl Project {
         );
     }
 
-    /// Writes a file on disk without a word to the server.
-    pub fn write_unnoticed(&self, name: &str, text: &str) {
-        self.fs.write_file(&format!("/p/{name}"), text).expect("the file can change");
-    }
-
     /// Writes a file on disk in a new directory. Editors report only the directory.
     pub fn create_in(&self, directory: &str, name: &str, text: &str) {
         let directory = format!("/p/{directory}");
@@ -295,8 +290,13 @@ impl Project {
         );
     }
 
-    /// Opens another script as it is on disk, then changes it without saving.
-    pub fn edit_script(&self, name: &str, text: &str) {
+    /// Writes a file on disk without a word to the server.
+    pub fn write_unnoticed(&self, name: &str, text: &str) {
+        self.fs.write_file(&format!("/p/{name}"), text).expect("the file can change");
+    }
+
+    /// Opens a script as it is on disk.
+    pub fn open_script(&self, name: &str) {
         let uri = DocumentUri(format!("file:///p/{name}"));
         self.client.send_notification(
             lsproto::TEXT_DOCUMENT_DID_OPEN_INFO,
@@ -309,6 +309,21 @@ impl Project {
                 },
             },
         );
+    }
+
+    pub fn close_script(&self, name: &str) {
+        let uri = DocumentUri(format!("file:///p/{name}"));
+        self.client.send_notification(
+            lsproto::TEXT_DOCUMENT_DID_CLOSE_INFO,
+            lsproto::DidCloseTextDocumentParams {
+                text_document: lsproto::TextDocumentIdentifier { uri },
+            },
+        );
+    }
+
+    /// Opens another script as it is on disk, then changes it without saving.
+    pub fn edit_script(&self, name: &str, text: &str) {
+        self.open_script(name);
         self.replace_script(name, text);
     }
 

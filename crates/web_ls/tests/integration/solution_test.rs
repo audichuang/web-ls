@@ -42,25 +42,120 @@ fn references(project: &Project) -> Vec<String> {
     project.show(response.locations)
 }
 
+/// For files that the harness does not know. Once for each place.
+fn files_with_references(project: &Project) -> Vec<String> {
+    let response: lsproto::ReferencesResponse = project
+        .typed(Method::TEXT_DOCUMENT_REFERENCES, r#","context":{"includeDeclaration":true}"#);
+    let places = response.locations.unwrap_or_default();
+    places.iter().map(|place| place.uri.file_name().replacen("/p/", "", 1)).collect()
+}
+
 const IN_APP: [&str; 3] =
     ["src/main.ts:1:Shared", "src/main.ts:2:Shared", "src/shared.ts:1:Shared"];
 
+fn references_reach_tests(solution: &str) {
+    let project = project(solution, APP, SPEC);
+    let mut everywhere = IN_APP.to_vec();
+    everywhere.extend(["src/shared.spec.ts:1:Shared", "src/shared.spec.ts:2:Shared"]);
+    everywhere.sort_unstable();
+    assert_eq!(references(&project), everywhere);
+    // The other projects are loaded now.
+    assert_eq!(references(&project), everywhere);
+    project.close();
+}
+
+fn rename_reaches_tests(solution: &str) {
+    let project = project(solution, APP, SPEC);
+    let rename: lsproto::RenameResponse =
+        project.typed(Method::TEXT_DOCUMENT_RENAME, r#","newName":"Common""#);
+    let renamed = project.apply(rename.workspace_edit.unwrap());
+    let names: Vec<&str> = renamed.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["src/main.ts", "src/shared.spec.ts", "src/shared.ts"]);
+    assert!(renamed.iter().all(|(_, text)| !text.contains("Shared")));
+    project.close();
+}
+
 #[test]
-fn references_and_rename_reach_tests_that_are_not_open() {
+fn references_with_a_config_for_the_editor() {
+    references_reach_tests(&solutions()[0]);
+}
+
+#[test]
+fn references_without_a_config_for_the_editor() {
+    references_reach_tests(&solutions()[1]);
+}
+
+#[test]
+fn rename_with_a_config_for_the_editor() {
+    rename_reaches_tests(&solutions()[0]);
+}
+
+#[test]
+fn rename_without_a_config_for_the_editor() {
+    rename_reaches_tests(&solutions()[1]);
+}
+
+/// A config that was read before the search would not have the new file, of which the server was not told.
+#[test]
+fn only_a_search_loads_the_other_configs() {
     for solution in solutions() {
-        let project = project(&solution, APP, SPEC);
-        let mut everywhere = IN_APP.to_vec();
-        everywhere.extend(["src/shared.spec.ts:1:Shared", "src/shared.spec.ts:2:Shared"]);
-        everywhere.sort_unstable();
-        assert_eq!(references(&project), everywhere);
-        // The other projects are loaded now.
-        assert_eq!(references(&project), everywhere);
-        let rename: lsproto::RenameResponse =
-            project.typed(Method::TEXT_DOCUMENT_RENAME, r#","newName":"Common""#);
-        let renamed = project.apply(rename.workspace_edit.unwrap());
-        let names: Vec<&str> = renamed.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, ["src/main.ts", "src/shared.spec.ts", "src/shared.ts"]);
-        assert!(renamed.iter().all(|(_, text)| !text.contains("Shared")));
+        let mut project = project(&solution, APP, SPEC);
+        project.visit("src/shared.ts");
+        project.edit_script("src/main.ts", "import { Shared } from './shared';\nShared;\n");
+        project.type_text("Typed");
+        for method in [
+            Method::TEXT_DOCUMENT_COMPLETION,
+            Method::TEXT_DOCUMENT_DIAGNOSTIC,
+            Method::TEXT_DOCUMENT_DOCUMENT_SYMBOL,
+            Method::TEXT_DOCUMENT_DEFINITION,
+        ] {
+            project.request(method, "").unwrap();
+        }
+        project.write_unnoticed("src/new.spec.ts", "import { TypedShared } from './shared';\n");
+        let found = files_with_references(&project);
+        assert!(found.contains(&"src/new.spec.ts".to_string()), "{found:?}");
+        project.close();
+    }
+}
+
+/// As above, only a config that is read again has the new file.
+#[test]
+fn the_other_configs_are_unloaded_with_the_last_file_that_needs_them() {
+    for solution in solutions() {
+        let project = Project::new(&[
+            ("tsconfig.json", &solution),
+            ("tsconfig.app.json", APP),
+            ("tsconfig.spec.json", SPEC),
+            ("tsconfig.editor.json", EDITOR),
+            ("src/main.ts", "import './shared';\n"),
+            ("src/shared.ts", "export class /*|*/Shared {}\n"),
+            ("src/old.spec.ts", "import { Shared } from './shared';\n"),
+            ("elsewhere/tsconfig.json", r#"{"compilerOptions":{"noLib":true}}"#),
+            ("elsewhere/a.ts", "export {};\n"),
+            ("elsewhere/b.ts", "export {};\n"),
+        ]);
+        let old = ["src/old.spec.ts", "src/shared.ts"];
+        let found = || {
+            let mut found = files_with_references(&project);
+            found.sort();
+            found
+        };
+        assert_eq!(found(), old);
+        project.write_unnoticed("src/new.spec.ts", "import { Shared } from './shared';\n");
+        // What is not needed is unloaded when a file is opened.
+        project.open_script("src/main.ts");
+        project.close_script("src/shared.ts");
+        project.open_script("elsewhere/a.ts");
+        project.visit("elsewhere/a.ts");
+        project.open_script("src/shared.ts");
+        assert_eq!(found(), old);
+
+        project.close_script("src/shared.ts");
+        project.close_script("src/main.ts");
+        project.open_script("elsewhere/b.ts");
+        project.visit("elsewhere/b.ts");
+        project.open_script("src/shared.ts");
+        assert_eq!(found(), ["src/new.spec.ts", "src/old.spec.ts", "src/shared.ts"]);
         project.close();
     }
 }
@@ -141,9 +236,7 @@ fn tests_that_are_added_later_are_found() {
     let project = project(&nx, APP, SPEC);
     let found = references(&project).len();
     project.change_on_disk("src/new.spec.ts", Some("import { Shared } from './shared';\n"));
-    let response: lsproto::ReferencesResponse = project
-        .typed(Method::TEXT_DOCUMENT_REFERENCES, r#","context":{"includeDeclaration":true}"#);
-    assert_eq!(response.locations.unwrap().len(), found + 1);
+    assert_eq!(files_with_references(&project).len(), found + 1);
     project.close();
 }
 
@@ -416,26 +509,6 @@ fn a_module_of_a_referenced_project() {
     project.close();
 }
 
-/// Another project is asked at the definition, and a package may rename its own names.
-#[test]
-fn a_name_of_a_package_is_not_renamed() {
-    let project = Project::new(&[
-        ("tsconfig.json", &solutions()[0]),
-        ("tsconfig.app.json", APP),
-        ("tsconfig.spec.json", SPEC),
-        ("tsconfig.editor.json", EDITOR),
-        ("src/main.ts", "import { Shared } from 'pkg';\nnew Shared()./*|*/size;\n"),
-        ("src/main.spec.ts", "import { Shared } from 'pkg';\nnew Shared().size;\n"),
-        ("node_modules/pkg/package.json", r#"{"name":"pkg","types":"index.d.ts"}"#),
-        ("node_modules/pkg/index.d.ts", "export declare class Shared {\n  size: number;\n}\n"),
-    ]);
-    for _ in 0..2 {
-        let refused = project.request(Method::TEXT_DOCUMENT_RENAME, r#","newName":"common""#);
-        assert!(refused.is_err_and(|message| message.contains("'node_modules' folder")));
-    }
-    project.close();
-}
-
 /// Several names of one `export` have the same range around them.
 #[test]
 fn implementations_in_one_statement_are_all_kept() {
@@ -466,6 +539,26 @@ fn implementations_in_one_statement_are_all_kept() {
     // Now the project of the test has the file, too.
     project.edit_script("src/main.spec.ts", "import './main';\n");
     assert_eq!(implementations(), alone);
+    project.close();
+}
+
+/// Another project is asked at the definition, and a package may rename its own names.
+#[test]
+fn a_name_of_a_package_is_not_renamed() {
+    let project = Project::new(&[
+        ("tsconfig.json", &solutions()[0]),
+        ("tsconfig.app.json", APP),
+        ("tsconfig.spec.json", SPEC),
+        ("tsconfig.editor.json", EDITOR),
+        ("src/main.ts", "import { Shared } from 'pkg';\nnew Shared()./*|*/size;\n"),
+        ("src/main.spec.ts", "import { Shared } from 'pkg';\nnew Shared().size;\n"),
+        ("node_modules/pkg/package.json", r#"{"name":"pkg","types":"index.d.ts"}"#),
+        ("node_modules/pkg/index.d.ts", "export declare class Shared {\n  size: number;\n}\n"),
+    ]);
+    for _ in 0..2 {
+        let refused = project.request(Method::TEXT_DOCUMENT_RENAME, r#","newName":"common""#);
+        assert!(refused.is_err_and(|message| message.contains("'node_modules' folder")));
+    }
     project.close();
 }
 

@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use tsrs_lsproto::{self as lsproto, Method};
+use tsrs_lsproto::{Method, Value};
 
 use crate::harness::Project;
 
@@ -18,9 +18,11 @@ fn assert_few_searches(files: &[(&str, &str)], references: usize) {
     let project = Project::new(files);
     let timed = |method, extra, expected| {
         let start = Instant::now();
-        let found: lsproto::Value = project.request(method, extra).expect("the request failed");
+        let Ok(Value::Array(found)) = project.request(method, extra) else {
+            panic!("no list");
+        };
         let time = start.elapsed();
-        assert!(matches!(found, lsproto::Value::Array(all) if all.len() == expected));
+        assert_eq!(found.len(), expected);
         time
     };
     let (mut one_search, mut all_searches) = (Duration::MAX, Duration::MAX);
