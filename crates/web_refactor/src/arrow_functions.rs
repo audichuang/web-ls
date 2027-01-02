@@ -47,7 +47,7 @@ pub fn to_named_function(selection: &Selection, token: P<Node>) -> Conversion {
             && node.text() == name.text()
             && ast::is_write_access(node)
             && node.parent() != Some(declaration)
-            && !is_declaration_name(node);
+            && (!is_declaration_name(node) || ast::is_assignment_target(node));
     });
     let program = selection.ls.get_program();
     let mut checker = program.get_type_checker_for_file(selection.ctx, file);

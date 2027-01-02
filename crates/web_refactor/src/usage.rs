@@ -58,19 +58,23 @@ impl Problem<'_> {
             .iter()
             .map(|parameter| uses_of(parameter.name().filter(|_| parameter.type_node().is_none())));
         let uses: Vec<_> = uses.collect();
-        let types: Vec<Annotation> = {
-            let program = selection.ls.get_program();
-            let mut checker = program.get_type_checker_for_file(selection.ctx, file);
+        let infer = |checker: &mut Checker| -> Option<Vec<Annotation>> {
             let calls = if is_setter {
                 let values = calls.iter().filter_map(|&name| assigned_value(name));
                 values.map(|value| vec![checker.get_type_at_location(value)]).collect()
             } else {
-                arguments(&mut checker, &calls)?
+                arguments(checker, &calls)?
             };
             let has_this = ast::is_this_parameter(parameters[0]);
             let mut annotations = Vec::new();
             for (index, (&parameter, uses)) in parameters.iter().zip(&uses).enumerate() {
                 if parameter.type_node().is_some() || parameter.initializer().is_some() {
+                    continue;
+                }
+                // A pattern has no name for a comment.
+                if !is_script_with_types(file)
+                    && parameter.name().is_some_and(|name| name.kind() != Kind::Identifier)
+                {
                     continue;
                 }
                 // What it is called with would be part of its type.
@@ -100,7 +104,7 @@ impl Problem<'_> {
                 let needed: Vec<_> = if is_rest {
                     Vec::new()
                 } else {
-                    uses.iter().filter_map(|&node| type_of_use(&mut checker, node)).collect()
+                    uses.iter().filter_map(|&node| type_of_use(checker, node)).collect()
                 };
                 // `"a"` stays one where a use takes only some strings.
                 for kind in &mut types {
@@ -113,11 +117,13 @@ impl Problem<'_> {
                 }
                 let passed = types.clone();
                 types.extend(needed);
-                if let Some(kind) = combined(&mut checker, types)
+                if let Some(kind) = combined(checker, types)
                     && passed.iter().all(|&own| checker.is_type_assignable_to_exported(own, kind))
-                    && let Some(kind) = printed(selection, &mut checker, kind, function)
+                    && let Some(kind) = printed(selection, checker, kind, function)
                     // No import has such a path.
                     && !kind.contains("/node_modules/")
+                    // It would end the comment in JavaScript.
+                    && (is_script_with_types(file) || !kind.contains("*/"))
                 {
                     let kind = match is_rest {
                         true if kind.contains(' ') => format!("({kind})[]"),
@@ -127,7 +133,18 @@ impl Problem<'_> {
                     annotations.push((parameter, kind, is_optional && !is_rest));
                 }
             }
-            annotations
+            Some(annotations)
+        };
+        // Questions about a file that the checker of its errors did not check yet would add errors to it.
+        let is_elsewhere = |&name: &P<Node>| {
+            (is_setter || call_of(name).is_some())
+                && ast::get_source_file_of_node(name).is_none_or(|other| other != file)
+        };
+        let types = if calls.iter().any(is_elsewhere) {
+            let program = selection.ls.get_program();
+            infer(&mut program.get_type_checker_for_file(selection.ctx, file))?
+        } else {
+            infer(&mut *selection.checker_of_types()?)?
         };
         if !types.iter().any(|&(annotated, ..)| annotated == parameter) {
             return None;
@@ -152,7 +169,7 @@ impl Problem<'_> {
                     edits.push(Edit::insert(start, open));
                 }
                 edits.push(Edit::insert(end, format!(": {kind}{close}")));
-            } else if parameter.name().is_some_and(|name| name.kind() == Kind::Identifier) {
+            } else {
                 edits.push(Edit::insert(start, format!("{open}/** @type {{{kind}}} */ ")));
                 if needs_parentheses {
                     edits.push(Edit::insert(end, close));
@@ -163,28 +180,58 @@ impl Problem<'_> {
     }
 }
 
-/// The `@param` tags of a function in JavaScript, added to its comment if it has one.
+/// The `@param` tags of a function in JavaScript, added to its comment if it has one. A tag without a type gets it.
 fn documented(function: P<Node>, file: P<SourceFile>, types: &[Annotation]) -> Option<Edit> {
     let text = file.text();
     let start = start_of(function, file);
     let new_line = format!("{}{}", new_line_of(text), indentation_at(text, start));
-    let mut tags = String::new();
-    for (parameter, kind, is_optional) in types {
-        let name = parameter.name().filter(|name| name.kind() == Kind::Identifier)?.text();
-        let name = if *is_optional { format!("[{name}]") } else { name.to_string() };
-        let _ = write!(tags, "{new_line} * @param {{{kind}}} {name}");
-    }
     let comments = tsrs_scanner::get_token_pos_of_node(function, file, true);
     let above = text[comments as usize..start as usize].trim_end();
-    let Some(open) = above.rfind("/**") else {
+    let open = above.rfind("/**").map(|open| comments + open as u32);
+    let known = function.jsdoc(Some(file.get())).last().and_then(|comment| comment.as_jsdoc().tags);
+    let mut tags = String::new();
+    let mut insertions = Vec::new();
+    for (parameter, kind, is_optional) in types {
+        let name = parameter.name()?.text();
+        let tag = known.iter().flat_map(|tags| tags.nodes()).find(|tag| {
+            tag.kind() == Kind::JSDocParameterTag && {
+                let tag = tag.as_jsdoc_parameter_or_property_tag();
+                tag.type_expression.is_none()
+                    && tag.name().kind() == Kind::Identifier
+                    && tag.name().text() == name
+            }
+        });
+        let (before, after) = if *is_optional { ("[", "]") } else { ("", "") };
+        let Some(tag) = tag else {
+            let _ = write!(tags, "{new_line} * @param {{{kind}}} {before}{name}{after}");
+            continue;
+        };
+        let known = tag.as_jsdoc_parameter_or_property_tag();
+        let place = start_of(known.name(), file);
+        if known.is_bracketed {
+            let bracket = text[start_of(*tag, file) as usize..place as usize].rfind('[')? as u32;
+            insertions.push((start_of(*tag, file) + bracket, format!("{{{kind}}} ")));
+        } else {
+            insertions.push((place, format!("{{{kind}}} {before}")));
+            insertions.push((place + name.len() as u32, after.to_string()));
+        }
+    }
+    let Some(open) = open else {
         return Some(Edit::insert(start, format!("/**{tags}{new_line} */{new_line}")));
     };
-    let content = above[open + 3..].strip_suffix("*/")?;
-    let open = comments + open as u32;
-    let end = open + 3 + content.trim_end().len() as u32;
+    let mut content =
+        text[open as usize + 3..comments as usize + above.len()].strip_suffix("*/")?.to_string();
     let close = open + 5 + content.len() as u32;
+    insertions.sort_by_key(|&(place, _)| place);
+    for (place, written) in insertions.iter().rev() {
+        content.insert_str(place.checked_sub(open + 3)? as usize, written);
+    }
+    if tags.is_empty() {
+        return Some(Edit::replace(open, close, format!("/**{content}*/")));
+    }
     if line_start(text, close) > open {
-        return Some(Edit::replace(end, close, format!("{tags}{new_line} */")));
+        let content = content.trim_end();
+        return Some(Edit::replace(open, close, format!("/**{content}{tags}{new_line} */")));
     }
     let content = content.trim();
     let content =
@@ -203,23 +250,31 @@ fn assigned_value(name: P<Node>) -> Option<P<Node>> {
 /// The types of the arguments of each call of a function. None if one spreads a list, whose length is not known.
 fn arguments(checker: &mut Checker, references: &[P<Node>]) -> Option<Vec<Vec<P<Type>>>> {
     let mut calls = Vec::new();
-    for &reference in references {
-        let callee = match reference.parent() {
-            Some(parent) if ast::is_right_side_of_property_access(reference) => parent,
-            _ => reference,
-        };
-        if let Some(call) = callee.parent()
-            && matches!(call.kind(), Kind::CallExpression | Kind::NewExpression)
-            && call.expression() == Some(callee)
-        {
-            if call.arguments().iter().any(|argument| argument.kind() == Kind::SpreadElement) {
-                return None;
-            }
-            let arguments = call.arguments().iter();
-            calls.push(arguments.map(|&argument| checker.get_type_at_location(argument)).collect());
+    for call in references.iter().filter_map(|&reference| call_of(reference)) {
+        if call.arguments().iter().any(|argument| argument.kind() == Kind::SpreadElement) {
+            return None;
         }
+        let arguments = call.arguments().iter();
+        calls.push(arguments.map(|&argument| checker.get_type_at_location(argument)).collect());
     }
     Some(calls)
+}
+
+/// The call of the function that is named here, as in `a.f()` and `(f)()`.
+fn call_of(reference: P<Node>) -> Option<P<Node>> {
+    let mut callee = reference;
+    if ast::is_right_side_of_property_access(reference) {
+        callee = reference.parent()?;
+    }
+    while let Some(outer) = callee.parent().filter(|outer| {
+        matches!(outer.kind(), Kind::ParenthesizedExpression | Kind::NonNullExpression)
+    }) {
+        callee = outer;
+    }
+    callee.parent().filter(|call| {
+        matches!(call.kind(), Kind::CallExpression | Kind::NewExpression)
+            && call.expression() == Some(callee)
+    })
 }
 
 /// What a place that reads or writes a parameter takes or gives it.

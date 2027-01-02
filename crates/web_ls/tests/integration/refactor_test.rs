@@ -1,4 +1,4 @@
-use tsrs_lsproto::Method;
+use tsrs_lsproto::{Json, Method};
 
 use crate::harness::Project;
 
@@ -170,6 +170,12 @@ fn extract_function() {
                 "class A {\n  n = 1;\n  m() {\n    this.extracted();\n  }\n\n  private extracted() {\n    log(this.n);\n  }\n}\n",
             ),
         ),
+        (
+            "function f() {\n  if (a) {\n    /*<*/log(\"b\\\n      c\");/*>*/\n  }\n}\n",
+            Some(
+                "function f() {\n  if (a) {\n    extracted();\n  }\n}\n\nfunction extracted() {\n  log(\"b\\\n      c\");\n}\n",
+            ),
+        ),
         // Control flow or types that a call cannot express.
         ("function f(a: number) {\n  /*<*/if (a) return 1;/*>*/\n  return 2;\n}\n", None),
         ("for (;;) {\n  /*<*/break;/*>*/\n}\n", None),
@@ -224,6 +230,11 @@ fn conversions() {
             Some("f((a) => { return a; });\n"),
         ),
         ("Convert to arrow", "f(func/*|*/tion () { return this; });\n", None),
+        (
+            "Convert to arrow",
+            "f(func/*|*/tion () { return import.meta; });\n",
+            Some("f(() => { return import.meta; });\n"),
+        ),
         ("Convert to arrow", "f(func/*|*/tion* () {});\n", None),
         ("Add braces", "i/*|*/f (a) b();\n", Some("if (a) {\n  b();\n}\n")),
     ] {
@@ -263,6 +274,14 @@ fn remove_parameter_updates_calls() {
         "function f(unu/*|*/sed: number) {}\nf(g());\n",
         "function f(unu/*|*/sed: number) {}\n[1].forEach(f);\n",
         "function f(unu/*|*/sed: number) {}\nf(...args);\n",
+        "class A { m = (unu/*|*/sed: number) => 1; }\nclass B { m = (a: number) => a; }\nfunction run(either: A | B) { either.m(1); }\n",
+        "@C({ host: { '(a)': 'm(1)' } })\nclass A { m = (unu/*|*/sed: number) => 1; }\n",
+        "const A = class { constructor(unu/*|*/sed: number) {} };\nnew A(1);\n",
+        "class A { static a = new this(1); constructor(unu/*|*/sed: number) {} }\nnew A(1);\n",
+        "class A { constructor(unu/*|*/sed: number) {} }\nclass B extends A {}\nconst Make = B;\nnew Make(1);\n",
+        "class A { constructor(unu/*|*/sed: number) {} }\nclass X { constructor(x: number) {} }\nclass B extends A { constructor() { super(1); class Y extends X { constructor() { super(3); } } } }\n",
+        "class A { m(unu/*|*/sed: number) {} }\nclass B { m(a: number) {} }\nfunction run(either: A | B) { either.m(1); }\n",
+        "export function f(unu/*|*/sed: number) {}\nconst { f: g } = require('./a');\nconst own = require('./a').f(1);\n",
     ] {
         assert_eq!(
             refactor("a.ts", source, "refactor.rewrite", "Remove parameter"),
@@ -886,6 +905,98 @@ fn missing_imports() {
         )]
     );
 }
+
+/// The actions of `kind` for `selected` and the errors of the file, first in a new program and then after other
+/// requests for `earlier`.
+fn before_and_after(source: &str, earlier: &str, kind: &str, selected: &str) -> [String; 2] {
+    let source = format!("/*|*/{source}");
+    [false, true].map(|asks_earlier| {
+        let mut project =
+            Project::new(&[("lib.ts", "export const value = 1;\n"), ("a.ts", source.as_str())]);
+        if asks_earlier {
+            project.select(earlier);
+            project.request(Method::TEXT_DOCUMENT_HOVER, "").unwrap();
+            project.code_actions("refactor.extract", "[]");
+        }
+        project.select(selected);
+        let mut problems = "[]".to_string();
+        if kind == "quickfix" {
+            let report: tsrs_lsproto::RelatedFullDocumentDiagnosticReport =
+                project.typed(Method::TEXT_DOCUMENT_DIAGNOSTIC, "");
+            problems = tsrs_core::json::marshal(&report.items.to_json()).unwrap();
+        }
+        let actions: Vec<(String, Vec<(String, String)>)> = project
+            .code_actions(kind, &problems)
+            .into_iter()
+            .map(|action| (action.title, project.apply(action.edit.unwrap())))
+            .collect();
+        let errors = project.request(Method::TEXT_DOCUMENT_DIAGNOSTIC, "").unwrap();
+        project.close();
+        format!("{actions:?}\n{errors:?}")
+    })
+}
+
+#[test]
+fn earlier_requests_add_no_missing_import() {
+    // A decorator is not valid here, and the check of the file does not visit its name.
+    let source = "function f(@value: number) {}\n";
+    let [before, after] = before_and_after(source, "value", "source.addMissingImports", "f");
+    assert_eq!(before, after);
+}
+
+#[test]
+fn refactorings_change_no_diagnostic() {
+    for (source, selected) in [
+        // Nor does it visit the module's name without its first quote.
+        ("import { foo } from ./a';\nfoo();\n", "a"),
+        // The hint that nothing reads `x` stays.
+        ("function f() {\n  let x = 0;\n  x = 1;\n  return 2 + 3;\n}\n", "2 + 3"),
+    ] {
+        let [before, after] = before_and_after(source, selected, "refactor.extract", "f");
+        assert_eq!(before, after, "{source}");
+    }
+}
+
+#[test]
+fn errors_stay_the_same_when_asked_again() {
+    let source = "/*|*/function f(a?: { b: number }) { a.b; a(); if (a.b) {} }\n";
+    let project = Project::new(&[("a.ts", source)]);
+    let ask = || project.request(Method::TEXT_DOCUMENT_DIAGNOSTIC, "").unwrap();
+    let first = ask();
+    assert_eq!(ask(), first);
+    project.close();
+}
+
+#[test]
+fn earlier_requests_change_no_type() {
+    for (source, earlier, selected) in [
+        ("const name = 1\nconst name1 = a.name\n(name1)\n", "name1)", "a.name\n(name1)"),
+        ("const a = b + 1(a * 2, a);\n", "a * 2", "a"),
+    ] {
+        let [before, after] = before_and_after(source, earlier, "refactor.extract", selected);
+        assert_eq!(before, after, "{source}");
+    }
+}
+
+#[test]
+fn earlier_requests_change_no_type_of_parameters() {
+    let cycle = "const a = h((e) => a * e, 1);\n\
+        function h<T>(c: (e: T) => T, d: T) { return [c(d), d]; }\n";
+    for (kind, source, selected) in [
+        ("quickfix", "function f(q) { }\nf(() => a);\n", "q) {"),
+        ("refactor.rewrite", "function f(x = a) { x; }\n", "x = a"),
+        (
+            "refactor.rewrite",
+            "function f(b: string): any;\nfunction f(c: number): any;\n\
+            function f(...args) { return a; }\n",
+            "f(b",
+        ),
+    ] {
+        let [before, after] =
+            before_and_after(&format!("{cycle}{source}"), "a * e", kind, selected);
+        assert_eq!(before, after, "{source}");
+    }
+}
 #[test]
 fn arrow_to_named_function() {
     for (source, expected) in [
@@ -958,6 +1069,7 @@ fn arrow_to_named_function() {
         ("const /*|*/f = /* c */ () => 1;\n", None),
         ("const f = (a: number) => { /*|*/a; };\n", None),
         ("for (const /*|*/f = () => 1; ;) {}\n", None),
+        ("let /*|*/f = () => 1;\n({ f } = { f: () => 2 });\n", None),
     ] {
         assert_eq!(
             refactor("a.ts", source, "refactor.rewrite", "Convert to named function").as_deref(),
@@ -1197,6 +1309,25 @@ fn parameters_to_object() {
             None,
         ),
         ("function f(/*|*/a: number, b: string) {}\ntype P = Parameters<typeof f>;\n", None),
+        ("const key = \"sum\";\nclass C { [key](/*|*/a: number, b: number) {} }\n", None),
+        (
+            "class A { constructor(/*|*/a: number, b: number) {} }\nclass X { constructor(x: number, y: number) {} }\nclass B extends A { constructor() { super(1, 2); class Y extends X { constructor() { super(3, 4); } } } }\n",
+            None,
+        ),
+        (
+            "class A { constructor(/*|*/a: number, b: number) {} }\nclass B extends A {}\nconst Make = B;\nnew Make(1, 2);\n",
+            None,
+        ),
+        (
+            "class A extends B { constructor(/*|*/a: number, b: number) { super(1, 2); } }\nclass B extends A {}\n",
+            Some(
+                "class A extends B { constructor({ a, b }: { a: number; b: number; }) { super({ a: 1, b: 2 }); } }\nclass B extends A {}\n",
+            ),
+        ),
+        (
+            "class A { m(/*|*/a: number, b: number) {} }\nclass B { m(a: number, b: number) {} }\nfunction run(either: A | B) { either.m(3, 1); }\n",
+            None,
+        ),
     ] {
         assert_eq!(
             refactor("a.ts", source, "refactor.rewrite", PARAMETER_OBJECT).as_deref(),
@@ -1431,6 +1562,50 @@ fn parameters_to_object_in_template() {
 }
 
 #[test]
+fn parameters_of_what_the_host_calls() {
+    let core = "export declare function Component(options: any): (target: any) => any\n\
+        export declare function HostListener(name: string, values?: string[]): any\n";
+    let import = "import { Component, HostListener as On } from '@angular/core'\n";
+    let method = "export class User { save(/*|*/a: number, b: string) {} }\n";
+    let is_offered = |user: &str, other: &str| {
+        let (user, other) = (format!("{import}{user}"), format!("{import}{other}"));
+        let files = [
+            ("package.json", r#"{"dependencies":{"@angular/core":"^20.0.0"}}"#),
+            ("node_modules/@angular/core/index.d.ts", core),
+            ("user.ts", user.as_str()),
+            ("other.ts", other.as_str()),
+        ];
+        [PARAMETER_OBJECT, "Remove parameter"]
+            .map(|title| refactor_files(&files, "refactor.rewrite", title).is_some())
+    };
+    for (options, expected) in [
+        ("host: { '(click)': 'save(1, \"x\")' }", false),
+        ("host: { '[id]': `a ? save(1, 'x') : ${b}` }", false),
+        ("host: { '(click)': 'saved(1)' }", true),
+        ("template: \"<p class=\\\"a\\\">{{ save(1, 'x') }}</p>\"", false),
+    ] {
+        let user = format!("@Component({{ {options} }})\n{method}");
+        assert_eq!(is_offered(&user, ""), [expected; 2], "{options}");
+    }
+    for (other, expected) in [
+        (
+            "import { User } from './user'\n@Component({ template: '', host: { '(a)': 'save(1, b)' } })\nclass B extends User {}\n",
+            false,
+        ),
+        (
+            "import { User } from './user'\nclass B extends User { @On('a', ['save(1, b)']) c() {} }\n",
+            false,
+        ),
+        (
+            "@Component({ template: '', host: { '(a)': 'save(1, b)' } })\nclass B { save(a: any, b: any) {} }\n",
+            true,
+        ),
+    ] {
+        assert_eq!(is_offered(method, other), [expected; 2], "{other}");
+    }
+}
+
+#[test]
 fn removes_parameter_of_default_export() {
     for export in [
         "export default function f(a: number, /*|*/b: number) {}\n",
@@ -1571,6 +1746,10 @@ fn overloads_to_one_signature() {
         ),
         ("interface I {\n  /*|*/f(this: I, a: string): void;\n  f(a: number): void;\n}\n", None),
         (
+            "declare function /*|*/f(a: (x: string) => void): void;\ndeclare function f(a: (x: number) => void): void;\nf(x => x);\n",
+            None,
+        ),
+        (
             "declare function f(a: string): void;\nfunction g(a: string): void;\nfunction g(a: number): void;\nfunction g(a: any): void { /*|*/a; }\n",
             None,
         ),
@@ -1580,71 +1759,5 @@ fn overloads_to_one_signature() {
             expected,
             "{source}"
         );
-    }
-}
-
-/// The actions of `kind` for `selected` and the errors of the file, first in a new program and then after other
-/// requests for `earlier`.
-fn before_and_after(source: &str, earlier: &str, kind: &str, selected: &str) -> [String; 2] {
-    let source = format!("/*|*/{source}");
-    [false, true].map(|asks_earlier| {
-        let mut project =
-            Project::new(&[("lib.ts", "export const value = 1;\n"), ("a.ts", source.as_str())]);
-        if asks_earlier {
-            project.select(earlier);
-            project.request(Method::TEXT_DOCUMENT_HOVER, "").unwrap();
-            project.code_actions("refactor.extract", "[]");
-        }
-        project.select(selected);
-        let actions: Vec<(String, Vec<(String, String)>)> = project
-            .code_actions(kind, "[]")
-            .into_iter()
-            .map(|action| (action.title, project.apply(action.edit.unwrap())))
-            .collect();
-        let errors = project.request(Method::TEXT_DOCUMENT_DIAGNOSTIC, "").unwrap();
-        project.close();
-        format!("{actions:?}\n{errors:?}")
-    })
-}
-
-#[test]
-fn earlier_requests_add_no_missing_import() {
-    // A decorator is not valid here, and the check of the file does not visit its name.
-    let source = "function f(@value: number) {}\n";
-    let [before, after] = before_and_after(source, "value", "source.addMissingImports", "f");
-    assert_eq!(before, after);
-}
-
-#[test]
-fn refactorings_change_no_diagnostic() {
-    for (source, selected) in [
-        // Nor does it visit the module's name without its first quote.
-        ("import { foo } from ./a';\nfoo();\n", "a"),
-        // The hint that nothing reads `x` stays.
-        ("function f() {\n  let x = 0;\n  x = 1;\n  return 2 + 3;\n}\n", "2 + 3"),
-    ] {
-        let [before, after] = before_and_after(source, selected, "refactor.extract", "f");
-        assert_eq!(before, after, "{source}");
-    }
-}
-
-#[test]
-fn errors_stay_the_same_when_asked_again() {
-    let source = "/*|*/function f(a?: { b: number }) { a.b; a(); if (a.b) {} }\n";
-    let project = Project::new(&[("a.ts", source)]);
-    let ask = || project.request(Method::TEXT_DOCUMENT_DIAGNOSTIC, "").unwrap();
-    let first = ask();
-    assert_eq!(ask(), first);
-    project.close();
-}
-
-#[test]
-fn earlier_requests_change_no_type() {
-    for (source, earlier, selected) in [
-        ("const name = 1\nconst name1 = a.name\n(name1)\n", "name1)", "a.name\n(name1)"),
-        ("const a = b + 1(a * 2, a);\n", "a * 2", "a"),
-    ] {
-        let [before, after] = before_and_after(source, earlier, "refactor.extract", selected);
-        assert_eq!(before, after, "{source}");
     }
 }

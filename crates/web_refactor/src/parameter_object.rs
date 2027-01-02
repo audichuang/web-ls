@@ -169,8 +169,7 @@ fn written(
     if own.contains("//") || own.contains("/*") {
         return None;
     }
-    let program = selection.ls.get_program();
-    let mut checker = program.get_type_checker_for_file(selection.ctx, file);
+    let mut checker = selection.checker_of_types()?;
     let (mut pattern, mut members) = (Vec::new(), Vec::new());
     let mut is_optional = true;
     for (&parameter, name) in parameters.iter().zip(names) {

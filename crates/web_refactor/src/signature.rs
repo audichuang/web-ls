@@ -20,14 +20,10 @@ pub fn references(selection: &Selection, name: P<Node>) -> Option<Vec<P<Node>>> 
 /// As `references`, with None for each that is not a node of the program.
 pub fn reference_nodes(selection: &Selection, name: P<Node>) -> Vec<Option<P<Node>>> {
     let files = selection.ls.get_program().get_source_files();
+    let file = ast::get_source_file_of_node(name).unwrap_or(selection.file);
     selection
         .ls
-        .get_referenced_symbols_for_node_exported(
-            selection.ctx,
-            start_of(name, selection.file),
-            name,
-            files,
-        )
+        .get_referenced_symbols_for_node_exported(selection.ctx, start_of(name, file), name, files)
         .iter()
         .flat_map(|symbol| &symbol.references)
         .map(|entry| entry.node())
@@ -306,7 +302,37 @@ pub fn calls_of(selection: &Selection, function: P<Node>, name: P<Node>) -> Opti
         {
             return None;
         }
+        // The `super()` of a class inside a constructor is found, too, whatever that class extends.
+        if reference.kind() == Kind::SuperKeyword
+            && ast::find_ancestor(ast::get_containing_class(reference)?, |outer| {
+                outer.kind() == Kind::Constructor
+            })
+            .is_some()
+        {
+            return None;
+        }
         calls.push(call);
+    }
+    let member = match function.parent() {
+        Some(property) if property.kind() == Kind::PropertyDeclaration => property,
+        _ => function,
+    };
+    if matches!(member.kind(), Kind::MethodDeclaration | Kind::PropertyDeclaration) {
+        let program = selection.ls.get_program();
+        let mut checker = program.get_type_checker_for_file(selection.ctx, selection.file);
+        // A method of `A | B` is more than this one.
+        let is_other = |call: &P<Node>| {
+            let name = call.expression().and_then(|callee| callee.name());
+            name.and_then(|name| value_symbol(&mut checker, name))
+                .is_some_and(|symbol| symbol.declarations().iter().any(|&own| own != member))
+        };
+        let class = member.parent()?;
+        if calls.iter().any(is_other)
+            || name.kind() == Kind::ComputedPropertyName
+            || ast::is_class_like(class) && is_in_decorator(selection, class, name.text())
+        {
+            return None;
+        }
     }
     // `new this()` is found in static methods only.
     if function.kind() == Kind::Constructor {
@@ -321,6 +347,50 @@ pub fn calls_of(selection: &Selection, function: P<Node>, name: P<Node>) -> Opti
         }
     }
     Some(calls)
+}
+
+/// Whether a decorator of an Angular class has the name of a method of `class` in a string that is not searched for
+/// references: in `host`, in those of members such as `@HostListener()`, and in a `template` that is not one plain string.
+/// A class that extends another may have the method from `class`.
+fn is_in_decorator(selection: &Selection, class: P<Node>, name: &str) -> bool {
+    let has_name = |text: &str| {
+        text.split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '$'))
+            .any(|word| word == name)
+    };
+    let mut found = false;
+    for &file in selection.ls.get_program().get_source_files() {
+        let text = file.text();
+        if file.is_declaration_file()
+            || !text.contains(name)
+            || !["host", "HostListener", "template"].iter().any(|word| text.contains(word))
+        {
+            continue;
+        }
+        crate::walk(file.as_node(), &mut |node| {
+            let is_unknown = match node.kind() {
+                Kind::PropertyAssignment => {
+                    let key = node.name().and_then(ast::try_get_text_of_property_name);
+                    let value = node.initializer().map_or("", |value| text_of(value, file));
+                    (key.as_deref() == Some("host")
+                        || key.as_deref() == Some("template")
+                            && (value.contains('\\') || value.contains("${")))
+                        && ast::find_ancestor(node, |outer| outer.kind() == Kind::Decorator)
+                            .is_some()
+                }
+                Kind::Decorator => node.parent().is_some_and(|parent| !ast::is_class_like(parent)),
+                _ => false,
+            };
+            if !is_unknown || found {
+                return;
+            }
+            let Some(own) = ast::find_ancestor(node, ast::is_class_like) else {
+                return;
+            };
+            found = (own == class || !ast::get_extends_heritage_clause_elements(own).is_empty())
+                && has_name(text_of(node, file));
+        });
+    }
+    found
 }
 
 /// Whether a file with `require(..)` may use an export, which is not found as a reference there.
@@ -415,10 +485,40 @@ fn decides_type(checker: &mut Checker, function: P<Node>, parameter: P<Node>) ->
 
 /// Whether a class is used other than to make, extend or test an object, for its static members or as a type.
 fn is_value(selection: &Selection, class: P<Node>) -> Option<bool> {
+    let mut classes = vec![class];
+    let mut next = 0;
+    while let Some(&class) = classes.get(next) {
+        if is_value_itself(selection, class, &mut classes)? {
+            return Some(true);
+        }
+        next += 1;
+    }
+    Some(false)
+}
+
+/// Adds to `classes` those that extend `class` without a constructor: they have its constructor.
+fn is_value_itself(
+    selection: &Selection,
+    class: P<Node>,
+    classes: &mut Vec<P<Node>>,
+) -> Option<bool> {
     let name = class.name()?;
     // What a decorator registers, a list may name; it gets its arguments by their types.
     let is_registered = ast::has_decorators(class);
     let references = references(selection, name)?;
+    for &reference in &references {
+        let clause = reference.parent().and_then(|element| element.parent());
+        if let Some(own) = clause.and_then(|clause| clause.parent())
+            && ast::is_class_like(own)
+            && ast::get_extends_heritage_clause_elements(own)
+                .iter()
+                .any(|base| base.expression() == Some(reference))
+            && !own.members().iter().any(|member| member.kind() == Kind::Constructor)
+            && !classes.contains(&own)
+        {
+            classes.push(own);
+        }
+    }
     let program = selection.ls.get_program();
     let mut checker = program.get_type_checker_for_file(selection.ctx, selection.file);
     Some(references.into_iter().any(|reference| {

@@ -2,12 +2,48 @@ use tsrs_lsproto::{self as lsproto, Json, Method};
 
 use crate::harness::Project;
 
+/// A tag that only describes a parameter gets its type, as in TypeScript 6.
+#[test]
+fn infers_types_of_documented_parameters() {
+    for (source, expected) in [
+        (
+            "/** @param a the amount */\nfunction f(/*|*/a) { return a * 2; }\n",
+            "/** @param {number} a the amount */\nfunction f(a) { return a * 2; }\n",
+        ),
+        (
+            "/**\n * @param a - one\n * @returns twice\n */\nfunction f(/*|*/a, b) { return a * b; }\n",
+            "/**\n * @param {number} a - one\n * @returns twice\n * @param {number} b\n */\nfunction f(a, b) { return a * b; }\n",
+        ),
+        (
+            "/** @param a one */\nfunction f(/*|*/a, b) { return a * b; }\n",
+            "/**\n * @param {number} a one\n * @param {number} b\n */\nfunction f(a, b) { return a * b; }\n",
+        ),
+        (
+            "/**\n * @param {string} b\n * @param [a]\n */\nfunction f(/*|*/a, b) { return a * 2; }\n",
+            "/**\n * @param {string} b\n * @param {number} [a]\n */\nfunction f(a, b) { return a * 2; }\n",
+        ),
+        (
+            "/**\n * @param a\n */\nfunction f(/*|*/a) { return a; }\nf(1);\nf();\n",
+            "/**\n * @param {number | undefined} [a]\n */\nfunction f(a) { return a; }\nf(1);\nf();\n",
+        ),
+    ] {
+        let options = r#"{"compilerOptions":{"strict":true,"allowJs":true,"checkJs":true}}"#;
+        let files = [("a.js", source), ("tsconfig.json", options)];
+        assert_eq!(fix(&files, "Infer").as_deref(), Some(expected), "{source}");
+    }
+}
+
+/// The problems of the file, as an editor sends them.
+fn problems_of(project: &Project) -> String {
+    let report: lsproto::RelatedFullDocumentDiagnosticReport =
+        project.typed(Method::TEXT_DOCUMENT_DIAGNOSTIC, "");
+    tsrs_core::json::marshal(&report.items.to_json()).unwrap()
+}
+
 /// Applies the fix called \`title\` for the file's own problems.
 fn fix(files: &[(&str, &str)], title: &str) -> Option<String> {
     let project = Project::new(files);
-    let report: lsproto::RelatedFullDocumentDiagnosticReport =
-        project.typed(Method::TEXT_DOCUMENT_DIAGNOSTIC, "");
-    let diagnostics = tsrs_core::json::marshal(&report.items.to_json()).unwrap();
+    let diagnostics = problems_of(&project);
     let action = project
         .code_actions("quickfix", &diagnostics)
         .into_iter()
@@ -677,6 +713,27 @@ fn removes_unused_parameter_of_component() {
         assert!(edited.contains("save() {}"), "{edited}");
     }
 }
+/// The check of a file does not visit a decorator that is not valid there.
+#[test]
+fn inferring_types_adds_no_error_to_another_file() {
+    let errors = [false, true].map(|infers| {
+        let mut project = Project::new(&[
+            ("a.ts", "export function f(/*|*/a) { a; }\nf(1);\n"),
+            ("b.ts", "import { f } from './a';\nfunction g(@f(b) x: number) { x; }\n"),
+        ]);
+        if infers {
+            let problems = problems_of(&project);
+            let actions = project.code_actions("quickfix", &problems);
+            assert!(actions.iter().any(|action| action.title.starts_with("Infer")));
+        }
+        project.switch_to("b.ts");
+        let errors = problems_of(&project);
+        project.close();
+        errors
+    });
+    assert_eq!(errors[0], errors[1]);
+}
+
 #[test]
 fn infers_parameter_types() {
     const TITLE: &str = "Infer";
@@ -856,6 +913,19 @@ fn infers_parameter_types() {
             None,
         ),
         ("a.ts", "class C { set [\"x\"](v) { v * 2; } }\n", None),
+        ("a.js", "function f(x) { return x; }\nf({ \"*/\": 1 });\n", None),
+        (
+            "a.js",
+            "function f(a, { b }) { return a * 2; }\nf(1, { b: 2 });\n",
+            Some(
+                "/**\n * @param {number} a\n */\nfunction f(a, { b }) { return a * 2; }\nf(1, { b: 2 });\n",
+            ),
+        ),
+        (
+            "a.ts",
+            "function f(x) { return x; }\nf(1);\n(f)(\"y\");\n",
+            Some("function f(x: string | number) { return x; }\nf(1);\n(f)(\"y\");\n"),
+        ),
         ("a.ts", "function f(x) { return x; }\nf({ id: 1 });\nf(2);\n", None),
         ("a.ts", "function f(a) { return a.x + a.y.z; }\n", None),
         ("a.ts", "function f(a) { a.go(1, \"b\"); }\n", None),

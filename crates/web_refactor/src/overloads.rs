@@ -1,6 +1,7 @@
 //! One signature in place of overloads.
 
 use tsrs_ast::{self as ast, Kind, Node, SourceFile};
+use tsrs_checker::SignatureKind;
 use tsrs_core::{P, TextRange};
 use tsrs_lsproto::CodeActionKind;
 
@@ -28,9 +29,11 @@ pub fn combine_overloads(selection: &Selection) -> Option<Refactoring> {
     {
         return None;
     }
-    let program = selection.ls.get_program();
-    let mut checker = program.get_type_checker_for_file(selection.ctx, file);
-    let declarations = checker.get_symbol_of_declaration_exported(signature)?.declarations();
+    let declarations = {
+        let program = selection.ls.get_program();
+        let mut checker = program.get_type_checker_for_file(selection.ctx, file);
+        checker.get_symbol_of_declaration_exported(signature)?.declarations()
+    };
     let &last = declarations.last()?;
     let body = last.body();
     let overloads = &declarations[..declarations.len() - usize::from(body.is_some())];
@@ -51,12 +54,27 @@ pub fn combine_overloads(selection: &Selection) -> Option<Refactoring> {
     if declarations.len() < 2 || !declarations.iter().all(is_supported) {
         return None;
     }
+    let mut checker = selection.checker_of_types()?;
     let mut result_of = |declaration: P<Node>| {
         let signature = checker.get_signature_from_declaration_exported(declaration);
         checker.get_return_type_of_signature_exported(signature)
     };
     let result = result_of(last);
     if declarations.iter().any(|&declaration| result_of(declaration) != result) {
+        return None;
+    }
+    // The parameters of a callback get no types from several kinds of callbacks.
+    let mut callbacks = Vec::new();
+    for parameter in overloads.iter().flat_map(|overload| overload.parameters()) {
+        if let Some(kind) = parameter.type_node() {
+            let kind = checker.get_type_at_location(kind);
+            let kind = checker.get_non_nullable_type(kind);
+            if !checker.get_signatures_of_type(kind, SignatureKind::Call).is_empty() {
+                callbacks.push(kind);
+            }
+        }
+    }
+    if callbacks.iter().any(|&kind| kind != callbacks[0]) {
         return None;
     }
     // The body would not know its parameters any more, other than `...args`, or find another `args`.
