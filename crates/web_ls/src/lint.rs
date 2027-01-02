@@ -93,7 +93,7 @@ fn configured_rules(text: &str) -> Rules {
 }
 
 /// Blanks comments and trailing commas, which the configuration may have and JSON may not.
-fn without_comments(text: &str) -> String {
+pub fn without_comments(text: &str) -> String {
     let mut result = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     let mut in_string = false;
