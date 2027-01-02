@@ -220,14 +220,33 @@ fn fill(
 
 /// What a class without its variants generates. None if it is not one of the utilities.
 pub fn generate(base: &str, design: &Design) -> Option<Generated> {
-    if let Some(own) = design.utilities.get(base) {
-        return Some(Generated {
-            color: color_of(&own.declarations, design),
-            declarations: own.declarations.to_string(),
-            sets: Cow::Owned(own.sets.to_string()),
-            source: None,
-        });
-    }
+    let known = generate_known(base, design);
+    let Some(own) = design.utilities.get(base) else {
+        return known;
+    };
+    // Tailwind generates both.
+    let (declarations, sets) = match known {
+        Some(known) => (
+            format!("{}; {}", known.declarations, own.declarations),
+            both_sets(&known.sets, &own.sets),
+        ),
+        None => (own.declarations.to_string(), own.sets.to_string()),
+    };
+    Some(Generated {
+        color: color_of(&declarations, design),
+        declarations,
+        sets: Cow::Owned(sets),
+        source: None,
+    })
+}
+
+/// What two rules for one class set. Empty, not known, if that of one of them is not.
+pub fn both_sets(a: &str, b: &str) -> String {
+    if a.is_empty() || b.is_empty() { String::new() } else { format!("{a},{b}") }
+}
+
+/// What a class generates without the `@utility` of its whole name.
+fn generate_known(base: &str, design: &Design) -> Option<Generated> {
     if base == "container" {
         let mut declarations = "width: 100%".to_string();
         let names = design.theme.names("--breakpoint");
@@ -333,7 +352,8 @@ fn with_value(
     match (known, family::generate(family, written, modifier.as_ref(), design)) {
         (Some(mut known), Some(own)) => {
             known.declarations = format!("{}; {}", known.declarations, own.declarations);
-            known.sets = Cow::Owned(format!("{},{}", known.sets, own.sets));
+            known.color = color_of(&known.declarations, design);
+            known.sets = Cow::Owned(both_sets(&known.sets, &own.sets));
             // The better names are of Tailwind's own classes.
             known.source = None;
             Some(known)
@@ -562,8 +582,9 @@ const COLOR_PROPERTIES: &str = "accent-color caret-color color column-rule-color
 
 /// The color of declarations that set nothing else.
 pub fn color_of(declarations: &str, design: &Design) -> Option<Rgba> {
+    // A part that is not a declaration, such as `@apply`, sets something else.
     let found: Vec<(&str, &str)> =
-        declarations.split("; ").filter_map(|text| text.split_once(": ")).collect();
+        declarations.split("; ").map(|text| text.split_once(": ")).collect::<Option<_>>()?;
     let is_plain = |name: &str| !name.starts_with("--");
     let has_plain = found.iter().any(|(name, _)| is_plain(name));
     if found.iter().any(|(name, _)| is_plain(name) && !value::has_word(COLOR_PROPERTIES, name)) {

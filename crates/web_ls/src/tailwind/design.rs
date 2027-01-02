@@ -359,15 +359,25 @@ impl Reader<'_> {
                 declarations.push_str(&words.join(" ").replace("; ", ";"));
             }
         }
-        if super::value::is_deep(&declarations) {
+        // Tailwind refuses one that is empty.
+        if declarations.is_empty() || super::value::is_deep(&declarations) {
             return;
         }
         let sets = if is_plain { sets.join(",") } else { String::new() };
         let own = Own { declarations: declarations.into(), sets: sets.into() };
-        match name.strip_suffix("-*") {
-            Some(root) => self.design.families.insert(root.into(), own),
-            None => self.design.utilities.insert(name.into(), own),
-        };
+        if let Some(root) = name.strip_suffix("-*") {
+            self.design.families.insert(root.into(), own);
+        } else {
+            // What is defined twice has the declarations of both.
+            let own = match self.design.utilities.remove(name) {
+                Some(before) => Own {
+                    declarations: format!("{}; {}", before.declarations, own.declarations).into(),
+                    sets: super::class::both_sets(&before.sets, &own.sets).into(),
+                },
+                None => own,
+            };
+            self.design.utilities.insert(name.into(), own);
+        }
     }
 }
 

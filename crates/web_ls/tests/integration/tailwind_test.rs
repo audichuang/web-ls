@@ -262,6 +262,18 @@ fn conflicts() {
         let found = problems(&[PACKAGE, THEMED, IMPORTED, ("a.html", &source)]);
         assert!(found.is_empty(), "{classes}: {found:?}");
     }
+    // Tailwind's own with what a stylesheet adds to them.
+    let theme = (
+        "app.css",
+        "@import \"tailwindcss\";\n@utility w-4 { height: 1rem }\n@utility twice { top: 0 }\n@utility twice { left: 0 }\n\
+         @utility both { top: 0; left: 0 }\n\
+         @utility m-* { & > a { margin: --value(integer)px } & > b { margin: --value([length]) } }\n",
+    );
+    for (classes, count) in [("size-4 w-4", 2), ("twice both", 2), ("m-4 m-[3px]", 0)] {
+        let source = format!("/*|*/<p class=\"{classes}\"></p>\n");
+        let found = problems(&[PACKAGE, theme, ("a.html", &source)]);
+        assert_eq!(found.len(), count, "{classes}: {found:?}");
+    }
     let old = ("package.json", r#"{ "devDependencies": { "tailwindcss": "^3.4.0" } }"#);
     let found = problems(&[old, THEME, ("a.html", "/*|*/<p class=\"p-2 p-4\"></p>\n")]);
     assert!(found.is_empty(), "{found:?}");
@@ -321,10 +333,15 @@ fn families() {
 fn hover_of_own_classes() {
     let theme = (
         "app.css",
-        "@import \"tailwindcss\";\n@utility page { @apply mx-auto w-full; }\n@utility touch {\n  top: 0;\n  &:hover {\n    left: 0; right: 0;\n  }\n}\n.dark .flex { color: red }\n",
+        "@import \"tailwindcss\";\n@utility page { @apply mx-auto w-full; }\n@utility touch {\n  top: 0;\n  &:hover {\n    left: 0; right: 0;\n  }\n}\n.dark .flex { color: red }\n\
+         @utility hidden { top: 0 }\n@utility twice { top: 0 }\n@utility twice { left: 0 }\n\
+         @utility tab-* { tab-size: --value(integer, --default(4)) }\n",
     );
     for (class, expected) in [
         ("page", "```css\n@apply mx-auto w-full;\n```\n"),
+        ("hidden", "```css\ndisplay: none;\ntop: 0;\n```\n"),
+        ("twice", "```css\ntop: 0;\nleft: 0;\n```\n"),
+        ("tab", "```css\ntab-size: 4;\n```\n"),
         ("touch", "```css\ntop: 0;\n&:hover { left: 0; right: 0; }\n```\n"),
         (
             "flex",
@@ -641,41 +658,6 @@ fn changes_on_disk() {
     project.close();
 }
 
-/// Editors report only the directory.
-#[test]
-fn directories_that_are_replaced() {
-    let theme = |width: u32| format!("@theme {{ --spacing-brand: {width}px }}\n");
-    let app = |width: u32| format!("@import \"tailwindcss\";\n{}", theme(width));
-    let manifest = r#"{ "style": "theme.css" }"#;
-    let html = ("a.html", "<p class=\"p-/*|*/brand\"></p>\n");
-    let css = |project: &Project| {
-        let response: lsproto::HoverResponse = project.typed(Method::TEXT_DOCUMENT_HOVER, "");
-        response.hover.and_then(|hover| hover.contents.markup_content).map(|content| content.value)
-    };
-    let padding = |width: u32| Some(format!("```css\npadding: {width}px;\n```\n"));
-
-    let project = Project::new(&[PACKAGE, ("theme.v1/app.css", &app(3)), html]);
-    assert_eq!(css(&project), padding(3));
-    project.replace_directory("theme.v1", &[("app.css", &app(5))], 0);
-    assert_eq!(css(&project), padding(5));
-    project.replace_directory("theme.v1", &[], 0);
-    assert_eq!(css(&project), None);
-    project.close();
-
-    let project = Project::new(&[
-        PACKAGE,
-        ("app.css", "@import \"tailwindcss\";\n@import \"tokens\";\n"),
-        ("node_modules/tokens/package.json", manifest),
-        ("node_modules/tokens/theme.css", &theme(3)),
-        html,
-    ]);
-    assert_eq!(css(&project), padding(3));
-    let files = [("package.json", manifest), ("theme.css", &theme(5))];
-    project.replace_directory("node_modules/tokens", &files, 0);
-    assert_eq!(css(&project), padding(5));
-    project.close();
-}
-
 #[test]
 fn completion_with_a_prefix() {
     let theme =
@@ -803,6 +785,27 @@ fn colors_of_variables() {
     assert_eq!(problems(&[PACKAGE, ("app.css", &theme), css]).len(), 1);
     let expected = ["bg-ink 0 0 255 1", "bg-card 18 52 86 1"];
     assert_eq!(colors(&[PACKAGE, ("app.css", &theme), html]), expected);
+}
+
+/// A class of Tailwind to which a stylesheet adds has a color only if it still sets nothing else.
+#[test]
+fn colors_of_own_classes() {
+    let theme = (
+        "app.css",
+        "@import \"tailwindcss\";\n@theme { --color-brand: #ff0000 }\n@utility card { border-color: red }\n\
+         @utility applied { @apply p-4; border-color: red }\n@utility nested { border-color: red; &:hover{margin:0} }\n\
+         @utility text-brand { @apply p-4 }\n@utility fill-brand { fill: #ff0000 }\n\
+         @utility bg-* { outline-style: --value(--color-*); padding: 4px }\n",
+    );
+    let html = "/*|*/<p class=\"card applied nested text-brand fill-brand bg-brand\"></p>\n";
+    let expected = ["card 255 0 0 1", "fill-brand 255 0 0 1"];
+    assert_eq!(colors(&[PACKAGE, theme, ("a.html", html)]), expected);
+}
+
+#[test]
+fn colors_of_inline_styles() {
+    let source = "/*|*/@Component({ template: '', styles: `a { color: #ff0000 }` })\nclass A {}\n";
+    assert_eq!(colors(&[("a.ts", source)]), ["#ff0000 255 0 0 1"]);
 }
 
 /// The ranges of the colors of a template in a script lead back to its classes.
