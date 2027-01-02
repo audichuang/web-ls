@@ -476,6 +476,20 @@ fn a_change_of_the_configuration_or_of_angular() {
     }
 }
 
+/// The parser takes `any ? (+` for a part of the type.
+#[test]
+fn a_sign_before_a_question_mark() {
+    for version in ["20.3.0", "21.2.0", "22.3.0"] {
+        let project = project_at(
+            version,
+            &config("\"strictTemplates\": true"),
+            "{{ (+name)?.toFixed(2) }}/*|*/",
+        );
+        assert_eq!(current_errors(&project), NOTHING, "{version}");
+        project.close();
+    }
+}
+
 /// The names that completion gives, without the keywords and globals of a place that is not after a `.`.
 fn completed(project: &Project) -> Vec<String> {
     let response: lsproto::CompletionResponse = project.typed(Method::TEXT_DOCUMENT_COMPLETION, "");
