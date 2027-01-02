@@ -19,6 +19,8 @@ export class Page { pick(event: unknown): void {} make(): Row { return new Row()
 export class Keys { @Input('wide') width = 1; @Output('keydown.enter') confirmed = new EventEmitter<number>() }
 ";
 
+const NOTHING: [&str; 0] = [];
+
 /// What the templates use of `lib.dom.d.ts`.
 const DOM: &str = "interface Event { type: string }
 interface PointerEvent extends Event { x: number }
@@ -123,8 +125,7 @@ export class Page { title = ''; read(card: Card) { return card.header } }
 }
 
 fn found(project: &Project, method: Method) -> Vec<String> {
-    let response: lsproto::DefinitionResponse = project.typed(method, "");
-    project.show(response.locations)
+    project.show_targets(project.typed(method, ""))
 }
 
 #[test]
@@ -219,6 +220,89 @@ class Host {}
     let project = project(&[("page.html", template), ("host.spec.ts", host)]);
     assert_eq!(references(&project), ["page.html:1:wide", "page.ts:9:width"]);
     project.close();
+}
+
+/// `[(name)]` is an input and an output.
+#[test]
+fn two_way_bindings() {
+    let pager = "import { Component, Directive, EventEmitter, Input, Output, model } from '@angular/core'
+export class Line {}
+@Component({ selector: 'app-pager', template: '' })
+export class Pager { @Input() page = 1; @Output() pageChange = new EventEmitter<number>()
+  @Input() line!: Line; @Output() lineChange = new EventEmitter<Line>(); next() { this.pageChange.emit(this.page) } }
+@Component({ selector: 'app-book', imports: [Pager], template: '<app-pager (pageChange)=\"n = 1\" [page]=\"n\" />' })
+export class Book { n = 1 }
+@Directive({ selector: '[audit]' })
+export class Audit { @Output('pageChange') logged = new EventEmitter<Line>(); @Output('sizeChange') sized = new EventEmitter<Line>()
+  @Output('basicChange') based = new EventEmitter<Line>() }
+@Directive() export class Base { @Input() basic!: Line }
+@Component({ selector: 'app-late', template: '' })
+export class Late extends Base { size = model(1); @Output() basicChange = new EventEmitter<Line>() }
+@Component({ selector: 'app-relay', template: '' })
+export class Relay { @Input() on!: EventEmitter<number>; @Output() onChange = new EventEmitter<EventEmitter<number>>() }
+";
+    let page = PAGE.replace("imports: [", "imports: [Audit, Late, Pager, Relay, ").replace(
+        "@Directive({ selector: '[appSized]' })",
+        "import { Audit, Late, Pager, Relay } from './pager'\n@Directive({ selector: '[appSized]' })",
+    );
+    let project = |template: &str| {
+        project(&[("page.html", template), ("page.ts", &page), ("pager.ts", pager)])
+    };
+    let emitter = "node_modules/@angular/core/index.d.ts:6:EventEmitter";
+    let paged = project("<app-pager [(pa/*|*/ge)]=\"n\" />");
+    assert_eq!(found(&paged, Method::TEXT_DOCUMENT_TYPE_DEFINITION), [emitter]);
+    assert_eq!(
+        references(&paged),
+        [
+            "page.html:1:page",
+            "pager.ts:4:page",
+            "pager.ts:4:pageChange",
+            "pager.ts:5:page",
+            "pager.ts:5:pageChange",
+            "pager.ts:6:page",
+            "pager.ts:6:pageChange",
+        ]
+    );
+    paged.close();
+    let line = project("<app-pager [(li/*|*/ne)]=\"n\" />");
+    assert_eq!(found(&line, Method::TEXT_DOCUMENT_TYPE_DEFINITION), [emitter, "pager.ts:2:Line"]);
+    line.close();
+    // Both have the same type.
+    let relay = project("<app-relay [(o/*|*/n)]=\"n\" />");
+    assert_eq!(found(&relay, Method::TEXT_DOCUMENT_TYPE_DEFINITION), [emitter]);
+    relay.close();
+    // The output is that of the component, not the one of a directive that comes before it.
+    for (template, expected) in [
+        ("<app-pager audit [(pa/*|*/ge)]=\"n\" />", "pager.ts:4:pageChange"),
+        ("<app-late audit [(ba/*|*/sic)]=\"n\" />", "pager.ts:13:basicChange"),
+        ("<app-late audit [(si/*|*/ze)]=\"n\" />", "pager.ts:13:size"),
+    ] {
+        let project = project(template);
+        let found = references(&project);
+        assert!(found.iter().any(|own| own == expected), "{template} {found:?}");
+        assert!(
+            !found
+                .iter()
+                .any(|own| ["logged", "sized", "based"].iter().any(|name| own.ends_with(name))),
+            "{template} {found:?}"
+        );
+        project.close();
+    }
+    for template in [
+        "<app-pager [(pa/*|*/ge)]=\"n\" />",
+        "<app-pager (page/*|*/Change)=\"n\" [(page)]=\"n\" />",
+    ] {
+        let project = project(template);
+        let renamed = project.request(Method::TEXT_DOCUMENT_RENAME, r#","newName":"sheet""#);
+        let reason = "'[(page)]' in a template needs both 'page' and 'pageChange'.";
+        assert!(renamed.unwrap_err().contains(reason), "{template}");
+        project.close();
+    }
+    // The input alone.
+    let single = project("<app-pager [pa/*|*/ge]=\"n\" />");
+    assert_eq!(found(&single, Method::TEXT_DOCUMENT_TYPE_DEFINITION), NOTHING);
+    assert!(!references(&single).iter().any(|own| own.ends_with("pageChange")));
+    single.close();
 }
 
 #[test]

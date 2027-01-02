@@ -237,9 +237,8 @@ fn type_definition() {
         ),
     ] {
         let project = project(template, PARTS);
-        let response: lsproto::DefinitionResponse =
-            project.typed(Method::TEXT_DOCUMENT_TYPE_DEFINITION, "");
-        assert_eq!(project.show(response.locations), [expected], "{template}");
+        let response = project.typed(Method::TEXT_DOCUMENT_TYPE_DEFINITION, "");
+        assert_eq!(project.show_targets(response), [expected], "{template}");
         project.close();
     }
 }
@@ -408,9 +407,8 @@ fn definition_of_other_forms() {
     assert!(text.contains("class Card"), "{text}");
     project.close();
     let project = forms("<p *sh/*|*/ow=\"n\"></p>", "", FORMS);
-    let response: lsproto::DefinitionResponse =
-        project.typed(Method::TEXT_DOCUMENT_TYPE_DEFINITION, "");
-    assert_eq!(project.show(response.locations), ["forms.ts:42:Show"]);
+    let response = project.typed(Method::TEXT_DOCUMENT_TYPE_DEFINITION, "");
+    assert_eq!(project.show_targets(response), ["forms.ts:42:Show"]);
     project.close();
     let project = forms("<app-editor [(val/*|*/ue)]=\"n\" />", "", FORMS);
     let found: lsproto::HoverOrNull = project.typed(Method::TEXT_DOCUMENT_HOVER, "");

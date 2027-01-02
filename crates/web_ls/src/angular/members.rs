@@ -17,6 +17,8 @@ use crate::document::Document;
 pub struct Target {
     declaration: Arc<Declaration>,
     member: Option<String>,
+    /// For an input in `[(name)]` the output of the same component or directive, unless both are one `model()`.
+    pub output: Option<Box<Target>>,
 }
 
 impl Target {
@@ -131,16 +133,29 @@ impl<'a> Entries<'a> {
                 .filter(|own| own.matched_by.iter().any(|one| one.is_match(&host.tokens)))
         };
         let mut targets = Vec::new();
-        let mut members: Vec<Found> = matching().flat_map(|own| self.members(own)).collect();
+        let target = |own: &Found| Target {
+            declaration: Arc::clone(own.declaration),
+            member: Some(own.name.to_string()),
+            output: None,
+        };
         // `[(name)]` is one of each.
-        members.sort_by_key(|own| own.is_output);
-        for own in members {
-            let written = if own.is_output { &name.output } else { &name.input };
-            if written.as_deref() == Some(own.public) {
-                let member = Some(own.name.to_string());
-                targets.push(Target { declaration: Arc::clone(own.declaration), member });
+        let mut outputs = Vec::new();
+        for class in matching() {
+            let members = self.members(class);
+            let named = |is_output: bool, name: &Option<String>| {
+                let is_named = |own: &&Found| {
+                    own.is_output == is_output && name.as_deref() == Some(own.public)
+                };
+                members.iter().find(is_named).map(target)
+            };
+            let output = named(true, &name.output);
+            if let Some(mut input) = named(false, &name.input) {
+                input.output = output.clone().filter(|own| !own.is(&input)).map(Box::new);
+                targets.push(input);
             }
+            outputs.extend(output);
         }
+        targets.extend(outputs);
         let written = name.input.iter().chain(&name.output);
         let written: Vec<String> = written.map(|name| format!("[{name}")).collect();
         let is_selector = |own: &&Arc<Declaration>| {
@@ -152,7 +167,11 @@ impl<'a> Entries<'a> {
             selectors.any(|one| one.tokens.iter().any(is_written))
         };
         let classes = matching().filter(is_selector);
-        targets.extend(classes.map(|own| Target { declaration: Arc::clone(own), member: None }));
+        targets.extend(classes.map(|own| Target {
+            declaration: Arc::clone(own),
+            member: None,
+            output: None,
+        }));
         targets
     }
 
@@ -167,8 +186,11 @@ impl<'a> Entries<'a> {
         let mut found: Vec<&&Arc<Declaration>> = available.iter().filter(is_wanted).collect();
         // Whatever the order of the imports is, the element is the component.
         found.sort_by_key(|own| !own.is_component);
-        let target =
-            |own: &&&Arc<Declaration>| Target { declaration: Arc::clone(own), member: None };
+        let target = |own: &&&Arc<Declaration>| Target {
+            declaration: Arc::clone(own),
+            member: None,
+            output: None,
+        };
         found.iter().map(target).collect()
     }
 }
@@ -254,7 +276,10 @@ impl Workspace {
                 let scope = self.angular_scope(document, offset, None);
                 scope.importable.iter().find(is_named).cloned()
             })?;
-            return Some((pipe, vec![Target { declaration, member: Some("transform".into()) }]));
+            return Some((
+                pipe,
+                vec![Target { declaration, member: Some("transform".into()), output: None }],
+            ));
         }
         let (name, host, attribute) = used?;
         let available = visible()?;
@@ -267,7 +292,7 @@ impl Workspace {
 
     /// Where the class or the member is declared, for a file that uses it.
     pub(crate) fn target_locations(&self, path: &str, target: &Target) -> Vec<lsproto::Location> {
-        let Target { declaration, member } = target;
+        let Target { declaration, member, .. } = target;
         let places = |own: &Declaration, member: Option<&str>| -> Vec<lsproto::Location> {
             let Some(text) = self.index.text(&own.file) else {
                 return Vec::new();
@@ -333,7 +358,8 @@ impl Workspace {
         let mut declarations = scripts.iter().flat_map(|facts| &facts.declarations);
         let is_wanted =
             |own: &&Arc<Declaration>| own.class == class && (*own.file == *path || is_imported);
-        Some(Target { declaration: Arc::clone(declarations.find(is_wanted)?), member })
+        let declaration = Arc::clone(declarations.find(is_wanted)?);
+        Some(Target { declaration, member, output: None })
     }
 
     /// Where templates use the component, directive or pipe, or the input or output.
@@ -426,7 +452,7 @@ impl Workspace {
         let of_template = super::names(document);
         if target.is_pipe() {
             let is_own = |own: &&Arc<Declaration>| {
-                target.is(&Target { declaration: Arc::clone(own), member: None })
+                target.is(&Target { declaration: Arc::clone(own), member: None, output: None })
             };
             let pipes = of_template.pipes.into_iter().map(span);
             let named = pipes.filter(|own| names.contains(&own.text(text)));
