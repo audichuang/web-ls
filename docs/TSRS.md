@@ -42,6 +42,8 @@ They add:
     can have errors that the editor does not show
 22. the text of files that only closed projects had is released 30 seconds after the last change
 23. after that, the threads return the memory that was freed to the system
+24. changes on disk: a package installed after an edit, one that is replaced, the configurations and the version of
+    TypeScript that packages have, and the paths of automatic imports after a configuration changed or a file came or went
 
 ## Change a patch
 

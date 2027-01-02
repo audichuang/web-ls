@@ -67,7 +67,30 @@ fn is_framework(package: &str) -> bool {
     ) || package.starts_with("@vue/")
 }
 
+/// Whether the change of the file or directory can be one of a package, or of a package of the workspace.
+fn is_of_package(index: &Index, path: &str) -> bool {
+    if let Some((_, rest)) = path.rsplit_once("/node_modules/") {
+        // Tools keep their caches in `.cache` or `.vite`.
+        return !rest.starts_with('.');
+    }
+    let name = path.rsplit('/').next().unwrap_or(path);
+    !index.is_hidden(path)
+        && (matches!(name, "node_modules" | "package.json")
+            || name.contains(".d.")
+            || !name.contains('.'))
+}
+
 impl Libraries {
+    /// Forgets what was read from these files and directories, which changed on disk.
+    pub fn disk_changed(&self, index: &Index, paths: &FxHashSet<String>) {
+        self.angular.disk_changed(index, paths);
+        if paths.iter().any(|path| is_of_package(index, path)) {
+            index.packages_changed();
+            self.packages.lock().unwrap().clear();
+            self.angular.packages_changed();
+        }
+    }
+
     /// Whether the package that exports from the file is made for the framework.
     fn is_for(&self, index: &Index, export: &Export, language: Language) -> bool {
         let package = &*export.package_name;

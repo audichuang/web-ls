@@ -621,6 +621,13 @@ impl SnapshotFSBuilder {
                 if previous_open_files.contains_key(&path) || open_files.contains_key(&path) {
                     return true;
                 }
+                // tsrs-only: the auto-import registry reads packages that are not in this cache. Tools keep theirs in
+                // directories like `.cache`.
+                if is_node_modules_path(&path)
+                    && !path.rsplit("/node_modules/").next().is_some_and(|rest| rest.starts_with('.'))
+                {
+                    return true;
+                }
                 if self.cache_files.load(&path).is_some() {
                     return true;
                 }
@@ -811,6 +818,25 @@ impl SnapshotFSBuilder {
         is_relevant_extension(&path[i..])
     }
 
+    // tsrs-only: adds the known files in directories that were deleted or changed. What replaces a directory, or a link
+    // to one (`pnpm update`), is reported as its change. Go drops that, and both if there are very many events.
+    pub(crate) fn expand_directories(
+        &self,
+        change: &mut FileChangeSummary,
+        previous_open_files: &FxHashMap<Path, Arc<dyn FileHandle>>,
+        open_files: &FxHashMap<Path, Arc<dyn FileHandle>>,
+    ) {
+        for files in [&mut change.changed, &mut change.deleted] {
+            let directories: Vec<Path> = (files.keys().iter())
+                .map(|uri| (self.to_path)(&uri.file_name()))
+                .filter(|path| self.cache_directories.get(path).is_some())
+                .collect();
+            for path in &directories {
+                self.collect_files_recursive(path, files, previous_open_files, open_files);
+            }
+        }
+    }
+
     // snapshotfs.go:651
     // expandAndFilterWatchEvents expands directory deletion URIs into individual
     // file deletion URIs using the cached directory structure, and filters out
@@ -866,7 +892,8 @@ impl SnapshotFSBuilder {
                     content_mapper_extensions,
                     content_mapper_watched_files,
                     open_files,
-                ) {
+                ) || can_replace_packages(&(self.to_path)(&uri.file_name()))
+                {
                     Some(uri.clone())
                 } else {
                     None
@@ -1135,6 +1162,20 @@ pub(crate) fn is_node_modules_path(path: &Path) -> bool {
     path.ends_with("/node_modules") || path.contains("/node_modules/")
 }
 
+// tsrs-only: the name of the package if the path is that of its directory, or of a link to it. Its event is the only one if
+// the package is replaced: nothing tells which files it had, or has now.
+pub(crate) fn replaced_package(path: &Path) -> Option<&str> {
+    let (_, name) = path.rsplit_once("/node_modules/")?;
+    let is_package =
+        !name.starts_with('.') && name.matches('/').count() == usize::from(name.starts_with('@'));
+    is_package.then_some(name)
+}
+
+// tsrs-only
+pub(crate) fn can_replace_packages(path: &Path) -> bool {
+    path.ends_with("/node_modules") || replaced_package(path).is_some()
+}
+
 // snapshotfs.go:693
 fn has_open_file_within(
     path: &Path,
@@ -1163,6 +1204,8 @@ pub struct SourceFS {
     // The file system that the first of the cloned programs was built with. What they share, such as the module
     // resolver, keeps using it. Not in Go.
     first: OnceLock<Arc<SourceFS>>,
+    // tsrs-only: and its missing directories. Go loses them, so what is installed after an edit is not found.
+    inherited_missing_directories: OnceLock<Option<Arc<SyncSet<Path>>>>,
     source: Arc<dyn FileSource>,
     // `freeze` replaces the builder with the finished snapshot's file system. The builder stays referenced, emptied
     // by `SnapshotFSBuilder::release`.
@@ -1187,6 +1230,7 @@ pub(crate) fn new_source_fs(
         seen_files,
         inherited_seen_files: OnceLock::new(),
         first: OnceLock::new(),
+        inherited_missing_directories: OnceLock::new(),
         source,
         frozen_source: OnceLock::new(),
     }
@@ -1250,6 +1294,7 @@ impl SourceFS {
     /// Takes over what the program that this one is a clone of has seen.
     pub(crate) fn inherit(&self, older: &Arc<SourceFS>) {
         self.set_seen_files(older.seen_files());
+        let _ = self.inherited_missing_directories.set(older.missing_directories_ref().cloned());
         let _ = self.first.set(Arc::clone(older.first.get().unwrap_or(older)));
     }
 
@@ -1258,6 +1303,19 @@ impl SourceFS {
             self.inherited_seen_files.set(seen_files).is_ok(),
             "set_seen_files can only be called once"
         );
+    }
+
+    fn missing_directories_ref(&self) -> Option<&Arc<SyncSet<Path>>> {
+        self.inherited_missing_directories.get().unwrap_or(&self.missing_directories).as_ref()
+    }
+
+    // tsrs-only: whether a file in one of the directories was read or looked for.
+    pub(crate) fn seen_file_within(&self, directories: &FxHashSet<&str>) -> bool {
+        self.seen_files_ref().is_some_and(|files| {
+            files.keys().iter().any(|path| {
+                path.rmatch_indices('/').any(|(at, _)| directories.contains(&path[..at]))
+            })
+        })
     }
 
     // snapshotfs.go:792
@@ -1304,7 +1362,7 @@ impl SourceFS {
         if self.seen_files_ref().is_some_and(|s| s.load(path).is_some()) {
             return true;
         }
-        if let Some(missing_directories) = &self.missing_directories
+        if let Some(missing_directories) = self.missing_directories_ref()
             && !missing_directories.is_empty()
         {
             let mut path = path.clone();
@@ -1381,7 +1439,7 @@ impl FS for SourceFS {
         let exists = self.with_source(|source| source.fs().directory_exists(path));
         if !exists
             && self.is_tracking()
-            && let Some(missing_directories) = &self.missing_directories
+            && let Some(missing_directories) = self.missing_directories_ref()
         {
             missing_directories.add((self.to_path)(path));
         }
