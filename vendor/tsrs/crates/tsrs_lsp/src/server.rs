@@ -28,7 +28,7 @@ use tsrs_project::logging;
 use tsrs_vfs::FS;
 
 use crate::dynamic_queue::{DynamicQueue, new_dynamic_queue, wait_until};
-use crate::extension::{Dispatch, Extension, Formatting, Restore};
+use crate::extension::{Dispatch, Extension, Formatting, Join};
 use crate::logger::{LoggerImpl, is_valid_log_verbosity, new_logger};
 use crate::lsconsts;
 use crate::lspwatcher;
@@ -303,8 +303,8 @@ pub struct Server {
 
     start_watchdog: Option<Box<dyn Fn(i32) + Send + Sync>>,
     extension: Option<Arc<dyn Extension>>,
-    /// How to change the results of the requests the extension redirected.
-    redirected: Mutex<FxHashMap<ID, Restore>>,
+    /// How to change the results of the requests the extension redirected. Nothing is sent for `None`.
+    redirected: Mutex<FxHashMap<ID, Box<dyn FnOnce(lsproto::Value) -> Option<lsproto::Value> + Send>>>,
 
     flake_logging: OnceLock<lsproto::DiagnosticFlakeLogLevel>,
 
@@ -1662,11 +1662,55 @@ impl Server {
         // tsrs-only (extension.rs).
         if let Some(id) = &resp.id
             && self.extension.is_some()
-            && let Some(restore) = self.redirected.lock().unwrap().remove(id)
         {
-            resp.result = resp.result.map(restore);
+            // Not in the condition, which would keep the lock for as long as this takes.
+            let restore = self.redirected.lock().unwrap().remove(id);
+            if let Some(restore) = restore
+                && let Some(result) = resp.result.take()
+            {
+                resp.result = restore(result);
+                if resp.result.is_none() {
+                    return Ok(());
+                }
+            }
         }
         self.send(resp.message())
+    }
+
+    /// Answers a request with the results of two (tsrs-only, extension.rs).
+    fn handle_both(
+        self: &Arc<Self>,
+        ctx: &Context,
+        messages: [RequestMessage; 2],
+        join: Join,
+    ) -> Result<Option<AsyncWorkImpl>, Error> {
+        let [first, second] = messages;
+        let Some(id) = second.id.clone() else {
+            return Ok(None);
+        };
+        let kept = Arc::<Mutex<Option<lsproto::Value>>>::default();
+        let keep = Arc::clone(&kept);
+        let restore = move |first| {
+            *keep.lock().unwrap() = Some(first);
+            None
+        };
+        self.redirected.lock().unwrap().insert(id.clone(), Box::new(restore));
+        let start = |message: RequestMessage| match handlers().0.get(&message.method) {
+            Some(handler) => handler(self, ctx, &Arc::new(message)),
+            None => Err(ErrorCode::METHOD_NOT_FOUND.into()),
+        };
+        let (first, second) = (start(first)?, start(second)?);
+        let server = Arc::clone(self);
+        Ok(Some(Box::new(move || {
+            first.map_or(Ok(()), |work| work())?;
+            let Some(first) = kept.lock().unwrap().take() else {
+                // It failed, and the client has the error.
+                return Ok(());
+            };
+            let restore = move |second| Some(join(first, second));
+            server.redirected.lock().unwrap().insert(id, Box::new(restore));
+            second.map_or(Ok(()), |work| work())
+        })))
     }
 
     // server.go:1138
@@ -1694,7 +1738,8 @@ impl Server {
             match extension.dispatch(&ctx, req)? {
                 Dispatch::Redirect(message, restore) => {
                     if let (Some(id), Some(restore)) = (&message.id, restore) {
-                        self.redirected.lock().unwrap().insert(id.clone(), restore);
+                        let restore = |result| Some(restore(result));
+                        self.redirected.lock().unwrap().insert(id.clone(), Box::new(restore));
                     }
                     redirected = Arc::new(*message);
                     req = &redirected;
@@ -1706,6 +1751,7 @@ impl Server {
                         work()?;
                     }
                 }
+                Dispatch::Both(messages, join) => return self.handle_both(&ctx, *messages, join),
                 Dispatch::Pass => {}
                 Dispatch::Handled => return Ok(None),
                 Dispatch::Edit(edit) => {

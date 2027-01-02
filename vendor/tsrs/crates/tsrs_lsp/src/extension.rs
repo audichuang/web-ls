@@ -17,6 +17,9 @@ pub type ExtensionWork = Box<dyn FnOnce() -> Result<Value, Error> + Send>;
 /// Changes the result of a redirected request before the client gets it.
 pub type Restore = Box<dyn FnOnce(Value) -> Value + Send>;
 
+/// Makes one result of those of two requests, in their order.
+pub type Join = Box<dyn FnOnce(Value, Value) -> Value + Send>;
+
 /// What an extension did with a message.
 pub enum Dispatch {
     /// The server handles the message as usual. The extension may still have looked at it.
@@ -29,6 +32,9 @@ pub enum Dispatch {
     Respond(ExtensionWork),
     /// The server handles this message instead. The extension does not see it again.
     Redirect(Box<RequestMessage>, Option<Restore>),
+    /// The server handles these two instead, both with the id of the request, one after the other, and the client gets one
+    /// result, or the first error. Their handlers leave the answer to the work that they return.
+    Both(Box<[RequestMessage; 2]>, Join),
     /// The request is a command that makes this edit, which the client applies.
     Edit(Box<lsproto::WorkspaceEdit>),
 }
