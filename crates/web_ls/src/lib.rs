@@ -280,25 +280,32 @@ impl WebExtension {
             return Some(Dispatch::Respond(Box::new(move || Ok(response.to_json()))));
         }
         let directive = targets.iter().find(|target| target.is_class()).cloned();
-        let mut target = targets.into_iter().next()?;
+        let mut target = targets.first()?.clone();
+        // `[(name)]` is both, but one explanation is enough.
+        let output = target.output.take().filter(|_| req.method != Method::TEXT_DOCUMENT_HOVER);
         if req.method == Method::TEXT_DOCUMENT_REFERENCES {
             target = target.for_references();
         }
-        let place = workspace.target_locations(&document.path, &target).into_iter().next()?;
-        let Some(Value::Object(mut params)) = req.params.clone() else {
-            return None;
+        let message = |target: &angular::Target| {
+            let place = workspace.target_locations(&document.path, target).into_iter().next()?;
+            let Some(Value::Object(mut params)) = req.params.clone() else {
+                return None;
+            };
+            let file = lsproto::TextDocumentIdentifier { uri: place.uri };
+            params.insert("textDocument", file.to_json());
+            params.insert("position", place.range.start.to_json());
+            Some(RequestMessage {
+                id: req.id.clone(),
+                method: req.method,
+                params: Some(Value::Object(params)),
+                ..Default::default()
+            })
         };
-        let file = lsproto::TextDocumentIdentifier { uri: place.uri };
-        params.insert("textDocument", file.to_json());
-        params.insert("position", place.range.start.to_json());
-        let message = RequestMessage {
-            id: req.id.clone(),
-            method: req.method,
-            params: Some(Value::Object(params)),
-            ..Default::default()
-        };
+        let of_output = output.as_deref().and_then(message);
+        let message = message(&target)?;
         if req.method == Method::TEXT_DOCUMENT_REFERENCES {
-            return Some(Self::with_template_uses(workspace, message, target));
+            let targets = std::iter::once(target).chain(output.map(|own| *own)).collect();
+            return Some(Self::with_template_uses(workspace, message, of_output, targets));
         }
         // `*name` whose value has no type that is declared goes to its directive.
         let is_structural = document.text[..name.start as usize].ends_with('*');
@@ -336,14 +343,16 @@ impl WebExtension {
             }
             result
         };
-        Some(Dispatch::Redirect(Box::new(message), Some(Box::new(restore))))
+        Some(redirected(message, of_output, restore))
     }
 
-    /// Adds the uses in templates to the references of a component, directive or pipe, or of an input or output.
+    /// Adds the uses in templates to the references of a component, directive or pipe, or of an input or output. With
+    /// another message for `[(name)]`, whose references are added, too.
     fn with_template_uses(
         workspace: &Workspace,
         message: RequestMessage,
-        target: angular::Target,
+        other: Option<RequestMessage>,
+        targets: Vec<angular::Target>,
     ) -> Dispatch {
         let workspace = workspace.clone();
         let restore = move |result: Value| {
@@ -355,11 +364,11 @@ impl WebExtension {
                 (own.uri.clone(), own.range.start.line, own.range.start.character)
             };
             let mut known: FxHashSet<_> = locations.iter().map(place).collect();
-            let uses = workspace.template_uses(&target).into_iter();
+            let uses = targets.iter().flat_map(|target| workspace.template_uses(target));
             locations.extend(uses.filter(|own| known.insert(place(own))));
             response.to_json()
         };
-        Dispatch::Redirect(Box::new(message), Some(Box::new(restore)))
+        redirected(message, other, restore)
     }
 
     /// The references of a class that templates can use.
@@ -382,7 +391,7 @@ impl WebExtension {
             params: req.params.clone(),
             ..Default::default()
         };
-        Some(Self::with_template_uses(workspace, message, target))
+        Some(Self::with_template_uses(workspace, message, None, vec![target]))
     }
 
     /// What the TypeScript server does with a message about an HTML file: it knows the scripts in it.
@@ -512,6 +521,39 @@ impl WebExtension {
         let document = workspace.document(&path)?;
         Some((workspace, document))
     }
+}
+
+/// Has the server answer `message`, and `other` with it: the locations of both are one result.
+fn redirected(
+    message: RequestMessage,
+    other: Option<RequestMessage>,
+    restore: impl FnOnce(Value) -> Value + Send + 'static,
+) -> Dispatch {
+    let Some(other) = other else {
+        return Dispatch::Redirect(Box::new(message), Some(Box::new(restore)));
+    };
+    let join = |first: Value, second: Value| {
+        restore(match (first, second) {
+            (Value::Array(mut all), Value::Array(more)) => {
+                // Both can have the same type. What links come from is not the same.
+                let is_same = |one: &Value, other: &Value| match (one, other) {
+                    (Value::Object(one), Value::Object(other)) => {
+                        ["uri", "range", "targetUri", "targetSelectionRange"]
+                            .iter()
+                            .all(|key| one.get(key) == other.get(key))
+                    }
+                    _ => false,
+                };
+                let is_new = |own: &Value| !all.iter().any(|one| is_same(one, own));
+                let more: Vec<_> = more.into_iter().filter(is_new).collect();
+                all.extend(more);
+                Value::Array(all)
+            }
+            (Value::Null, other) => other,
+            (first, _) => first,
+        })
+    };
+    Dispatch::Both(Box::new([message, other]), Box::new(join))
 }
 
 fn path_of(uri: &DocumentUri) -> Option<String> {

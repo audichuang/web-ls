@@ -20,7 +20,7 @@ const INITIALIZE_PARAMS: &str = r#"{
     "processId": null,
     "rootUri": "file:///p",
     "capabilities": {
-        "textDocument": { "completion": { "completionItem": { "snippetSupport": true } }, "implementation": { "linkSupport": true } },
+        "textDocument": { "completion": { "completionItem": { "snippetSupport": true } }, "implementation": { "linkSupport": true }, "typeDefinition": { "linkSupport": true } },
         "workspace": { "workspaceEdit": { "documentChanges": true, "resourceOperations": ["create"] } }
     }
 }"#;
@@ -439,6 +439,16 @@ impl Project {
             current = range.parent;
         }
         selected
+    }
+
+    /// The same for the targets, whether the client gets links or not.
+    pub fn show_targets(&self, response: lsproto::DefinitionResponse) -> Vec<String> {
+        let links = response.definition_links.into_iter().flatten();
+        let targets = links.map(|link| lsproto::Location {
+            uri: link.target_uri,
+            range: link.target_selection_range,
+        });
+        self.show(Some(response.locations.into_iter().flatten().chain(targets).collect()))
     }
 
     /// `file:text` of each location, sorted.
