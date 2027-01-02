@@ -277,74 +277,85 @@ fn translate(
     writer.view(&nodes);
     let shared = writer.shared.concat();
     writer.code.push(&format!("}}\n}}\n{shared}export {{}};\n"));
-    let Writer { code, expressions, .. } = writer;
+    let Writer { mut code, expressions, .. } = writer;
 
-    let edits = with_syntax_tree(file_name, &code.text, ".ts", ScriptKind::TS, |file| {
-        let mut edits = Vec::new();
-        let body = file
-            .statements()
-            .nodes()
-            .iter()
-            .filter(|statement| statement.kind() == SyntaxKind::ClassDeclaration)
-            .find_map(|class| class.members().first().and_then(|member| member.body()));
-        let Some(body) = body else {
-            return edits;
-        };
-        free_names(body, &mut |free| {
-            let name = free.node.text();
-            let end = free.node.end().source_offset().unwrap_or_default();
-            let start = end - (name.len() as u32).min(end);
-            let index = expressions.partition_point(|expression| expression.1 < end);
-            let is_written = expressions.get(index).is_some_and(|e| e.0 <= start);
-            if !is_written
-                || matches!(name, "undefined" | "$any" | "$event" | "$safeNavigationMigration")
-                || name.starts_with("__VLS_")
-            {
-                return;
-            }
-            // What precedes the name also maps the cursor at its start. The space keeps that off `this`, which cannot
-            // be renamed.
-            let mut pieces = vec![Piece::Text(" ".to_string())];
-            if free.is_shorthand {
-                pieces.push(Piece::Text(format!("{name}: ")));
-            }
-            match code.source_of(start, end) {
-                Some((span, features)) => {
-                    // A problem with the whole expression starts here.
-                    pieces.push(Piece::Source {
-                        text: "this.".to_string(),
-                        span: Span { start: span.start, end: span.start },
-                        kind: Kind::ATOM,
-                        features: Feature::None,
-                    });
-                    pieces.push(Piece::Source {
-                        text: name.to_string(),
-                        span,
-                        kind: Kind::VERBATIM,
-                        features,
-                    });
+    let (edits, unchecked) =
+        with_syntax_tree(file_name, &code.text, ".ts", ScriptKind::TS, |file| {
+            let mut edits = Vec::new();
+            let body = file
+                .statements()
+                .nodes()
+                .iter()
+                .filter(|statement| statement.kind() == SyntaxKind::ClassDeclaration)
+                .find_map(|class| class.members().first().and_then(|member| member.body()));
+            let Some(body) = body else {
+                return (edits, Vec::new());
+            };
+            free_names(body, &mut |free| {
+                let name = free.node.text();
+                let end = free.node.end().source_offset().unwrap_or_default();
+                let start = end - (name.len() as u32).min(end);
+                let index = expressions.partition_point(|expression| expression.1 < end);
+                let is_written = expressions.get(index).is_some_and(|e| e.0 <= start);
+                if !is_written
+                    || matches!(name, "undefined" | "$any" | "$event" | "$safeNavigationMigration")
+                    || name.starts_with("__VLS_")
+                {
+                    return;
                 }
-                None => pieces.push(Piece::Text(format!("this.{name}"))),
+                // What precedes the name also maps the cursor at its start. The space keeps that off `this`, which cannot
+                // be renamed.
+                let mut pieces = vec![Piece::Text(" ".to_string())];
+                if free.is_shorthand {
+                    pieces.push(Piece::Text(format!("{name}: ")));
+                }
+                match code.source_of(start, end) {
+                    Some((span, features)) => {
+                        // A problem with the whole expression starts here.
+                        pieces.push(Piece::Source {
+                            text: "this.".to_string(),
+                            span: Span { start: span.start, end: span.start },
+                            kind: Kind::ATOM,
+                            features: Feature::None,
+                        });
+                        pieces.push(Piece::Source {
+                            text: name.to_string(),
+                            span,
+                            kind: Kind::VERBATIM,
+                            features,
+                        });
+                    }
+                    None => pieces.push(Piece::Text(format!("this.{name}"))),
+                }
+                edits.push(Edit { start, end, pieces });
+            });
+            let is_typed = [
+                Options::LITERALS,
+                Options::FULL,
+                Options::INPUTS,
+                Options::OUTPUTS,
+                Options::ELEMENTS,
+            ]
+            .into_iter()
+            .all(|one| options.has(one));
+            if is_typed && !source[start..].contains("?.") {
+                return (edits, Vec::new());
             }
-            edits.push(Edit { start, end, pieces });
+            let expressions = &expressions;
+            let mut adapter = Adapter {
+                file,
+                options,
+                code: &code,
+                expressions,
+                variables: Vec::new(),
+                is_any_list: false,
+                edits,
+                unchecked: Vec::new(),
+            };
+            adapter.adapt(body, Use::Any);
+            (adapter.edits, adapter.unchecked)
         });
-        if !options.has(Options::LITERALS) || source[start..].contains("?.") {
-            let is_written = |at: u32| {
-                let index = expressions.partition_point(|expression| expression.1 < at);
-                expressions.get(index).is_some_and(|expression| expression.0 <= at)
-            };
-            let edits_of = |node: P<SyntaxNode>| {
-                let end = node.end().source_offset().unwrap_or_default();
-                if is_written(get_token_pos_of_node(node, file, false)) && is_written(end) {
-                    adapted(file, node, options, &code)
-                } else {
-                    [Vec::new(), Vec::new()]
-                }
-            };
-            adapt(body, &edits_of, &mut edits);
-        }
-        edits
-    });
+    code.unchecked.extend(unchecked);
     Output {
         code: code.edited(edits).without_unused(helpers),
         extension: ".ts",
@@ -353,114 +364,443 @@ fn translate(
     }
 }
 
-/// Writes `a?.b`, arrays and objects as Angular does with these options, which is with the type `any` without some.
-fn adapt(
-    node: P<SyntaxNode>,
-    edits_of: &impl Fn(P<SyntaxNode>) -> [Vec<Edit>; 2],
-    edits: &mut Vec<Edit>,
-) {
-    // Of several at one place, that of the outer expression is the first to open and the last to close.
-    let [before, after] = edits_of(node);
-    edits.extend(before);
-    node.for_each_child(&mut |child| {
-        adapt(child, edits_of, edits);
-        false
-    });
-    edits.extend(after);
+/// Writes `a?.b`, arrays and objects as Angular does with these options.
+///
+/// It gives some expressions the type `any`, and so all that is made of them, like `[a].b.c`. Here that is the type of
+/// the whole, for the code around it. Each part keeps its own, for the cursor: `((0 as any, (0 as any, [a])!.b)!.c as any)`.
+/// A variable of such a value has its type, too, and each use of the variable is `any` again. Problems with what is in
+/// such parentheses start in them, where no source is, and those with the names are left out.
+struct Adapter<'a> {
+    file: P<SourceFile>,
+    options: Options,
+    code: &'a Code,
+    /// Where expressions are in the code.
+    expressions: &'a [(u32, u32)],
+    /// The variables in scope, and whether Angular gives them the type `any`.
+    variables: Vec<(&'static str, bool)>,
+    /// Whether it gives `any` to the list of the loop whose variable comes next.
+    is_any_list: bool,
+    edits: Vec<Edit>,
+    unchecked: Vec<Range<u32>>,
 }
 
-/// What `adapt` adds before what it adds in the expression, and after that. Not a part of it, as expressions can be deep.
-fn adapted(
-    file: P<SourceFile>,
-    node: P<SyntaxNode>,
-    options: Options,
-    code: &Code,
-) -> [Vec<Edit>; 2] {
-    let range = |node: P<SyntaxNode>| {
-        (get_token_pos_of_node(node, file, false), node.end().source_offset().unwrap_or_default())
-    };
-    let whole = range(node);
-    let (is_safe, is_chain) = (options.has(Options::SAFE_NAVIGATION), options.has(Options::CHAINS));
-    let is_property = node.kind() == SyntaxKind::PropertyAccessExpression;
-    let value = question_of(node).and_then(|_| node.expression());
-    // `a?.b()` calls `b` only if there is one.
-    let callee = Some(node)
-        .filter(|node| is_safe && value.is_none() && node.kind() == SyntaxKind::CallExpression)
-        .and_then(|node| node.expression())
-        .filter(|callee| callee.kind() != SyntaxKind::CallExpression)
-        .filter(|&callee| question_of(callee).is_some());
-    // What goes around which range, and what is there for `?.`, after the value and in its place.
-    let mut around = None;
-    let mut operator = None;
-    if matches!(
-        node.kind(),
-        SyntaxKind::ArrayLiteralExpression | SyntaxKind::ObjectLiteralExpression
-    ) && !options.has(Options::LITERALS)
-    {
-        around = Some((whole, "(", " as any)"));
-    } else if is_safe && (value.is_some() || callee.is_some()) {
-        if is_chain {
-            operator = callee.map(|_| ("", "?."));
-            around = (!options.has(Options::WHOLE_CHAINS)).then_some((whole, "(", ")"));
-        } else {
-            around = Some((whole, "(0 as any ? ", " : undefined)"));
-            operator = Some(("!", if is_property { "." } else { "" }));
-        }
-    } else if let Some(value) = value {
-        let is_any = is_any_in_safe_navigation(value);
-        around = Some((if is_any { range(value) } else { whole }, "(", " as any)"));
-        operator = Some((if is_any { "" } else { "!" }, if is_property { "." } else { "" }));
+/// What is there for an expression to which Angular gives the type `any`.
+#[derive(Clone, Copy, PartialEq)]
+enum Use {
+    /// `any`, as the code around it is checked with that.
+    Any,
+    /// The type without the options, with problems that are not shown.
+    Quiet,
+    /// The same in an expression that is one of the others.
+    Part,
+}
+
+/// Opens the parentheses of something whose problems are not shown.
+const QUIET: &str = "(0 as any, ";
+
+/// What goes around an argument so that it fits any parameter. The problems with what does not fit in an object, array or
+/// function are at the parts of it, so those are `any`.
+fn hidden(argument: &str) -> (&'static str, &'static str) {
+    let is_deep = argument.trim_start_matches(|c: char| c == '(' || c.is_whitespace());
+    if is_deep.starts_with(['{', '[']) || argument.contains("=>") {
+        ("((", ") as any)")
+    } else {
+        (QUIET, ")")
     }
-    let insert = |at: u32, piece: Piece| Edit { start: at, end: at, pieces: vec![piece] };
-    // A problem with the whole expression starts and ends at what is around it.
-    let mark = |at: u32, text: &str, source: Option<u32>| {
-        let text = text.to_string();
-        let piece = match source {
-            Some(at) => Piece::Source {
-                text,
-                span: Span { start: at, end: at },
-                kind: Kind::ATOM,
-                features: Feature::None,
-            },
-            None => Piece::Text(text),
-        };
-        insert(at, piece)
-    };
-    let mut before = Vec::new();
-    let mut after = Vec::new();
-    if let (Some((mark, text)), Some(value)) = (operator, value.or(callee)) {
-        // There can be a new line before `?.`, but not before `!`.
-        let at = range(value).1;
-        after.push(insert(at, Piece::Text(mark.to_string())));
-        let (start, end) = question_of(node).map_or((at, at), range);
-        let text = text.to_string();
-        // The cursor after it is in what follows.
-        let piece = match code.source_of(start, end).filter(|_| start < end) {
-            Some((span, _)) => {
-                Piece::Source { text, span, kind: Kind::ATOM, features: Feature::None }
+}
+
+impl Adapter<'_> {
+    fn adapt(&mut self, node: P<SyntaxNode>, usage: Use) {
+        let scope = self.variables.len();
+        // Of several at one place, that of the outer expression is the first to open and the last to close.
+        let after = self.open(node, usage);
+        node.for_each_child(&mut |child| {
+            self.adapt(child, self.use_of(node, child, usage));
+            false
+        });
+        self.edits.extend(after);
+        match node.kind() {
+            SyntaxKind::Block | SyntaxKind::ForOfStatement | SyntaxKind::ArrowFunction => {
+                self.variables.truncate(scope);
             }
-            None => Piece::Text(text),
+            SyntaxKind::VariableDeclaration | SyntaxKind::Parameter => {
+                let name = node.name().filter(|name| name.kind() == SyntaxKind::Identifier);
+                let name = name.map_or("", |name| name.text());
+                let is_any = match node.initializer() {
+                    _ if node.kind() == SyntaxKind::Parameter => {
+                        // The type of `$event` says that this is for the cursor.
+                        name == "$event"
+                            && self
+                                .text(node)
+                                .strip_prefix("$event: ")
+                                .is_some_and(|event| event.starts_with("__VLS_AnyEvent<"))
+                    }
+                    Some(value) => self.is_any(value),
+                    None => self.is_any_list,
+                };
+                self.variables.push((name, is_any));
+            }
+            _ => {}
+        }
+    }
+
+    /// Adds what goes before the parts of an expression, and returns what goes after them. Not a part of `adapt`, as
+    /// expressions can be deep.
+    fn open(&mut self, node: P<SyntaxNode>, usage: Use) -> Vec<Edit> {
+        if node.kind() == SyntaxKind::ForOfStatement {
+            self.is_any_list = self.is_any(node.as_for_in_or_of_statement().expression);
+        }
+        let (start, end) = self.range(node);
+        if !(is_pipe(node) || self.is_written(start) && self.is_written(end)) {
+            return Vec::new();
+        }
+        let (is_safe, is_chain) =
+            (self.options.has(Options::SAFE_NAVIGATION), self.options.has(Options::CHAINS));
+        let value = question_of(node).and_then(|_| node.expression());
+        let quiet = object_of(node).filter(|&object| self.is_any_object(node, object));
+        // `a?.b()` calls `b` only if there is one.
+        let callee = Some(node)
+            .filter(|node| is_safe && value.is_none() && node.kind() == SyntaxKind::CallExpression)
+            .and_then(|node| node.expression())
+            .filter(|callee| callee.kind() != SyntaxKind::CallExpression)
+            .filter(|&callee| question_of(callee).is_some());
+        let is_property = node.kind() == SyntaxKind::PropertyAccessExpression;
+        let dot = if value.is_some() && is_property { "." } else { "" };
+        // What goes around it, and what is there for `?.`, after the value and in its place.
+        let mut around = match usage {
+            // What these are made of has the type `any`, see `use_of`, and still tells more about other names.
+            Use::Any
+                if matches!(
+                    node.kind(),
+                    SyntaxKind::BinaryExpression | SyntaxKind::ConditionalExpression
+                ) =>
+            {
+                None
+            }
+            Use::Any if self.is_any(node) => Some(("(", " as any)")),
+            Use::Quiet if self.is_any(node) => Some((QUIET, ")")),
+            _ => None,
         };
-        after.push(Edit { start, end, pieces: vec![piece] });
+        let mut operator = None;
+        if quiet.is_some() {
+            operator = Some((")!", dot));
+        } else if is_safe && (value.is_some() || callee.is_some()) {
+            if is_chain {
+                operator = callee.map(|_| ("", "?."));
+                around = (!self.options.has(Options::WHOLE_CHAINS)).then_some(("(", ")"));
+            } else {
+                around = Some(("(0 as any ? ", " : undefined)"));
+                operator = Some(("!", dot));
+            }
+        } else if value.is_some() {
+            operator = Some(("!", dot));
+        }
+
+        let insert = |at: u32, text: &str| Edit {
+            start: at,
+            end: at,
+            pieces: vec![Piece::Text(text.to_string())],
+        };
+        // A problem with the whole expression starts and ends at what is around it.
+        let mark = |at: u32, text: &str, source: Option<u32>| {
+            let mut edit = insert(at, text);
+            if let Some(at) = source {
+                edit.pieces = vec![Piece::Source {
+                    text: text.to_string(),
+                    span: Span { start: at, end: at },
+                    kind: Kind::ATOM,
+                    features: Feature::None,
+                }];
+            }
+            edit
+        };
+        let mut after = Vec::new();
+        // Without the option nothing looks at the types in the object.
+        if node.kind() == SyntaxKind::ShorthandPropertyAssignment
+            && self.options.has(Options::LITERALS)
+            && let Some(name) = node.name().filter(|&name| self.is_any(name))
+        {
+            let text = name.text();
+            let value = match self.code.source_of(start, end) {
+                Some((span, features)) => {
+                    Piece::Source { text: text.to_string(), span, kind: Kind::VERBATIM, features }
+                }
+                None => Piece::Text(text.to_string()),
+            };
+            let key = match self.code.source_of(start, end) {
+                Some((span, _)) => Piece::Source {
+                    text: text.to_string(),
+                    span,
+                    kind: Kind::ATOM,
+                    features: Feature::None,
+                },
+                None => Piece::Text(text.to_string()),
+            };
+            let (colon, closing) =
+                (Piece::Text(": (".to_string()), Piece::Text(" as any)".to_string()));
+            let pieces = vec![key, colon, value, closing];
+            self.edits.push(Edit { start, end, pieces });
+        }
+        if let Some((opening, _)) = around {
+            // The call of a pipe starts with `QUIET`, which has no source.
+            let at = if is_pipe(node) { start + QUIET.len() as u32 } else { start };
+            let source = self.code.edge_of(at, at + 1).map(|span| span.start);
+            self.edits.push(mark(start, opening, source));
+        }
+        if let Some(object) = quiet {
+            self.edits.push(insert(self.range(object).0, QUIET));
+            if let Some(name) = node.name().filter(|_| is_property) {
+                let (start, end) = self.range(name);
+                self.unchecked.push(start..end);
+            }
+            // shortcut: what can be no key at all (2538) is a problem for `any`, too, but not shown, until the checker can
+            // leave out only the others.
+            let key = (node.kind() == SyntaxKind::ElementAccessExpression)
+                .then(|| node.as_element_access_expression().argument_expression);
+            let arguments =
+                if node.kind() == SyntaxKind::CallExpression { node.arguments() } else { &[] };
+            for &given in key.iter().chain(arguments) {
+                let (start, end) = self.range(given);
+                if tsrs_ast::is_string_literal_like(given) {
+                    // Completion needs to see what it is for.
+                    self.unchecked.push(start..end);
+                } else if given.kind() == SyntaxKind::SpreadElement {
+                    // That there can be too many is a problem of the call, which is at the dots.
+                    self.unchecked.push(start..start + 3);
+                } else if start < end {
+                    let (opening, closing) =
+                        hidden(&self.file.text()[start as usize..end as usize]);
+                    self.edits.push(insert(start, opening));
+                    after.push(insert(end, closing));
+                }
+            }
+        }
+        if let (Some((mark, text)), Some(value)) = (operator, quiet.or(value).or(callee)) {
+            // There can be a new line before `?.`, but not before `!`.
+            let at = self.range(value).1;
+            after.push(insert(at, mark));
+            let (start, end) = question_of(node).map_or((at, at), |token| self.range(token));
+            let text = text.to_string();
+            // The cursor after it is in what follows. In it, it is still among the arguments of a call.
+            let piece = match self.code.source_of(start, end).filter(|_| start < end) {
+                Some((span, _)) => {
+                    Piece::Source { text, span, kind: Kind::ATOM, features: Feature::SignatureHelp }
+                }
+                None => Piece::Text(text),
+            };
+            after.push(Edit { start, end, pieces: vec![piece] });
+        }
+        if let Some((_, closing)) = around {
+            let source = self.code.edge_of(end - 1, end).map(|span| span.end);
+            after.push(mark(end, closing, source));
+        }
+        after
     }
-    if let Some(((start, end), opening, closing)) = around {
-        let source = code.source_of(start, start + 1).map(|(span, _)| span.start);
-        before.push(mark(start, opening, source));
-        let source = code.source_of(end - 1, end).map(|(span, _)| span.end);
-        after.push(mark(end, closing, source));
+
+    fn text(&self, node: P<SyntaxNode>) -> &'static str {
+        let (start, end) = self.range(node);
+        &self.file.text()[start as usize..end as usize]
     }
-    [before, after]
+
+    fn range(&self, node: P<SyntaxNode>) -> (u32, u32) {
+        let start = get_token_pos_of_node(node, self.file, false);
+        (start, node.end().source_offset().unwrap_or_default())
+    }
+
+    fn is_written(&self, at: u32) -> bool {
+        let index = self.expressions.partition_point(|expression| expression.1 < at);
+        self.expressions.get(index).is_some_and(|expression| expression.0 <= at)
+    }
+
+    /// Whether Angular gives an expression the type `any` because of the options.
+    fn is_any(&self, mut node: P<SyntaxNode>) -> bool {
+        loop {
+            node = match node.kind() {
+                SyntaxKind::ArrayLiteralExpression | SyntaxKind::ObjectLiteralExpression => {
+                    return !self.options.has(Options::LITERALS);
+                }
+                SyntaxKind::Identifier => {
+                    let mut variables = self.variables.iter().rev();
+                    return variables.find(|one| one.0 == node.text()).is_some_and(|one| one.1);
+                }
+                _ if is_comma(node) => return true,
+                // It has the items of the list.
+                SyntaxKind::CallExpression if is_call_of(node, "__VLS_each") => {
+                    match node.arguments().first() {
+                        Some(&list) => list,
+                        None => return false,
+                    }
+                }
+                // One that still needs its name stays as it is, for completion. It is a mistake anyway.
+                SyntaxKind::PropertyAccessExpression if !has_name(node) => return false,
+                _ if is_pipe(node) => return !self.options.has(Options::FULL),
+                _ if question_of(node).is_some() && !self.options.has(Options::SAFE_NAVIGATION) => {
+                    return true;
+                }
+                SyntaxKind::ConditionalExpression => {
+                    let node = node.as_conditional_expression();
+                    return self.is_any(node.when_true) || self.is_any(node.when_false);
+                }
+                // The right side of `??` and `||` can be one that is never used, which the checker knows.
+                SyntaxKind::BinaryExpression => match values_of(node) {
+                    [Some(value), _] | [None, Some(value)] => value,
+                    [None, None] => return false,
+                },
+                SyntaxKind::PropertyAccessExpression
+                | SyntaxKind::ElementAccessExpression
+                | SyntaxKind::CallExpression
+                | SyntaxKind::ParenthesizedExpression
+                | SyntaxKind::NonNullExpression => match node.expression() {
+                    Some(inner) => inner,
+                    None => return false,
+                },
+                _ => return false,
+            }
+        }
+    }
+
+    /// The same for what a name, key or arguments are for.
+    fn is_any_object(&self, node: P<SyntaxNode>, object: P<SyntaxNode>) -> bool {
+        self.is_any(object)
+            || question_of(node).is_some()
+                && !self.options.has(Options::SAFE_NAVIGATION)
+                && is_any_in_safe_navigation(object)
+    }
+
+    fn use_of(&self, node: P<SyntaxNode>, child: P<SyntaxNode>, usage: Use) -> Use {
+        // What was not written is generated code around it, and has nothing around itself.
+        let (start, end) = self.range(node);
+        let is_around = !(self.is_written(start) && self.is_written(end));
+        let inside = if is_around { usage } else { Use::Part };
+        match node.kind() {
+            SyntaxKind::PropertyAccessExpression
+            | SyntaxKind::ShorthandPropertyAssignment
+            | SyntaxKind::Parameter => Use::Part,
+            // Types are only for the cursor if Angular does not check inputs.
+            SyntaxKind::PropertyAssignment
+                if node.name() == Some(child)
+                    || is_around && !self.options.has(Options::INPUTS) =>
+            {
+                Use::Part
+            }
+            SyntaxKind::VariableDeclaration if node.name() == Some(child) => Use::Part,
+            SyntaxKind::VariableDeclaration | SyntaxKind::ForOfStatement => Use::Quiet,
+            // Both take anything. The second says which type the value should have.
+            SyntaxKind::CallExpression
+                if is_call_of(node, "__VLS_each") || is_call_of(node, "__VLS_suggest") =>
+            {
+                Use::Quiet
+            }
+            SyntaxKind::ElementAccessExpression | SyntaxKind::CallExpression => {
+                let is_part = is_pipe(node)
+                    || object_of(node)
+                        .is_some_and(|object| object == child || self.is_any_object(node, object));
+                if is_part { Use::Part } else { Use::Any }
+            }
+            SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression
+                if is_around || self.is_any(node) =>
+            {
+                inside
+            }
+            SyntaxKind::ArrayLiteralExpression | SyntaxKind::ObjectLiteralExpression
+                if !is_around && self.is_any(node) =>
+            {
+                Use::Quiet
+            }
+            SyntaxKind::PropertyAssignment if usage == Use::Quiet => Use::Quiet,
+            // Only generated code has a `,`.
+            SyntaxKind::BinaryExpression if is_comma(node) => Use::Part,
+            // A variable that is changed, which is a mistake.
+            SyntaxKind::BinaryExpression
+                if node.as_binary_expression().left == child
+                    && child.kind() == SyntaxKind::Identifier
+                    && tsrs_ast::is_assignment_operator(
+                        node.as_binary_expression().operator_token.kind(),
+                    ) =>
+            {
+                Use::Part
+            }
+            SyntaxKind::PrefixUnaryExpression
+                if matches!(
+                    node.as_prefix_unary_expression().operator,
+                    SyntaxKind::PlusPlusToken | SyntaxKind::MinusMinusToken
+                ) && child.kind() == SyntaxKind::Identifier =>
+            {
+                Use::Part
+            }
+            SyntaxKind::PostfixUnaryExpression if child.kind() == SyntaxKind::Identifier => {
+                Use::Part
+            }
+            SyntaxKind::BinaryExpression | SyntaxKind::ConditionalExpression
+                if usage != Use::Any
+                    && values_of(node).contains(&Some(child))
+                    && (is_around || self.is_any(node)) =>
+            {
+                inside
+            }
+            _ => Use::Any,
+        }
+    }
+}
+
+/// What the name, key or arguments of an expression are for.
+fn object_of(node: P<SyntaxNode>) -> Option<P<SyntaxNode>> {
+    let is_access = matches!(
+        node.kind(),
+        SyntaxKind::PropertyAccessExpression
+            | SyntaxKind::ElementAccessExpression
+            | SyntaxKind::CallExpression
+    );
+    if is_access && !is_pipe(node) { node.expression() } else { None }
+}
+
+fn is_comma(node: P<SyntaxNode>) -> bool {
+    node.kind() == SyntaxKind::BinaryExpression
+        && node.as_binary_expression().operator_token.kind() == SyntaxKind::CommaToken
+}
+
+/// Whether it is the call of a function in the generated code.
+fn is_call_of(node: P<SyntaxNode>, function: &str) -> bool {
+    node.kind() == SyntaxKind::CallExpression
+        && node.expression().is_some_and(|callee| {
+            callee.kind() == SyntaxKind::Identifier && callee.text() == function
+        })
+}
+
+/// Whether it is the call of a pipe that is not checked (`Writer::piped`).
+fn is_pipe(node: P<SyntaxNode>) -> bool {
+    let inside =
+        |node: P<SyntaxNode>, kind| (node.kind() == kind).then(|| node.expression()).flatten();
+    inside(node, SyntaxKind::CallExpression)
+        .and_then(|callee| inside(callee, SyntaxKind::NonNullExpression))
+        .and_then(|callee| inside(callee, SyntaxKind::ParenthesizedExpression))
+        .is_some_and(is_comma)
+}
+
+/// What `a ?? b`, `a || b`, `a && b` and `c ? a : b` can be.
+fn values_of(node: P<SyntaxNode>) -> [Option<P<SyntaxNode>>; 2] {
+    if node.kind() == SyntaxKind::ConditionalExpression {
+        let node = node.as_conditional_expression();
+        return [Some(node.when_true), Some(node.when_false)];
+    }
+    let node = node.as_binary_expression();
+    let right = Some(node.right.get());
+    match node.operator_token.kind() {
+        SyntaxKind::QuestionQuestionToken | SyntaxKind::BarBarToken => [Some(node.left), right],
+        SyntaxKind::AmpersandAmpersandToken => [None, right],
+        _ => [None, None],
+    }
+}
+
+fn has_name(node: P<SyntaxNode>) -> bool {
+    node.name().is_some_and(|name| !name.text().is_empty())
 }
 
 /// The `?.` right before the name, key or arguments of the expression.
 fn question_of(node: P<SyntaxNode>) -> Option<P<SyntaxNode>> {
     match node.kind() {
         // One that still needs its name stays as it is, for completion. It is a mistake anyway.
-        SyntaxKind::PropertyAccessExpression
-            if node.name().is_none_or(|name| name.text().is_empty()) =>
-        {
-            None
-        }
+        SyntaxKind::PropertyAccessExpression if !has_name(node) => None,
         SyntaxKind::PropertyAccessExpression
         | SyntaxKind::ElementAccessExpression
         | SyntaxKind::CallExpression => node.question_dot_token(),
@@ -934,27 +1274,26 @@ impl<'a> Writer<'a> {
                 self.code.mapped(&helper, start, Kind::ATOM, Feature::None);
                 self.code.push(" ");
             }
+            // One that is not checked has the type `any`, which `Adapter` gives it.
+            self.code.push(if is_typed { "" } else { QUIET });
             if PIPES.iter().any(|(pipe, _)| *pipe == name) {
-                let helper = if is_typed { "__VLS_pipe_" } else { "(__VLS_pipe_" };
-                self.code.mapped(helper, start, Kind::ATOM, Feature::None);
+                self.code.mapped("__VLS_pipe_", start, Kind::ATOM, Feature::None);
                 self.code.copy(self.source, pipe.name, Feature::Hover);
-                self.code.push(if is_typed { "" } else { " as any)" });
             } else {
                 self.code.mapped("(", start, Kind::ATOM, Feature::None);
-                if is_typed {
-                    let name = if is_identifier(name) { name } else { "" };
-                    let pipe = lookup("Pipe", name);
-                    self.code.push(&format!("{{}} as __VLS_Transform<{pipe}>"));
-                } else {
-                    self.code.push("{} as any");
-                }
+                let name = if is_identifier(name) { name } else { "" };
+                let pipe_type = lookup("Pipe", name);
+                self.code.push(&format!("{{}} as __VLS_Transform<{pipe_type}>"));
                 self.code.mapped(")", pipe.name, Kind::ATOM, Feature::None);
             }
-            self.code.push("(");
-            self.piped(&pipe.value);
-            for argument in &pipe.arguments {
-                self.code.push(", ");
-                self.piped(argument);
+            self.code.push(if is_typed { "(" } else { ")!(" });
+            for (i, given) in std::iter::once(&pipe.value).chain(&pipe.arguments).enumerate() {
+                self.code.push(if i > 0 { ", " } else { "" });
+                let (opening, closing) =
+                    if is_typed { ("", "") } else { hidden(given.span.text(self.source)) };
+                self.code.push(opening);
+                self.piped(given);
+                self.code.push(closing);
             }
             self.code.mapped(")", end, Kind::ATOM, Feature::None);
             if after.is_some() {
@@ -1002,8 +1341,9 @@ impl<'a> Writer<'a> {
     fn reference(&mut self, name: &'a str, tag: &str, has_value: bool) {
         if has_value || tag.contains('-') {
             self.untyped.push(name);
-        } else if self.options.has(Options::ELEMENTS) {
-            self.code.push(&format!(" = __VLS_dom({});\n", quoted(tag)));
+        } else {
+            let before = if self.options.has(Options::ELEMENTS) { "(" } else { QUIET };
+            self.code.push(&format!(" = {before}__VLS_dom({}));\n", quoted(tag)));
             return;
         }
         self.code.push(" = {} as any;\n");
@@ -1132,7 +1472,7 @@ impl<'a> Writer<'a> {
                     chain.push("false".to_string());
                 }
                 self.code.push("{\n");
-                let blocks = condition.map_or(1, |_| 1 + self.aliases(&aliases, text));
+                let blocks = condition.map_or(1, |_| 1 + self.aliases(&aliases, text, true));
                 let start = self.code.len();
                 self.view(children);
                 self.end_view(start);
@@ -1234,11 +1574,12 @@ impl<'a> Writer<'a> {
 
     /// Declares the names of a condition's value, in the block that depends on it, and returns how many blocks that opens.
     /// The value is written again, before the names: one of them can also be in it.
-    fn aliases(&mut self, names: &[Span], text: Option<String>) -> usize {
+    fn aliases(&mut self, names: &[Span], text: Option<String>, is_typed: bool) -> usize {
         let names = names.iter().filter(|name| is_identifier(name.text(self.source)));
         let is_known = text.is_some() && names.clone().next().is_some();
         if let Some(text) = text.filter(|_| is_known) {
-            self.code.push("const __VLS_value = (");
+            self.code.push("const __VLS_value = ");
+            self.code.push(if is_typed { "(" } else { QUIET });
             let start = self.code.len();
             self.code.push(&format!("{text}\n"));
             self.expressions.push((start, self.code.len()));
@@ -1317,7 +1658,7 @@ impl<'a> Writer<'a> {
                     self.guards.push((format!("if (!({text}\n)) return;\n"), self.declared.len()));
                 }
                 let names: Vec<Span> = variables.iter().map(|variable| variable.name).collect();
-                let blocks = 1 + self.aliases(&names, text.filter(|_| is_typed));
+                let blocks = 1 + self.aliases(&names, text, is_typed);
                 for &(_, value) in &inputs[1..] {
                     self.statement(value);
                 }
@@ -1337,8 +1678,8 @@ impl<'a> Writer<'a> {
                 {
                     self.code.push("for (");
                     self.declare(item.name);
-                    let list = if is_typed { "__VLS_each(__VLS_list)" } else { "[] as any[]" };
-                    self.code.push(&format!(" of {list}) "));
+                    let (before, after) = if is_typed { ("", "") } else { (QUIET, ")") };
+                    self.code.push(&format!(" of {before}__VLS_each(__VLS_list){after}) "));
                 }
                 self.code.push("{\n");
                 // Another `let` is the item, too.
@@ -1352,12 +1693,15 @@ impl<'a> Writer<'a> {
                         ("$implicit", Some((name, _))) if name.start == variable.name.start => {
                             continue;
                         }
-                        _ if !is_typed => "{} as any",
                         ("$implicit", Some((_, item))) if list.is_some() => item,
                         ("ngForOf", _) if list.is_some() => "__VLS_list!",
                         (member, _) => loop_variable(member),
                     };
-                    self.constant(variable.name, value);
+                    if is_typed {
+                        self.constant(variable.name, value);
+                    } else {
+                        self.constant(variable.name, &format!("{QUIET}{value})"));
+                    }
                 }
                 for (i, &(_, value)) in inputs.iter().enumerate() {
                     if Some(i) != list {
@@ -1403,8 +1747,8 @@ impl<'a> Writer<'a> {
         ));
         let codes: Vec<_> = inputs.iter().map(|&(_, value)| self.repeated(value)).collect();
         let mut given = Vec::new();
-        // Values that are not checked tell nothing about the parameters.
-        if is_typed {
+        // Values that are not checked tell nothing about the parameters, but for the cursor.
+        if is_typed || !variables.is_empty() {
             for (input, value) in inputs {
                 if let Some(value) = self.given_value(*value) {
                     given.push((input.clone(), value));
@@ -1434,15 +1778,14 @@ impl<'a> Writer<'a> {
         if variables.is_empty() && conditions.is_empty() {
             return 1;
         }
-        if !variables.is_empty() && !is_typed {
-            // Angular does not ask the directive.
-            self.code.push("const __VLS_context = {} as any;\n");
-        } else if !variables.is_empty() {
+        if !variables.is_empty() {
             self.share(format!(
                 "const {name}_infer = __VLS_contextOf(__VLS_contextGuard<{types}>());\n"
             ));
+            // Without the option Angular does not ask the directive, and gives the variables `any`.
+            let quiet = if is_typed { "(" } else { QUIET };
             self.code.push(&format!(
-                "const __VLS_context = {name}_infer(null! as __VLS_Instance<{made}>);\n"
+                "const __VLS_context = {quiet}{name}_infer(null! as __VLS_Instance<{made}>));\n"
             ));
         }
         // What is known in the template is not after it.
@@ -1482,6 +1825,9 @@ impl<'a> Writer<'a> {
                 _ => self.code.push(&format!("[{}]", quoted(member))),
             }
             self.code.push(";\n");
+        }
+        if !is_typed {
+            self.code.unchecked.push(start..self.code.len());
         }
         self.end_view(start);
         2 + usize::from(has_conditions)
@@ -1602,7 +1948,16 @@ impl<'a> Writer<'a> {
     fn given(&mut self, element: &Element) -> Vec<(String, Given)> {
         let source = self.source;
         let mut given = Vec::new();
-        if !self.options.has(Options::INPUTS) {
+        // With only the other types, Angular has `any` for the parameters. Without any, `$event` is for the cursor.
+        let has_event = || {
+            element.attributes.iter().any(|(name, value)| {
+                name.text(source).starts_with(['(', 'o'])
+                    && value.is_some_and(|value| mentions(value.text(source), "$event"))
+            })
+        };
+        if !self.options.has(Options::INPUTS)
+            && (self.options.has(Options::OUTPUTS) || !has_event())
+        {
             return given;
         }
         for &(name, value) in &element.attributes {
@@ -1890,20 +2245,32 @@ impl<'a> Writer<'a> {
             let output = quoted(event);
             // Without content it can only be the element itself. Angular knows that since 20.2.
             let tag = element.tag.text(source);
-            let has_target = self.options.has(Options::EVENTS)
-                && VOID_ELEMENTS.contains(&tag)
+            let has_target = VOID_ELEMENTS.contains(&tag)
                 && !event.contains(':')
                 && mentions(value.text(source), "target");
             let event = event.split('.').next().unwrap_or_default();
             let event = quoted(event.split(':').next_back().unwrap_or_default());
             let is_custom = tag.contains('-');
             // Other elements can have the outputs of components, too, but which is not known.
-            let own = match (is_custom, self.options.has(Options::EVENTS)) {
-                (false, true) => format!("__VLS_Event<{event}>"),
-                _ => "any".to_string(),
+            let (is_output, is_event) =
+                (self.options.has(Options::OUTPUTS), self.options.has(Options::EVENTS));
+            // One that has the type `any` whatever it is keeps its type for the cursor, see `Adapter`.
+            let is_any = !is_output && (is_custom || !is_event);
+            let own = match (is_custom, is_any || is_event) {
+                (true, _) | (_, false) => "any".to_string(),
+                _ if is_any && has_target => {
+                    format!(
+                        "__VLS_Event<{event}> & {{ target: HTMLElementTagNameMap[{}] }}",
+                        quoted(tag)
+                    )
+                }
+                _ => format!("__VLS_Event<{event}>"),
             };
-            let output_type =
-                if self.options.has(Options::OUTPUTS) { "__VLS_Output" } else { "__VLS_AnyOutput" };
+            let output_type = match (is_any, is_output) {
+                (true, _) => "__VLS_AnyEvent",
+                (_, true) => "__VLS_Output",
+                _ => "__VLS_AnyOutput",
+            };
             if is_custom {
                 // `(name)` or `on-name`
                 let (before, after) = if text.starts_with('(') { (1, 1) } else { ("on-".len(), 0) };
@@ -1913,7 +2280,7 @@ impl<'a> Writer<'a> {
             self.code.push(&format!(
                 "(($event: {output_type}<__VLS_Component, __VLS_Directives, {output}, {own}>) => {{\n"
             ));
-            if has_target {
+            if has_target && is_event {
                 self.code.push(&format!("__VLS_target<{}>($event.target);\n", quoted(tag)));
             }
             for (guard, at) in self.guards.clone() {

@@ -143,6 +143,17 @@ impl Code {
         Some((Span { start: to_source(start), end: to_source(end) }, segment.features))
     }
 
+    /// Where `start..end`, which is at an edge of something that has a source, is in it.
+    #[must_use]
+    pub fn edge_of(&self, start: u32, end: u32) -> Option<Span> {
+        if let Some((span, _)) = self.source_of(start, end) {
+            return Some(span);
+        }
+        let index = self.segments.partition_point(|segment| segment.virtual_end < end);
+        let segment = self.segments.get(index).filter(|segment| segment.virtual_start <= start)?;
+        Some(Span { start: segment.original_start, end: segment.original_end })
+    }
+
     /// Leaves out the declarations at the start, one on each line up to `end`, that nothing uses: the checker looks at
     /// all of them after every edit, and some go through the types of the whole DOM.
     #[must_use]
