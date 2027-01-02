@@ -32,7 +32,7 @@ use crate::expression::{camelize, capitalize, closers_with, is_identifier, quote
 use crate::scope::{FreeName, free_names};
 use crate::vue::markup::is_native as is_native_tag;
 use crate::{Options, Output, with_syntax_tree};
-pub use pipe_bar::is_before_pipe_name;
+pub use pipe_bar::{is_before_pipe_name, pipe_names};
 use plain::{Parser, block_name, is_tag_end};
 use web_syntax::script::angular_pattern_end;
 
@@ -2829,7 +2829,7 @@ fn pipe_before<'a>(source: &'a str, mut pipe: &Pipe) -> Option<&'a str> {
 }
 
 /// The names of the pipes in `span`, an expression or the value of a structural directive.
-pub fn pipe_names(source: &str, span: Span) -> Vec<Span> {
+fn names_of_pipes(source: &str, span: Span) -> Vec<Span> {
     fn add(source: &str, expression: Expression, names: &mut Vec<Span>) {
         for pipe in expression.pipes {
             add(source, pipe.value, names);

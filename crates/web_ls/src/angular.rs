@@ -1069,32 +1069,15 @@ impl<'a> Scopes<'a> {
     }
 }
 
-/// The names of the pipes in the expressions of a template.
+/// The names of the pipes in the expressions of a template, or of each in a script.
 fn pipes(document: &Document) -> Vec<Span> {
-    let text = &*document.text;
-    let mut expressions = Vec::new();
-    let mut pos = 0;
-    while let Some(open) = text[pos..].find("{{").map(|at| pos + at + 2) {
-        let end = text[open..].find("}}").map_or(text.len(), |at| open + at);
-        expressions.push(Span::new(open, end));
-        pos = end;
-    }
-    let tree = markup::parse(text, Language::Html);
-    for attribute in tree.elements.iter().flat_map(|element| &element.attributes) {
-        if attribute.name.text(text).starts_with(['[', '*'])
-            && let Some(value) = attribute.value
-        {
-            expressions.push(value);
-        }
-    }
-    pipes_in(text, &expressions)
-}
-
-fn pipes_in(text: &str, expressions: &[Span]) -> Vec<Span> {
-    let names = expressions.iter().flat_map(|own| {
-        web_mapper::pipe_names(text, web_mapper::Span { start: own.start, end: own.end })
+    let whole = [Span::new(0, document.text.len())];
+    let templates = document.inline.as_ref().map_or(&whole[..], |(inline, _)| &inline.templates);
+    let names = templates.iter().flat_map(|template| {
+        let names = web_mapper::pipe_names(template.text(&document.text)).into_iter();
+        names.map(|name| Span { start: name.start, end: name.end }.shifted(template.start))
     });
-    names.map(|name| Span { start: name.start, end: name.end }).collect()
+    names.collect()
 }
 
 /// What the names in a template are. Of a script, each template is read on its own.
