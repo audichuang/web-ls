@@ -817,6 +817,8 @@ fn find_rightmost_valid_token(
             let mut scanner = scanner::get_scanner_for_source_file(source_file, start_pos);
             let mut tokens: Vec<P<Node>> = Vec::new();
             let visited: Vec<P<Node>> = rightmost_visited_nodes.borrow().clone();
+            // A template string without an end, in text that the parser skipped, is read up to the end of the file.
+            let node_end = n.end().expect_source("parsed nodes have source positions");
             for visited_node in visited {
                 // Trailing tokens that occur before this node.
                 let visited_pos =
@@ -828,7 +830,7 @@ fn find_rightmost_valid_token(
                         break;
                     }
                     let token_full_start = scanner.token_full_start();
-                    let token_end = scanner.token_end();
+                    let token_end = scanner.token_end().min(node_end);
                     start_pos = token_end;
                     let flags = scanner.token_flags();
                     tokens.push(source_file.get_or_create_token(
@@ -852,7 +854,7 @@ fn find_rightmost_valid_token(
                     break;
                 }
                 let token_full_start = scanner.token_full_start();
-                let token_end = scanner.token_end();
+                let token_end = scanner.token_end().min(node_end);
                 start_pos = token_end;
                 let flags = scanner.token_flags();
                 tokens.push(source_file.get_or_create_token(

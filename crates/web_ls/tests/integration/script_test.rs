@@ -1,6 +1,6 @@
 //! The scripts in HTML files.
 
-use tsrs_lsproto::{self as lsproto, Method};
+use tsrs_lsproto::{self as lsproto, Method, Value};
 
 use crate::harness::Project;
 
@@ -40,6 +40,32 @@ fn hover_completion_and_definition() {
     let response: lsproto::CompletionResponse = project.typed(Method::TEXT_DOCUMENT_COMPLETION, "");
     let items = response.list.map(|list| list.items).or(response.items).unwrap();
     assert!(items.iter().any(|item| item.label == "size"));
+    project.close();
+}
+
+/// The scanner reads a template string without an end up to the end of the file, and so out of the node that is around it.
+#[test]
+fn unfinished_template_strings() {
+    // As in TypeScript, nothing is completed in the string, and names are after it.
+    for (source, has_names) in
+        [("&@(/`/*|*/ ", false), ("&@(/` /*|*/", true), ("f(@(/`a/*|*/ ;\nconst b = 1;\n", false)]
+    {
+        let project = Project::new(&[("a.ts", source)]);
+        let response: lsproto::CompletionResponse =
+            project.typed(Method::TEXT_DOCUMENT_COMPLETION, "");
+        let items = response.list.map(|list| list.items).or(response.items).unwrap_or_default();
+        assert_eq!(!items.is_empty(), has_names, "{source}");
+        for method in [Method::TEXT_DOCUMENT_SIGNATURE_HELP, Method::TEXT_DOCUMENT_HOVER] {
+            let answer = project.request(method, "");
+            assert!(matches!(answer, Ok(Value::Null)), "{source}: {answer:?}");
+        }
+        project.close();
+    }
+    let source = "&@(/`/*|*/ ";
+    let project = Project::new(&[("a.ts", source)]);
+    let options = r#","options":{"tabSize":2,"insertSpaces":true}"#;
+    let answer = project.request(Method::TEXT_DOCUMENT_FORMATTING, options);
+    assert!(answer.is_ok(), "{source}: {answer:?}");
     project.close();
 }
 
