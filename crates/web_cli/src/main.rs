@@ -20,15 +20,19 @@ fn collect(force: bool) {
 fn main() -> ExitCode {
     #[cfg(target_os = "linux")]
     tsrs_core::allocator::init_mimalloc();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| arg == "--version") {
         println!("{}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
+    // Runs the ESLint of the project, which is code that the user has to trust.
+    let is_eslint = args.iter().any(|arg| arg == "--eslint");
+    args.retain(|arg| arg != "--eslint");
+    let extension = if is_eslint { WebExtension::with_eslint() } else { WebExtension::new() };
     tsrs_core::memsplit::set_heap_hooks(Default::default, collect);
     signals::notify_interrupts();
     let status = signals::run_with_signals(512 << 20, 101, move |ctx| {
-        lsp::run_lsp_with_extension(ctx, &args, Some(WebExtension::new()))
+        lsp::run_lsp_with_extension(ctx, &args, Some(extension))
     });
     ExitCode::from(status as u8)
 }

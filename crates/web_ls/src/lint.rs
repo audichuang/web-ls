@@ -44,7 +44,7 @@ const DEFAULT_RULES: [&str; 8] = [
     "require-array-sort-compare",
 ];
 
-struct Rules {
+pub struct Rules {
     rules: Vec<ConfiguredRule>,
     errors: Vec<String>,
 }
@@ -85,7 +85,7 @@ fn has_eslint_field(text: &str) -> bool {
     matches!(json::unmarshal(text), Ok(Value::Object(manifest)) if manifest.get("eslintConfig").is_some())
 }
 
-fn configured_rules(text: &str) -> Rules {
+pub fn configured_rules(text: &str) -> Rules {
     let mut result = Rules { rules: Vec::new(), errors: Vec::new() };
     let Ok(Value::Object(config)) = json::unmarshal(&without_comments(text)) else {
         return result;
@@ -238,9 +238,18 @@ pub fn diagnostics(
     result: &mut Vec<lsproto::Diagnostic>,
 ) {
     let (_, file) = ls.get_program_and_file(uri);
-    let rules = rules_for(index, file.file_name());
-    let found = run(ctx, ls, file, &rules, false);
-    result.extend(found.iter().filter_map(|found| to_lsp_diagnostic(ls, file, &rules, found)));
+    diagnostics_of(ctx, ls, file, &rules_for(index, file.file_name()), result);
+}
+
+pub fn diagnostics_of(
+    ctx: &Context,
+    ls: &LanguageService,
+    file: P<SourceFile>,
+    rules: &Rules,
+    result: &mut Vec<lsproto::Diagnostic>,
+) {
+    let found = run(ctx, ls, file, rules, false);
+    result.extend(found.iter().filter_map(|found| to_lsp_diagnostic(ls, file, rules, found)));
 }
 
 /// The fixes and suggestions of the lint problems the client asks about.

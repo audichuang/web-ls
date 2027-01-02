@@ -13,6 +13,7 @@ mod config;
 mod data;
 mod declared;
 mod document;
+mod eslint;
 mod features;
 mod formatting;
 mod hierarchy;
@@ -53,6 +54,8 @@ use crate::tailwind::Designs;
 
 #[derive(Default)]
 pub struct WebExtension {
+    /// Reports what the project's ESLint configuration asks for, if the user wants that.
+    eslint: Option<eslint::Eslint>,
     encoding: OnceLock<PositionEncoding>,
     index: OnceLock<Arc<Index>>,
     libraries: Arc<Libraries>,
@@ -104,6 +107,12 @@ impl Workspace {
 impl WebExtension {
     pub fn new() -> Arc<WebExtension> {
         Arc::default()
+    }
+
+    /// Also reports the problems that the project's ESLint configuration asks for. This runs code of the project: its
+    /// ESLint, to read the configuration.
+    pub fn with_eslint() -> Arc<WebExtension> {
+        Arc::new(WebExtension { eslint: Some(eslint::Eslint::default()), ..Default::default() })
     }
 
     /// Waits until the files of the workspace are indexed. Completion and links do not wait: until then they offer
@@ -736,6 +745,9 @@ impl Extension for WebExtension {
             #[expect(clippy::iter_over_hash_type, reason = "the index keeps them in a set, too")]
             for path in &paths {
                 index.file_changed(path);
+                if let Some(eslint) = &self.eslint {
+                    eslint.changed(path);
+                }
             }
             self.libraries.disk_changed(index, &paths);
         }
@@ -941,7 +953,11 @@ impl Extension for WebExtension {
         uri: &DocumentUri,
         diagnostics: &mut Vec<lsproto::Diagnostic>,
     ) -> Result<(), Error> {
-        if let Some(index) = self.index.get() {
+        if let Some(eslint) = &self.eslint {
+            if let Some(workspace) = self.workspace() {
+                eslint.diagnostics(ctx, ls, &workspace, uri, diagnostics);
+            }
+        } else if let Some(index) = self.index.get() {
             lint::diagnostics(ctx, ls, index, uri, diagnostics);
         }
         template::filter(
