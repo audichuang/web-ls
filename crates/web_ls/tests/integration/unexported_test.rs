@@ -311,3 +311,73 @@ fn definitions_of_classes_of_the_same_file() {
         project.close();
     }
 }
+
+/// Another file cannot import a class that is not exported, so it is not offered there.
+#[test]
+fn imports_of_classes_of_other_files() {
+    let host = format!("{}export {{ ShoutPipe, FakeCard as Tile }};\n", local("", "<app-/*|*/ />"));
+    // The list can be written in other ways.
+    let listed = CARD.replace("export class", "class") + "export{/* public */ Card}\n";
+    let page = "import { Component } from '@angular/core'
+@Component({ selector: 'app-page', template: `<app-/*|*/ />` })
+export class Page {}
+";
+    for (files, expected) in [
+        (
+            [
+                ("page.ts", page),
+                ("host.stories.ts", &host.replace("/*|*/", "")),
+                ("card.ts", &listed),
+            ],
+            vec!["Card (card.ts)"],
+        ),
+        (
+            [
+                ("host.stories.ts", &*host),
+                ("page.ts", &page.replace("/*|*/", "")),
+                ("card.ts", CARD),
+            ],
+            vec!["Card (card.ts)", "FakeCard (host.stories.ts)", "Page (page.ts)"],
+        ),
+    ] {
+        let project = project(&files);
+        let response: lsproto::CompletionResponse =
+            project.typed(Method::TEXT_DOCUMENT_COMPLETION, "");
+        let items = response.list.unwrap().items;
+        let mut found: Vec<_> = items
+            .iter()
+            .filter(|item| item.label.starts_with("app-"))
+            .filter_map(|item| item.detail.as_deref())
+            .collect();
+        found.sort_unstable();
+        assert_eq!(found, expected);
+        project.close();
+    }
+}
+
+/// Comments in a list of exports say nothing about what it has.
+#[test]
+fn imports_of_classes_in_lists_with_comments() {
+    let page = "import { Component } from '@angular/core'
+@Component({ selector: 'app-page', template: `<app-/*|*/ />` })
+class Page {}
+";
+    for (list, is_offered) in [
+        ("export { Card /* public */ }", true),
+        ("export {\n  Card // public, {not} internal\n}", true),
+        ("export {\n  other,\n  Card, // the last\n}", true),
+        ("export /* x */ { Card }", true),
+        ("export { /* Card */ other }", false),
+        ("export { other // Card\n}", false),
+        ("export { Card /* public */ as Tile }", false),
+    ] {
+        let card = CARD.replace("export class", "class") + "const other = 1\n" + list + "\n";
+        let project = project(&[("page.ts", page), ("card.ts", &card)]);
+        let response: lsproto::CompletionResponse =
+            project.typed(Method::TEXT_DOCUMENT_COMPLETION, "");
+        let items = response.list.map_or_else(Vec::new, |list| list.items);
+        let found = items.iter().any(|item| item.detail.as_deref() == Some("Card (card.ts)"));
+        assert_eq!(found, is_offered, "{list}");
+        project.close();
+    }
+}
