@@ -279,7 +279,8 @@ impl Script {
     fn component_names(&mut self, options: P<Node>) {
         for &property in options.properties() {
             if property.kind() != Kind::PropertyAssignment
-                || property.name().is_none_or(|name| name.text() != "components")
+                || property.name().and_then(ast::try_get_text_of_property_name).as_deref()
+                    != Some("components")
             {
                 continue;
             }

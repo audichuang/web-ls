@@ -951,7 +951,8 @@ const STRUCTURAL: &str = "import { Directive, Input, input } from '@angular/core
 interface Context<T> { $implicit: T; appLet: T; index: number }
 @Directive({ selector: '[appLet]' })
 export class Let<T> {
-  private seen = false
+  private seen = false;
+  [Symbol.toStringTag] = 'Let'
   @Input() set appLet(value: T) {}
   @Input() appLetOr?: { other: T }
   static ngTemplateContextGuard<T>(directive: Let<T>, context: unknown): context is Context<T> { return true }

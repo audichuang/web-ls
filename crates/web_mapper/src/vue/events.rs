@@ -78,6 +78,11 @@ impl Reader {
             }
             SyntaxKind::ImportDeclaration => {
                 let import = statement.as_import_declaration();
+                let specifier = import.module_specifier();
+                // Unfinished code can have any expression there.
+                if !ast::is_string_literal_like(specifier) {
+                    return;
+                }
                 let names =
                     import.import_clause.and_then(|own| own.as_import_clause().named_bindings);
                 let names = names.filter(|names| names.kind() == SyntaxKind::NamedImports);
@@ -88,7 +93,7 @@ impl Reader {
                     let original = own.property_name().unwrap_or(name);
                     let outside = Outside {
                         name: original.text().to_string(),
-                        specifier: import.module_specifier().text().to_string(),
+                        specifier: specifier.text().to_string(),
                     };
                     self.imported.push((name.text(), outside));
                 }

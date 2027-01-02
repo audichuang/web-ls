@@ -76,6 +76,16 @@ fn unfinished_class_expressions() {
             assert!(found.len() <= 1, "{file} {value}: {found:?}");
         }
     }
+    // The file ends there. Only a brace that closes the expression is not a part of it.
+    for (value, expected) in
+        [("{'own'", 2), ("{'own'}", 2), ("{", 1), ("{a", 1), ("{é", 1), ("{}", 1)]
+    {
+        let source = format!("<style>.o/*|*/wn {{}}</style>\n<p class={value}");
+        for file in ["A.astro", "A.svelte"] {
+            let found = references(&[(file, &source)]);
+            assert_eq!(found.len(), expected, "{file} {value}: {found:?}");
+        }
+    }
 }
 
 #[test]
