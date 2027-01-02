@@ -500,6 +500,8 @@ fn members_in(code: &str, name: &str) -> Vec<(usize, bool)> {
             }
         }
         match (quote, c) {
+            // The character after it is not read.
+            (Some(_), '\\') => pattern = at + 2,
             (Some(own), _) if own == c => quote = None,
             (None, '"' | '\'') => quote = Some(c),
             (None, '/') => pattern = angular_pattern_end(code, at).unwrap_or_default(),

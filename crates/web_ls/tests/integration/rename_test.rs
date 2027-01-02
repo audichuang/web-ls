@@ -1441,6 +1441,18 @@ fn classes_that_tests_share() {
             "testing/icon.ts: read() { return this.kind }",
         ]
     );
+    // A quote with `\` before it does not close the string, and one after `\\` does.
+    let fake = shared("").replace("template: ``", "templateUrl: './icon.html'");
+    let html = r"{{ 'it\'s ' + type + ' type' }} {{ '\\' + type }}";
+    let files = [
+        ("icon.ts", &*icon),
+        ("testing/icon.ts", &fake),
+        ("testing/icon.html", html),
+        ("page.spec.ts", spec),
+    ];
+    let changed = rename(&angular(&files), "kind").unwrap();
+    let line = r"testing/icon.html: {{ 'it\'s ' + kind + ' type' }} {{ '\\' + kind }}";
+    assert!(changed.iter().any(|own| own == line), "{changed:?}");
     let refused = run("@for (type of types; track type) { {{ type }} }", &[("page.spec.ts", spec)]);
     assert!(refused.unwrap_err().contains("It is not known where icon.ts uses 'type' of Fake"));
     // Its element is the one of the real class.
