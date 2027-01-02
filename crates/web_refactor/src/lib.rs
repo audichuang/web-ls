@@ -127,6 +127,21 @@ impl Selection<'_> {
     }
 }
 
+/// Whether `code_actions` can look for uses in the whole program: only when the user asked for a refactoring, or for a
+/// problem whose fix depends on calls, not on every cursor move.
+pub fn searches_program(params: &lsproto::CodeActionParams) -> bool {
+    // Parameters that are not used, or have no type.
+    let depends_on_calls = |own: &lsproto::Diagnostic| {
+        let code = own.code.as_ref().and_then(|code| code.integer);
+        matches!(code, Some(6133 | 6138 | 7006 | 7019 | 7044 | 7047))
+    };
+    if params.context.diagnostics.iter().any(depends_on_calls) {
+        return true;
+    }
+    let only = params.context.only.as_deref().unwrap_or_default();
+    only.iter().any(|only| KINDS.into_iter().any(|kind| only.contains(kind)))
+}
+
 pub fn code_actions(
     ctx: &Context,
     ls: &LanguageService,

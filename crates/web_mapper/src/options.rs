@@ -57,6 +57,8 @@ impl Options {
     /// Not an option of Angular: the helper types are in `@angular/core` (`angular_types::CORE`), so that templates import
     /// them and do not declare their own.
     pub const SHARED: Options = Options(1 << 19);
+    /// The template is not open: without an answer about it, only its declarations count.
+    pub const CLOSED: Options = Options(1 << 31);
 
     pub fn has(self, option: Options) -> bool {
         self.0 & option.0 != 0

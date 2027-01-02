@@ -708,9 +708,55 @@ impl ProjectCollectionBuilder {
                 if summary.opened.0.is_empty() { &summary.reopened } else { &summary.opened };
             let file_name = opened.file_name();
             let path = (self.to_path)(&file_name);
+            self.for_each_project(|entry| {
+                self.mark_opened(entry, &path, logger);
+                true
+            });
             let open_file_result =
                 self.ensure_configured_project_and_ancestors_for_file(&file_name, &path, logger);
             self.cleanup_configured_projects(Some(&open_file_result.retain), logger);
+        }
+    }
+
+    /// tsrs-only: whether the file was translated as one that is not open (`BuiltinContentMappers::closed`).
+    fn is_translated_as_closed(&self, file: P<tsrs_ast::SourceFile>) -> bool {
+        let own = self.session_options.builtin_content_mappers.as_ref();
+        own.is_some_and(|own| file.parse_options().mapper_options & own.closed != 0)
+    }
+
+    /// tsrs-only: a file that is opened is translated again.
+    fn mark_opened(&self, entry: &ProjectEntry, path: &Path, logger: &LogTree) {
+        let program = self.value_of(entry).value().and_then(|project| project.program);
+        let file = program.and_then(|program| program.get_source_file_by_path(path));
+        if file.is_some_and(|file| self.is_translated_as_closed(file)) {
+            let paths = std::slice::from_ref(path);
+            self.mark_files_changed(entry, paths, lsproto::FileChangeType::CHANGED, logger);
+        }
+    }
+
+    /// tsrs-only: see `Session::translate_closed_files`. This updates the programs, too: not every answer asks for all
+    /// of the projects that it reads.
+    pub(crate) fn did_request_closed_files(&self, logger: &LogTree) {
+        let mut has_changes = self.program_structure_changed.get();
+        self.for_each_project(|entry| {
+            let value = self.value_of(entry);
+            let program = value.value().and_then(|project| project.program);
+            let mut files = program.map_or(&[][..], |program| program.source_files()).iter();
+            if files.any(|&file| self.is_translated_as_closed(file)) {
+                value.change(&mut |project: &mut Project| {
+                    project.dirty = true;
+                    project.dirty_file_paths.clear();
+                });
+                has_changes |= self.update_program(entry, logger);
+            }
+            true
+        });
+        // As for a file that is requested: one that is open can be in no project now.
+        if has_changes {
+            self.cleanup_inferred_project(logger);
+            if self.inferred_project.value().is_some() {
+                self.update_program(&ProjectEntry::Inferred, logger);
+            }
         }
     }
 

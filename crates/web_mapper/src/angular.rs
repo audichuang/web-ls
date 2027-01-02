@@ -54,7 +54,7 @@ declare function __VLS_accept<T>({}: T): void;
 declare function __VLS_handler<E>(handler: ($event: E) => void): void;
 declare function __VLS_suggest<T>({}: T | {} | null | undefined): void;
 declare function __VLS_suggest<T>({}: unknown): void;
-declare function __VLS_read<T>({}: T): T extends import(\"@angular/core\").WritableSignal<infer V> ? V : T;
+declare function __VLS_read<T>({}: T): __VLS_Types.__VLS_Written<T>;
 declare function __VLS_contextGuard<E>(): [__VLS_Types.__VLS_Statics<E>] extends [{ ngTemplateContextGuard: any }] ? __VLS_Types.__VLS_Any<__VLS_Types.__VLS_Statics<E>> extends true ? __VLS_Types.__VLS_AnyContext : __VLS_Types.__VLS_Statics<E>[\"ngTemplateContextGuard\"] : __VLS_Types.__VLS_AnyContext;
 declare function __VLS_contextOf<D, X>(guard: (directive: D, context: any) => context is X): (directive: D) => X;
 declare function __VLS_guard<E, K extends string>(): __VLS_Types.__VLS_Any<E> extends true ? (directive: any, value: any) => boolean : __VLS_Types.__VLS_Or<Extract<__VLS_Types.__VLS_GuardOf<__VLS_Types.__VLS_Statics<E>, K>, (...args: any) => any>, (directive: any, value: any) => boolean>;
@@ -63,10 +63,9 @@ declare function __VLS_never(): never;
 declare const __VLS_shown: boolean;
 declare function __VLS_each<T>({}: T): __VLS_Types.__VLS_Any<T> extends true ? any[] : NonNullable<T> extends Iterable<infer U> ? U[] : any[];
 declare function __VLS_misused(value: () => void): any;
-declare function __VLS_target<T>(target: unknown): asserts target is typeof import(\"@angular/core\") extends { ɵassertType: any } ? T : unknown;
+declare function __VLS_target<T>(target: unknown): asserts target is __VLS_Types.__VLS_Target<T>;
 declare function __VLS_pipe_after<T>(): <R>({}: R) => __VLS_Types.__VLS_Any<T> extends true ? any : R;
 type __VLS_List<T> = __VLS_Types.__VLS_Any<typeof __VLS_Class> extends true ? T extends Iterable<any> ? T : any : T;
-type __VLS_Common = typeof import(\"@angular/common\") & { [name: string]: any };
 ";
 
 /// Those that return what is in the value, which for `any` the checker takes for `unknown`.
@@ -120,6 +119,12 @@ pub fn generate(file_name: &str, source: &str, options: Options) -> Output {
     let base = &*tspath::get_base_file_name(file_name);
     let module = base.strip_suffix(".html").unwrap_or(base);
     let class = capitalize(&camelize(&module.replace('.', "-")));
+    // The imports have to be the same. Types of its own import more or less, depending on which are used, and the events
+    // of `@angular/animations` import that.
+    let is_closed = options.has(Options::CLOSED)
+        && options.has(Options::SHARED)
+        && !["(@", "on-@"].iter().any(|event| source.contains(event));
+    let source = if is_closed { "" } else { source };
     translate(
         file_name,
         source,
@@ -605,6 +610,11 @@ fn translate(
         let _ = write!(class, "__VLS_Module extends {{ {}: infer C }} ? {found} : ", quoted(name));
     }
     class.push_str(if template.is_some() { "any" } else { "" });
+    // There whether a pipe uses it or not: with the same imports after an edit, or once the template is opened
+    // (`Options::CLOSED`), the checker replaces this file and keeps the rest of the program.
+    writer.code.push(
+        "type __VLS_Common = typeof import(\"@angular/common\") & { [name: string]: any };\n",
+    );
     let _ = write!(
         writer.code.text,
         "type __VLS_Module = typeof import({path});\ndeclare const __VLS_Class: {class};\n"
@@ -1254,7 +1264,7 @@ impl<'a> Writer<'a> {
             )
         } else {
             let own = match tag {
-                "ng-template" => "import(\"@angular/core\").TemplateRef<any>".to_string(),
+                "ng-template" => "__VLS_Types.__VLS_TemplateRef".to_string(),
                 _ if !self.options.has(Options::ELEMENTS) => "any".to_string(),
                 // It can be a component whose selector is not known here.
                 _ if tag.contains('-') && tag != "ng-container" => "any".to_string(),
@@ -2475,7 +2485,7 @@ impl<'a> Writer<'a> {
     /// The type of an event that is not the output of a class.
     fn event(&self, event: &str, tag: &str) -> String {
         if event.starts_with("animate.") {
-            return "import(\"@angular/core\").AnimationCallbackEvent".to_string();
+            return "__VLS_Types.__VLS_AnimationEvent".to_string();
         }
         if event.starts_with('@') {
             let is_checked = self.options.has(Options::OUTPUTS);

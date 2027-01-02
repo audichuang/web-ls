@@ -3,10 +3,13 @@
 use tsrs_core::ScriptKind;
 use web_mapper::{Options, generate};
 
+/// Of a template that is open.
+const ALL: Options = Options(!Options::CLOSED.0);
+
 /// Every mapped range must be in both texts, and copied text must be the same in both.
 fn check(file_name: &str, source: &str) {
     // Angular templates depend on the options.
-    for options in [Options(0), Options(u32::MAX)] {
+    for options in [Options(0), ALL] {
         let output = generate(file_name, source, options).unwrap();
         let map = output.code.span_map();
         assert_eq!(map.validate(&output.code.text, source).map(|e| e.error()), None, "{source}");
@@ -136,7 +139,7 @@ fn names_in_unfinished_conditions() {
         "<button [disabled]=\"ready?\">{{ ready }}</button>",
         "<button [a]=\"b ? : row => [{ c: d(row) }]\" [disabled]=\"ready\"></button>",
     ] {
-        let code = generate("/p/a.component.html", template, Options(u32::MAX)).unwrap().code.text;
+        let code = generate("/p/a.component.html", template, ALL).unwrap().code.text;
         let is_check = |line: &&str| line.starts_with("__VLS_accept") && line.contains("ready");
         let check = code.lines().rfind(is_check).unwrap();
         assert!(check.contains("( this.ready"), "{check}");

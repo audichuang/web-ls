@@ -1875,6 +1875,13 @@ impl Server {
             }
         }
 
+        if let (Some(extension), Some(session)) = (&self.extension, self.session.get())
+            && req.id.is_some()
+            && extension.asks_for_closed_files(req, &|file_name| session.is_open_file(file_name))
+        {
+            session.translate_closed_files(&ctx);
+        }
+
         if let Some(handler) = handlers().0.get(&req.method) {
             let start = Instant::now();
             let result = handler(self, &ctx, req);

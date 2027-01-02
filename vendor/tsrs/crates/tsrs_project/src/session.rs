@@ -1050,6 +1050,44 @@ impl Session {
         .unwrap()
     }
 
+    /// tsrs-only: the programs of later snapshots have the whole translation of files that are not open, too
+    /// (`BuiltinContentMappers::closed`).
+    pub fn translate_closed_files(&self, ctx: &Context) {
+        let Some(own) = &self.options.builtin_content_mappers else {
+            return;
+        };
+        if own.closed == 0 || own.translates_closed.load(Ordering::Acquire) {
+            return;
+        }
+        let _update = tsrs_core::runslots::blocking(|| self.snapshot_update_mu.lock().unwrap());
+        self.cancel_scheduled_snapshot_update();
+        let (file_changes, overlays, ata_changes, new_config) = self.flush_changes(ctx);
+        own.translates_closed.store(true, Ordering::Release);
+        self.update_snapshot(
+            ctx,
+            overlays,
+            SnapshotChange {
+                reason: UpdateReason::RequestedLanguageServiceProjectDirty,
+                file_changes,
+                ata_changes,
+                new_config,
+                closed_files: true,
+                ..Default::default()
+            },
+        );
+    }
+
+    /// tsrs-only: a file that was closed can still be open in the snapshot.
+    pub fn is_open_file(&self, file_name: &str) -> bool {
+        let snapshot = self.snapshot();
+        let path = snapshot.to_path(file_name);
+        // Held for both: a close goes from one to the other.
+        let pending = self.pending_file_changes.lock().unwrap();
+        let mut closed = pending.iter().filter(|change| change.kind == FileChangeKind::Close);
+        !closed.any(|change| snapshot.to_path(&change.uri.file_name()) == path)
+            && tsrs_overlays(&self.fs).contains_key(&path)
+    }
+
     // session.go:1099
     fn get_snapshot_and_default_project(
         &self,

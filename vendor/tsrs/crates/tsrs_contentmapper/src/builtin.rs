@@ -4,6 +4,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tsrs_ast::SourceFile;
 use tsrs_core::{Locale, P};
@@ -29,6 +30,12 @@ pub struct BuiltinContentMappers {
     /// A project whose bits change translates its files again. The function gets the name of the configuration file, or of the
     /// one that a project without one would have.
     pub options: Option<fn(&dyn ConfigFiles, &str) -> u32>,
+    /// The bit that the options of a file with a `referenced_only` mapper also have while it is not open. No file imports
+    /// it, so its translation can leave out what only answers about it need. It has to have the same imports, or the
+    /// whole program is built again when the file is opened.
+    pub closed: u32,
+    /// Set once an answer needed all of such files (`Session::translate_closed_files`): none has that bit from then on.
+    pub translates_closed: Arc<AtomicBool>,
 }
 
 /// What `BuiltinContentMappers::options` reads. The files are watched like those of the program.
@@ -47,6 +54,14 @@ impl fmt::Debug for BuiltinContentMappers {
 }
 
 impl BuiltinContentMappers {
+    /// `options` for a file that `mapper` translates, which is open or not.
+    pub fn options_for(&self, options: u32, mapper: &Mapper, is_open: bool) -> u32 {
+        let is_closed = mapper.definition.referenced_only
+            && !is_open
+            && !self.translates_closed.load(Ordering::Acquire);
+        if is_closed { options | self.closed } else { options & !self.closed }
+    }
+
     fn has(&self, mapper: &Mapper) -> bool {
         self.mappers.iter().any(|own| own.manifest == mapper.manifest)
     }

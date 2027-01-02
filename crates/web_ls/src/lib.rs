@@ -922,6 +922,8 @@ impl Extension for WebExtension {
             embedded: Some(web_mapper::embedded),
             referenced: Some(web_mapper::referenced),
             options: Some(web_mapper::options),
+            closed: web_mapper::Options::CLOSED.0,
+            translates_closed: Arc::default(),
         })
     }
 
@@ -1099,6 +1101,46 @@ impl Extension for WebExtension {
             Some(document) => workspace.answer(&document, &req),
             None => Ok(Value::Null),
         })))
+    }
+
+    fn asks_for_closed_files(&self, req: &RequestMessage, is_open: &dyn Fn(&str) -> bool) -> bool {
+        // Those that are only about the file itself. Any other can be about its uses in templates.
+        let is_about_file = match req.method {
+            Method::TEXT_DOCUMENT_DIAGNOSTIC
+            | Method::TEXT_DOCUMENT_HOVER
+            | Method::TEXT_DOCUMENT_SIGNATURE_HELP
+            | Method::TEXT_DOCUMENT_DEFINITION
+            | Method::TEXT_DOCUMENT_TYPE_DEFINITION
+            | Method::TEXT_DOCUMENT_DOCUMENT_HIGHLIGHT
+            | Method::TEXT_DOCUMENT_COMPLETION
+            | Method::COMPLETION_ITEM_RESOLVE
+            | Method::TEXT_DOCUMENT_SEMANTIC_TOKENS_FULL
+            | Method::TEXT_DOCUMENT_SEMANTIC_TOKENS_RANGE
+            | Method::TEXT_DOCUMENT_DOCUMENT_SYMBOL
+            | Method::TEXT_DOCUMENT_FOLDING_RANGE
+            | Method::TEXT_DOCUMENT_SELECTION_RANGE
+            | Method::TEXT_DOCUMENT_INLAY_HINT
+            // Its numbers come later, with another request.
+            | Method::TEXT_DOCUMENT_CODE_LENS
+            | Method::TEXT_DOCUMENT_FORMATTING
+            | Method::TEXT_DOCUMENT_RANGE_FORMATTING
+            | Method::TEXT_DOCUMENT_ON_TYPE_FORMATTING
+            | Method::TEXT_DOCUMENT_LINKED_EDITING_RANGE
+            | AUTO_INSERT => true,
+            Method::TEXT_DOCUMENT_CODE_ACTION => {
+                let params = req.unmarshal_params::<lsproto::CodeActionParams>();
+                params.is_ok_and(|params| !web_refactor::searches_program(&params))
+            }
+            _ => false,
+        };
+        let is_closed = || {
+            // As the server reads it: a path is a URI, too.
+            let uri = DocumentUri::from_json_string(&uri_of(req.params.as_ref())?.0).ok()?;
+            let path = path_of(&uri)?;
+            let extension = std::path::Path::new(&path).extension()?;
+            Some(extension.eq_ignore_ascii_case("html") && !is_open(&path))
+        };
+        !is_about_file || is_closed().unwrap_or(false)
     }
 
     fn code_actions(

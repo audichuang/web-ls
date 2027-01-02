@@ -228,7 +228,7 @@ impl CompilerHost for CompilerHostImpl {
     // GetContentMappedSourceFile implements compiler.CompilerHost.
     fn get_content_mapped_source_files(
         &self,
-        parse_options: SourceFileParseOptions,
+        mut parse_options: SourceFileParseOptions,
         mapper: &contentmapper::Mapper,
     ) -> Result<contentmapper::SourceFiles, contentmapper::Error> {
         self.ensure_alive();
@@ -237,6 +237,10 @@ impl CompilerHost for CompilerHostImpl {
         else {
             return Ok(contentmapper::SourceFiles::default());
         };
+        if let Some(own) = &self.session_options.builtin_content_mappers {
+            let options = parse_options.mapper_options;
+            parse_options.mapper_options = own.options_for(options, mapper, fh.is_overlay());
+        }
         let diagnostic_locale = locale_from_context(&self.builder_ctx());
         let Some(project) = self.content_mapper_project() else {
             return Err(contentmapper::Error::ProjectUnavailable);
