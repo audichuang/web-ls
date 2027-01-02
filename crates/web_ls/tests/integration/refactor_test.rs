@@ -274,6 +274,14 @@ fn remove_parameter_updates_calls() {
         "function f(unu/*|*/sed: number) {}\nf(g());\n",
         "function f(unu/*|*/sed: number) {}\n[1].forEach(f);\n",
         "function f(unu/*|*/sed: number) {}\nf(...args);\n",
+        "class A { m = (unu/*|*/sed: number) => 1; }\nclass B { m = (a: number) => a; }\nfunction run(either: A | B) { either.m(1); }\n",
+        "@C({ host: { '(a)': 'm(1)' } })\nclass A { m = (unu/*|*/sed: number) => 1; }\n",
+        "const A = class { constructor(unu/*|*/sed: number) {} };\nnew A(1);\n",
+        "class A { static a = new this(1); constructor(unu/*|*/sed: number) {} }\nnew A(1);\n",
+        "class A { constructor(unu/*|*/sed: number) {} }\nclass B extends A {}\nconst Make = B;\nnew Make(1);\n",
+        "class A { constructor(unu/*|*/sed: number) {} }\nclass X { constructor(x: number) {} }\nclass B extends A { constructor() { super(1); class Y extends X { constructor() { super(3); } } } }\n",
+        "class A { m(unu/*|*/sed: number) {} }\nclass B { m(a: number) {} }\nfunction run(either: A | B) { either.m(1); }\n",
+        "export function f(unu/*|*/sed: number) {}\nconst { f: g } = require('./a');\nconst own = require('./a').f(1);\n",
     ] {
         assert_eq!(
             refactor("a.ts", source, "refactor.rewrite", "Remove parameter"),
@@ -1095,5 +1103,61 @@ fn arrow_to_anonymous_function() {
             expected,
             "{source}"
         );
+    }
+}
+
+#[test]
+fn parameters_of_what_the_host_calls() {
+    let core = "export declare function Component(options: any): (target: any) => any\n\
+        export declare function HostListener(name: string, values?: string[]): any\n";
+    let import = "import { Component, HostListener as On } from '@angular/core'\n";
+    let method = "export class User { save(/*|*/a: number, b: string) {} }\n";
+    let is_offered = |user: &str, other: &str| {
+        let (user, other) = (format!("{import}{user}"), format!("{import}{other}"));
+        let files = [
+            ("package.json", r#"{"dependencies":{"@angular/core":"^20.0.0"}}"#),
+            ("node_modules/@angular/core/index.d.ts", core),
+            ("user.ts", user.as_str()),
+            ("other.ts", other.as_str()),
+        ];
+        refactor_files(&files, "refactor.rewrite", "Remove parameter").is_some()
+    };
+    for (options, expected) in [
+        ("host: { '(click)': 'save(1, \"x\")' }", false),
+        ("host: { '[id]': `a ? save(1, 'x') : ${b}` }", false),
+        ("host: { '(click)': 'saved(1)' }", true),
+        ("template: \"<p class=\\\"a\\\">{{ save(1, 'x') }}</p>\"", false),
+    ] {
+        let user = format!("@Component({{ {options} }})\n{method}");
+        assert_eq!(is_offered(&user, ""), expected, "{options}");
+    }
+    for (other, expected) in [
+        (
+            "import { User } from './user'\n@Component({ template: '', host: { '(a)': 'save(1, b)' } })\nclass B extends User {}\n",
+            false,
+        ),
+        (
+            "import { User } from './user'\nclass B extends User { @On('a', ['save(1, b)']) c() {} }\n",
+            false,
+        ),
+        (
+            "@Component({ template: '', host: { '(a)': 'save(1, b)' } })\nclass B { save(a: any, b: any) {} }\n",
+            true,
+        ),
+    ] {
+        assert_eq!(is_offered(method, other), expected, "{other}");
+    }
+}
+
+#[test]
+fn removes_parameter_of_default_export() {
+    for export in [
+        "export default function f(a: number, /*|*/b: number) {}\n",
+        "function f(a: number, /*|*/b: number) {}\nexport default f;\n",
+    ] {
+        let files = [("a.ts", export), ("b.ts", "import g from './a';\ng(1, 2);\n")];
+        let changed =
+            refactor_files(&files, "refactor.rewrite", "Remove parameter").expect("not offered");
+        assert!(changed.iter().any(|(_, text)| text.ends_with("g(1);\n")), "{changed:?}");
     }
 }
