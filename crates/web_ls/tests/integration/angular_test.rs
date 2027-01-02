@@ -1168,6 +1168,39 @@ fn values_without_strict_null_checks() {
 }
 
 #[test]
+fn problems_in_generated_code() {
+    let config = CONFIG
+        .replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1)
+        .replacen("\"strict\":true", "\"strict\":true,\"noUnusedLocals\":true", 1);
+    let card = CARD.replace("transform(value: string, times?: number)", "transform()");
+    for (template, expected) in [
+        ("{{count | shout}}{{ count | shout }}", vec!["2554 count"; 2]),
+        ("{{ | date }}", vec!["2554 | date"]),
+        // Without a use it gets a warning, unless its name says that this is meant.
+        ("@for (user of users; track $index) { <i></i> }", vec!["6133 user"]),
+        ("@for (_ of users; track $index) { @for (_user of users; track $index) { } }", vec![]),
+        ("@for (delete of users; track $index) { <i></i> }", vec![]),
+    ] {
+        let template = format!("/*|*/{template}\n");
+        let project = declared(&template, CLASS, &card, &config);
+        let report: lsproto::RelatedFullDocumentDiagnosticReport =
+            project.typed(Method::TEXT_DOCUMENT_DIAGNOSTIC, "");
+        let found: Vec<String> = report
+            .items
+            .iter()
+            .map(|item| {
+                let code = item.code.as_ref().and_then(|code| code.integer).unwrap_or_default();
+                let line = template.replace("/*|*/", "");
+                let (start, end) = (item.range.start.character, item.range.end.character);
+                format!("{code} {}", &line[start as usize..end as usize])
+            })
+            .collect();
+        assert_eq!(found, expected, "{template}");
+        project.close();
+    }
+}
+
+#[test]
 fn names_of_conditions() {
     let config =
         CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);

@@ -727,7 +727,18 @@ impl<'a> Writer<'a> {
         } else {
             self.code.copy(self.source, name, Feature::All);
         }
+        self.type_hint(name);
         self.declared.push(text);
+    }
+
+    /// After a name without a type: where the hint with the type is.
+    fn type_hint(&mut self, name: Span) {
+        self.code.mapped(
+            " ",
+            Span { start: name.end, end: name.end },
+            Kind::ATOM,
+            Feature::InlayHints,
+        );
     }
 
     /// Where names in an expression need a prefix, and which: variables, or members of the component.
@@ -1101,7 +1112,7 @@ impl<'a> Writer<'a> {
                     self.declaration(declaration);
                 }
                 self.view(children);
-                self.code.push("}\n}\n");
+                self.code.push("}\n}\n}\n");
             }
             "switch" => {
                 self.code.push("switch ");
@@ -1212,12 +1223,22 @@ impl<'a> Writer<'a> {
             // The list is not about the item, which can have a name in it.
             self.code.push("const __VLS_list = __VLS_each");
             self.statement(list);
-            self.code.push("for (");
+            // TypeScript has no hint for a variable of the loop itself.
+            self.code.push("for (const __VLS_item of __VLS_list) {\n");
+            let start = self.code.text.len() + "const ".len();
             self.declare(item);
-            self.code.push(" of __VLS_list) ");
+            let name = self.code.text[start..].trim().to_string();
+            self.code.push("= __VLS_item;\n");
+            // For TypeScript a variable of a loop can be without a use if its name starts like this.
+            if name.starts_with('_') {
+                self.code.push(&format!("void {name};\n"));
+            }
             self.derive(item, list);
-        } else if let Some(head) = head {
-            self.statement(head);
+        } else {
+            if let Some(head) = head {
+                self.statement(head);
+            }
+            self.code.push("{\n");
         }
         self.code.push("{\n");
     }
@@ -1676,7 +1697,12 @@ impl<'a> Writer<'a> {
                     "__VLS_Output<__VLS_Component, __VLS_Directives, {output}, __VLS_Event<{event}>>"
                 )
             };
-            self.code.push(&format!("(($event: {kind}) => {{\n"));
+            self.code.push(&format!("__VLS_handler<{kind}>(($event"));
+            self.type_hint(Span::new(
+                name.start as usize,
+                name.end as usize - usize::from(text.starts_with('(')),
+            ));
+            self.code.push(") => {\n");
             if has_target {
                 self.code.push(&format!("__VLS_target<{}>($event.target);\n", quoted(tag)));
             }

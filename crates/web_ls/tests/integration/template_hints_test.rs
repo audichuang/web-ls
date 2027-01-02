@@ -52,3 +52,30 @@ fn names_in_generated_code() {
         "<app-card [title]=\"name\" [size]=\"1\" title=\"a\" [(page)]=\"count\" />@if (users[0]) {{{ count }}}{{ name | shout }}\n",
     );
 }
+
+#[test]
+fn types_of_events() {
+    for expected in [
+        "<p (click‹: PointerEvent›)=\"count = $event.detail\"></p>\n",
+        "<p on-keyup.enter‹: KeyboardEvent›=\"count = 1\"></p>\n",
+        "<app-card (picked‹: { id: number }›)=\"count = $event.id\" (pageChange‹: number›)=\"count = $event\" />\n",
+    ] {
+        check(expected);
+    }
+}
+
+#[test]
+fn types_of_variables() {
+    for expected in [
+        "@for (user‹: { id: number; name: string }› of users; track user.id; let i = $index) { {{ user.name }} }\n",
+        "@for (item‹: any› of loose; track item) { @let item‹: number› = count; {{ item }} }\n",
+        "@for (delete‹: string› of ['a']; track $index) { {{ delete }} }\n",
+        "@let size‹: number› = count; {{ size }}\n",
+        "@if (users[0]; as user‹: { id: number; name: string }›) { {{ user.name }} }\n",
+        "<input #field‹: HTMLInputElement›>{{ field.value }}\n",
+        "<p *ngIf=\"name as text‹: string›\">{{ text }}</p>\n",
+        "<p *ngFor=\"let user of users; let i = index\">{{ user.name }}</p>\n",
+    ] {
+        check(expected);
+    }
+}
