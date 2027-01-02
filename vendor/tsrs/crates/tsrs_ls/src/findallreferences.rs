@@ -7,7 +7,7 @@ use tsrs_ast::{
     self as ast, CheckFlags, FileReference, Kind, ModifierFlags, Node, SemanticMeaning, SourceFile,
     SubtreeFacts, Symbol, SymbolFlags,
 };
-use tsrs_checker::{Checker, ContextFlags, EmitResolver};
+use tsrs_checker::{Checker, ContextFlags, EmitResolver, TypeFlags};
 use tsrs_compiler::Program;
 use tsrs_core::collections::{Set, new_set_with_size_hint};
 use tsrs_core::context::Context;
@@ -21,6 +21,7 @@ use crate::crossproject::{
     CrossProjectOrchestrator, combine_implementations, combine_location_array, combine_references,
     combine_vs_references,
 };
+use crate::host::MemberNamed;
 use crate::hover::get_quick_info_and_declaration_at_location;
 use crate::import_tracker::{
     DirectImports, ExportInfo, ExportKind, ImpExpKind, ImportTracker, ImportsResult,
@@ -64,6 +65,7 @@ pub struct RefOptions<'a> {
     pub(crate) use_: ReferenceUse, // other, references, rename
     pub(crate) implementations: bool,
     pub(crate) use_aliases_for_rename: bool, // renamed from providePrefixAndSuffixTextForRename. default: true
+    pub(crate) member_named: Option<MemberNamed>, // tsrs-only, for renames
     // tsrs-only: set if the results are added to those of the request's other searches.
     pub(crate) request: Option<&'a RequestSearches>,
 }
@@ -1073,6 +1075,7 @@ impl LanguageService {
             options.use_ = ReferenceUse::Rename;
             options.use_aliases_for_rename =
                 self.user_preferences().use_aliases_for_rename.is_true_or_unknown();
+            options.member_named = self.host.member_named();
         } else {
             options.use_ = ReferenceUse::References;
             if request.is_some() {
@@ -3218,6 +3221,9 @@ impl RefState<'_> {
                 search,
                 add_references_here,
             );
+            for &source_file in self.source_files {
+                self.search_for_strings(source_file, search, Some(scope));
+            }
         } else {
             // Global search
             for &source_file in self.source_files {
@@ -3291,7 +3297,9 @@ impl RefState<'_> {
     ) {
         let reference_location = astnav::get_touching_property_name(source_file, position);
 
-        if !is_valid_reference_position(reference_location, &search.text) {
+        let named = self.get_member_named_by(reference_location, &search.text);
+
+        if named.is_none() && !is_valid_reference_position(reference_location, &search.text) {
             // This wasn't the start of a token.  Check to see if it might be a
             // match in a comment or string if that's what the caller is asking
             // for.
@@ -3312,8 +3320,8 @@ impl RefState<'_> {
             return;
         }
 
-        let Some(mut reference_symbol) =
-            self.checker.get_symbol_at_location_exported(reference_location)
+        let Some(mut reference_symbol) = named
+            .or_else(|| self.checker.get_symbol_at_location_exported(reference_location))
         else {
             return;
         };
@@ -4072,7 +4080,69 @@ impl RefState<'_> {
                 search,
                 true, /*addReferencesHere*/
             );
+        } else {
+            self.search_for_strings(source_file, search, None);
         }
+    }
+
+    // tsrs-only: the name table and the scope of a private member leave out the strings that `member_named` knows.
+    fn search_for_strings(
+        &mut self,
+        source_file: P<SourceFile>,
+        search: &RefSearch,
+        searched: Option<P<Node>>,
+    ) {
+        let Some(member_named) = self.options.member_named else {
+            return;
+        };
+        if source_file.is_declaration_file()
+            || !search.symbol.flags().intersects(SymbolFlags::ClassMember)
+        {
+            return;
+        }
+        let text = source_file.text().as_bytes();
+        for position in memchr::memmem::find_iter(text, search.text.as_bytes()) {
+            let (before, after) = (&text[..position], &text[position + search.text.len()..]);
+            let is_argument = matches!(before.last(), Some(b'\'' | b'"' | b'`'))
+                && before.last() == after.first()
+                && matches!(before[..before.len() - 1].trim_ascii_end().last(), Some(b'(' | b','));
+            if !is_argument {
+                continue;
+            }
+            let position = u32::try_from(position).expect("source position exceeds u32");
+            let node = astnav::get_touching_property_name(source_file, position);
+            let is_searched =
+                searched.is_some_and(|own| ast::find_ancestor(node, |node| node == own).is_some());
+            if !is_searched && ast::is_string_literal_like(node) && member_named(node).is_some() {
+                self.get_references_at_location(source_file, position, search, true);
+            }
+        }
+    }
+
+    // tsrs-only: the member that a string names, as in `spyOn(own, 'name')`, if the types tell.
+    fn get_member_named_by(&mut self, string: P<Node>, name: &str) -> Option<P<Symbol>> {
+        let member_named = self.options.member_named?;
+        if !ast::is_string_literal_like(string) || string.text() != name {
+            return None;
+        }
+        let (object, property) = member_named(string)?;
+        let mut object = ast::skip_parentheses(object);
+        let mut owner = self.checker.get_type_at_location(object);
+        // `own as any` still is `own`.
+        while ast::is_assertion_expression(object)
+            && owner.flags().intersects(TypeFlags::AnyOrUnknown)
+        {
+            object = ast::skip_parentheses(object.expression().unwrap());
+            owner = self.checker.get_type_at_location(object);
+        }
+        if let Some(property) = property {
+            let holder = self.checker.get_non_nullable_type(owner);
+            let symbol = self.checker.get_property_of_type(holder, property)?;
+            owner = self.checker.get_type_of_symbol(symbol);
+        }
+        let owner = self.checker.get_non_nullable_type(owner);
+        let owner = self.checker.get_apparent_type(owner);
+        self.checker.get_property_of_type(owner, name)
     }
 
     // findallreferences.go:2735

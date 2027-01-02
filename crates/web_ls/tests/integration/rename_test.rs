@@ -1268,6 +1268,99 @@ fn listeners_of_components_that_an_alias_imports() {
     assert!(refused.unwrap_err().contains("Page.vue listens to"));
 }
 
+/// The types tell which member a string in a test names.
+#[test]
+fn names_in_strings_of_tests() {
+    const KNOWN: &str = "interface ComponentRef<C> { readonly instance: C; setInput(name: string, value: unknown): void }
+interface ComponentFixture<C> { componentRef: ComponentRef<C>; componentInstance: C }
+declare const TestBed: { createComponent<C>(type: new () => C): ComponentFixture<C>; inject<C>(type: new () => C): C }
+declare function spyOn(own: object, name: string): { and: unknown }
+declare function spyOnProperty(own: object, name: string, access?: string): void
+declare const vi: { spyOn<T, K extends keyof T>(own: T, name: K, access?: string): void }
+declare function make(): any
+";
+    let card = format!(
+        "{HEAD}@Component({{ selector: 'app-card', template: '' }})\nexport class Card {{\n@Input() si/*|*/ze = 0\nlo/*2*/ad() {{}}\nprivate re/*3*/ad() {{}}\n}}\nexport class Other {{ size = 1; load() {{}}; read() {{}} }}\n"
+    );
+    let marked = |member: &str| {
+        let mark = match member {
+            "size" => "/*|*/",
+            "load" => "/*2*/",
+            _ => "/*3*/",
+        };
+        let marked = card.replace(mark, "/*-*/").replace("/*|*/", "");
+        marked.replace("/*2*/", "").replace("/*3*/", "").replace("/*-*/", "/*|*/")
+    };
+    let run = |member: &str, body: &str| {
+        let spec = format!("import {{ Card, Other }} from './card'\n{KNOWN}{body}\n");
+        let files = [("card.ts", &*marked(member)), ("card.spec.ts", &spec)];
+        let changed = rename(&angular(&files), "next").unwrap();
+        let old = format!("'{member}'");
+        let is_changed = changed.iter().any(|line| line.starts_with("card.spec.ts"));
+        let line = format!("card.spec.ts: {}", body.replace(&old, "'next'"));
+        assert!(!is_changed || changed.contains(&line), "{changed:?}");
+        is_changed
+    };
+    for (member, body) in [
+        ("size", "const f = TestBed.createComponent(Card); f.componentRef.setInput('size', 1)"),
+        ("size", "const ref: ComponentRef<Card> = make(); ref.setInput('size', 1)"),
+        ("size", "vi.spyOn(new Card(), 'size', 'set')"),
+        ("size", "spyOnProperty(new Card(), 'size', 'get')"),
+        ("load", "let own = new Card(); spyOn(own as any, 'load')"),
+        ("load", "spyOn(TestBed.inject(Card), 'load')"),
+        ("load", "spyOn(TestBed.createComponent(Card).componentInstance, 'load')"),
+        ("load", "spyOn(Card.prototype, 'load')"),
+        ("load", "class Child extends Card {}; spyOn(new Child(), 'load')"),
+        ("read", "spyOn(new Card() as any, 'read')"),
+    ] {
+        assert!(run(member, body), "{body}");
+    }
+    for (member, body) in [
+        ("size", "TestBed.createComponent(Other).componentRef.setInput('size', 1)"),
+        ("size", "const ref: ComponentRef<any> = make(); ref.setInput('size', 1)"),
+        ("size", "const own = { setInput(name: string) {} }; own.setInput('size')"),
+        ("size", "const setInput = (name: string) => name; setInput('size')"),
+        ("load", "spyOn(new Other(), 'load')"),
+        ("load", "let own = new Card(); own = make(); spyOn(make(), 'load')"),
+        ("load", "function watch<Card extends Other>(own: Card) { spyOn(own, 'load') }"),
+        (
+            "load",
+            "const own = { inject(type: typeof Card) { return new Other() } }; spyOn(own.inject(Card), 'load')",
+        ),
+        ("load", "const own = class Card { load() {}; check() { spyOn(this, 'load') } }"),
+        ("load", r"spyOn(new Card(), 'load'.trim()); spyOn(new Card(), '\x6coad')"),
+        ("read", "spyOn(new Other(), 'read')"),
+    ] {
+        assert!(!run(member, body), "{body}");
+    }
+
+    let changed = |files: &[(&str, &str)]| rename(&angular(files), "next").unwrap();
+    let own = "export class Store {static lo/*|*/ad() {}\nload() {} }\n";
+    let spec = format!(
+        "import {{ Store }} from './store'\n{KNOWN}spyOn(new Store(), 'load')\nspyOn(Store, 'load')\n"
+    );
+    let lines = changed(&[("store.ts", own), ("store.spec.ts", &spec)]);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines.contains(&"store.spec.ts: spyOn(Store, 'next')".to_string()), "{lines:?}");
+    // A parameter of the constructor that is also a member.
+    let own = "export class Store { constructor(public lo/*|*/ad = 0) {} }\n";
+    let spec =
+        format!("import {{ Store }} from './store'\n{KNOWN}spyOnProperty(new Store(), 'load')\n");
+    let lines = changed(&[("store.ts", own), ("store.spec.ts", &spec)]);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    // `setInput()` takes the alias.
+    let own = marked("size").replace("@Input()", "@Input('wide')");
+    let spec = format!(
+        "import {{ Card }} from './card'\n{KNOWN}const f = TestBed.createComponent(Card)\nf.componentRef.setInput('size', 1)\nspyOn(f.componentInstance, 'size')\n"
+    );
+    let lines = changed(&[("card.ts", &own), ("card.spec.ts", &spec)]);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines.contains(&"card.spec.ts: spyOn(f.componentInstance, 'next')".to_string()),
+        "{lines:?}"
+    );
+}
+
 /// The template of a component in a test has only what that component imports.
 #[test]
 fn names_that_a_component_of_a_test_does_not_have() {

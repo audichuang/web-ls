@@ -6,7 +6,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use tsrs_ast::SourceFile;
+use tsrs_ast::{Node, SourceFile};
 use tsrs_core::{Locale, P};
 use tsrs_tsoptions::Mapper;
 
@@ -26,6 +26,8 @@ pub struct BuiltinContentMappers {
     /// Names the files an ordinary source file refers to without importing them, such as a template. Those with a
     /// `referenced_only` mapper join its program if they exist.
     pub referenced: Option<fn(P<SourceFile>) -> Vec<String>>,
+    /// Finds what a string names a member of (`tsrs_ls::MemberNamed`).
+    pub member_named: Option<fn(P<Node>) -> Option<(P<Node>, Option<&'static str>)>>,
     /// What the translation depends on in a project's configuration, as bits (`SourceFileParseOptions::mapper_options`).
     /// A project whose bits change translates its files again. The function gets the name of the configuration file, or of the
     /// one that a project without one would have.

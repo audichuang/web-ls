@@ -924,6 +924,7 @@ impl Extension for WebExtension {
             options: Some(web_mapper::options),
             closed: web_mapper::Options::CLOSED.0,
             translates_closed: Arc::default(),
+            member_named: Some(web_mapper::member_named),
         })
     }
 

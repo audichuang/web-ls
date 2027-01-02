@@ -1822,6 +1822,7 @@ impl Workspace {
         let known: Vec<(DocumentUri, Vec<lsproto::TextEdit>)> =
             changes.iter().map(|(uri, edits)| (uri.clone(), edits.clone())).collect();
         let mut edits = Edits(std::mem::take(changes));
+        let mut is_aliased = false;
         for (uri, own) in self.until_cancelled(known) {
             let Some(path) = crate::path_of(&uri) else {
                 continue;
@@ -1835,8 +1836,17 @@ impl Workspace {
             if !is_script && !matches!(path.rsplit_once('.'), Some((_, "html"))) {
                 continue;
             }
-            let classes =
-                if is_script { web_mapper::angular_classes(&path, &text) } else { Vec::new() };
+            // `own.name` and `spyOn(own, 'name')` declare nothing, and tests can have many of them.
+            let can_declare = |edit: &lsproto::TextEdit| {
+                let before = &text[..document.offset(edit.range.start) as usize];
+                let string = before.strip_suffix(['\'', '"', '`']).map(str::trim_end);
+                !before.ends_with('.') && !string.is_some_and(|own| own.ends_with(['(', ',']))
+            };
+            let classes = if is_script && own.iter().any(can_declare) {
+                web_mapper::angular_classes(&path, &text)
+            } else {
+                Vec::new()
+            };
             for edit in self.until_cancelled(own) {
                 let span = Span::new(
                     document.offset(edit.range.start) as usize,
@@ -1864,6 +1874,7 @@ impl Workspace {
                 }
                 let found = classes.iter().find_map(|class| {
                     let member = class.members.iter().find(|own| own.name.start == start)?;
+                    is_aliased |= member.alias.is_some();
                     member.alias.is_none().then_some((class, member))
                 });
                 if let Some((class, member)) = found {
@@ -1877,8 +1888,29 @@ impl Workspace {
                 }
             }
         }
+        if is_aliased {
+            self.keep_set_inputs(&mut edits);
+        }
         *changes = edits.0;
         Ok(())
+    }
+
+    /// `setInput()` takes the alias, which stays the same when the member gets another name.
+    fn keep_set_inputs(&self, edits: &mut Edits) {
+        for (uri, own) in &mut edits.0 {
+            let path = crate::path_of(uri).filter(|path| is_plain_script(path));
+            let Some((path, text)) =
+                path.and_then(|own| self.index.text(&own).map(|text| (own, text)))
+            else {
+                continue;
+            };
+            let document = self.other_document(&path, Arc::clone(&text));
+            own.retain(|edit| {
+                let start = document.offset(edit.range.start) as usize;
+                let before = text[..start].strip_suffix(['\'', '"', '`']);
+                !before.is_some_and(|own| own.trim_end().ends_with("setInput("))
+            });
+        }
     }
 
     /// Renames a member in the strings that bind the host element, of its class and those that extend it.
