@@ -216,13 +216,14 @@ pub(crate) fn new_parse_cache_with(
     let parse_regions = Arc::clone(&regions);
     let mut cache =
         new_ref_count_cache(options, move |key: &ParseCacheKey, fh: Arc<dyn FileHandle>| {
-            let text = fh.content();
-            let region = Region::new(file_region_first_chunk(text.len()));
+            let region = Region::new(file_region_first_chunk(fh.content().len()));
             let file = {
                 let _scope = region.enter();
-                let file = tsrs_parser::parse_source_file(
+                // The file reads the text of its handle, as in Go, so the region keeps the handle.
+                let fh: &'static Arc<dyn FileHandle> = tsrs_core::ptr::alloc(Arc::clone(&fh));
+                let file = tsrs_parser::parse_source_file_static(
                     key.source_file_parse_options.clone(),
-                    text,
+                    fh.content(),
                     key.script_kind,
                 );
                 file.hash.set(fh.hash());
@@ -265,7 +266,7 @@ pub(crate) fn new_parse_cache_with(
     cache
 }
 
-// The text is copied into the region; text, AST and binder data take about 8 times the text (measured on the
+// Text, AST and binder data take about 8 times the text (measured on the
 // private monorepo: 7.8x on average). Regions grow by a quarter when this is exceeded, and the region is trimmed to
 // what it used after binding.
 fn file_region_first_chunk(text_len: usize) -> usize {

@@ -329,6 +329,22 @@ pub(crate) unsafe fn discard(p: *mut u8, len: usize) {
     decommit(q, end - start);
 }
 
+/// `discard` for a range that is used again with the rest of its chunk: its pages are zeros until then.
+///
+/// # Safety
+/// Nothing may use the memory until it is handed out again.
+#[cfg(unix)]
+pub(crate) unsafe fn discard_for_reuse(p: *mut u8, len: usize) {
+    // SAFETY: this function's contract.
+    unsafe { discard(p, len) };
+    #[cfg(not(target_os = "linux"))]
+    {
+        // `discard` took the access away.
+        let start = p.addr() & !(page_size() - 1);
+        commit(p.with_addr(start), p.addr() + len - start, false);
+    }
+}
+
 /// Bytes of the reservation handed out as chunks and not released.
 pub(crate) fn reserved_in_use() -> usize {
     CHUNKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).live

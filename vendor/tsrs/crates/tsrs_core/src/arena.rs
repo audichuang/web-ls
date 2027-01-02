@@ -581,6 +581,10 @@ struct Slab {
     /// A chunk of a retired region (`Region::retire_on_free`) was carved from it: once every chunk is released, its
     /// pages go back to the system but its range is never handed out again (`slab_release`).
     retired: AtomicBool,
+    /// Released ranges of chunks, start -> end, joined where they touch, so that a page that two of them share goes back
+    /// with the second.
+    #[cfg(compressed_ptrs)]
+    dead: Mutex<BTreeMap<usize, usize>>,
 }
 
 const SLAB_SIZE: usize = 1 << 20;
@@ -603,6 +607,30 @@ thread_local! {
 /// every thread that ended kept its current slab: a watch session's checker and worker threads are made per build
 /// and end with it, and switching branches on vscode kept about 0.9 GB of the arena address range per round trip.
 struct CurrentSlab(Cell<(*const Slab, usize)>);
+
+#[cfg(all(compressed_ptrs, unix))]
+impl Slab {
+    /// Gives the pages of a released chunk, `start .. end`, back to the system.
+    fn discard(&self, start: usize, end: usize) {
+        let mut dead = self.dead.lock().unwrap();
+        let (mut from, mut to) = (start, end);
+        if let Some((&before, &its_end)) = dead.range(..start).next_back()
+            && its_end == start
+        {
+            from = before;
+        }
+        if let Some(after) = dead.remove(&end) {
+            to = after;
+        }
+        dead.insert(from, to);
+        // The pages at both ends, if the released neighbours have the rest of them.
+        let page = crate::reserve::page_size();
+        let from = from.max(start & !(page - 1));
+        let to = to.min(end.next_multiple_of(page));
+        // SAFETY: nothing uses the released chunks, and the slab is handed out again only as a whole.
+        unsafe { crate::reserve::discard_for_reuse(self.base.with_addr(from), to - from) };
+    }
+}
 
 impl CurrentSlab {
     fn get(&self) -> (*const Slab, usize) {
@@ -643,6 +671,8 @@ fn new_slab(size: usize, live: usize) -> *const Slab {
                 size,
                 live: AtomicUsize::new(live),
                 retired: AtomicBool::new(false),
+                #[cfg(compressed_ptrs)]
+                dead: Mutex::default(),
             }));
         }
     }
@@ -653,6 +683,8 @@ fn new_slab(size: usize, live: usize) -> *const Slab {
         size,
         live: AtomicUsize::new(live),
         retired: AtomicBool::new(false),
+        #[cfg(compressed_ptrs)]
+        dead: Mutex::default(),
     }))
 }
 
@@ -1566,7 +1598,20 @@ impl Drop for RegionInner {
                 retired::retire(start, size);
             }
         }
-        drop(chunks);
+        // A slab goes back as a whole. Until then the pages of this region's chunks would stay with a neighbour that lives
+        // on, as a parsed file does among the short regions of an auto-import index.
+        #[cfg(all(compressed_ptrs, unix))]
+        if !retire {
+            // `chunks` has the current chunk first, `slabs` has its slab last.
+            let chunks = chunks[1..].iter().chain(&chunks[..1]);
+            for (&slab, &(start, len)) in arena.slabs.borrow().iter().zip(chunks) {
+                // SAFETY: this region still holds its references to the slab.
+                let slab = unsafe { &*slab };
+                if slab.live.load(Ordering::Relaxed) > 1 {
+                    slab.discard(start, start + len);
+                }
+            }
+        }
         for &slab in arena.slabs.borrow().iter() {
             slab_release_ex(slab, retire);
         }

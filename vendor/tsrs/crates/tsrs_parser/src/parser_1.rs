@@ -319,7 +319,8 @@ pub fn parse_source_file_embedded(
     }
 }
 
-fn parse_source_file_static(
+/// `parse_source_file` without a copy of the text, which has to live as long as the file.
+pub fn parse_source_file_static(
     opts: SourceFileParseOptions,
     source_text: &'static str,
     script_kind: ScriptKind,
