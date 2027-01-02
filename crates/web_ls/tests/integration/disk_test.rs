@@ -155,6 +155,33 @@ fn a_package_that_is_installed_after_an_edit() {
     project.close();
 }
 
+/// The server releases files that it no longer needs after 30 seconds without a change.
+#[test]
+fn a_package_that_is_installed_after_the_idle_clean() {
+    let mut project = Project::new(&[
+        ("tsconfig.json", r#"{"compilerOptions":{"noLib":true},"files":["a.ts"]}"#),
+        (
+            "a.ts",
+            "import './old'\nimport { a } from 'pkg'\nimport { c } from './c'\nexport const b = [a, c]/*|*/\n",
+        ),
+        ("old.ts", "export const old = 1\n"),
+        ("c.ts", "export const c = 1\n"),
+    ]);
+    assert_eq!(errors(&project), [2307]);
+    // The program for this was built while `old.ts` was still cached, and the next one is a copy of it.
+    project.select("import './old'\n");
+    project.type_text("");
+    assert_eq!(errors(&project), [2307]);
+    project.change_on_disk("c.ts", Some("export const c = 2\n"));
+    assert_eq!(errors(&project), [2307]);
+    std::thread::sleep(std::time::Duration::from_secs(33));
+    assert_eq!(errors(&project), [2307]);
+    // Only that the directory was missing tells that the file matters.
+    project.change_on_disk("node_modules/pkg/index.d.ts", Some("export declare const a: 1\n"));
+    assert_eq!(errors(&project), [] as [i32; 0]);
+    project.close();
+}
+
 #[test]
 fn a_package_whose_installation_is_reported_as_a_change() {
     // The watcher of the server itself does not tell new files from changed ones.
