@@ -7,7 +7,9 @@ use tsrs_spanmap::{Feature, Kind};
 
 use super::template::{Attribute, Element, Node};
 use crate::code::{Code, LINK, Span};
-use crate::expression::{camelize, capitalize, closers, is_identifier, quoted};
+use crate::expression::{
+    camelize, capitalize, closers, is_blank, is_identifier, is_reserved, quoted,
+};
 
 /// Generated text to look for names of the component in.
 #[derive(Clone, Copy, Debug)]
@@ -53,6 +55,8 @@ pub struct Generator<'a> {
     pub tags: Vec<Tag>,
     pub slots: Vec<Slot>,
     pub refs: Vec<TemplateRef<'a>>,
+    /// The variables that directives such as `v-focus` would have.
+    pub directives: Vec<String>,
     /// The text of `<script setup>`.
     pub setup: &'a str,
     pub has_filters: bool,
@@ -81,7 +85,7 @@ enum Directive<'a> {
     ElseIf,
     Else,
     /// Any other directive that takes an expression.
-    Other,
+    Other(Option<Argument<'a>>),
 }
 
 #[derive(Clone, Copy)]
@@ -127,7 +131,7 @@ fn directive<'a>(source: &'a str, attribute: &Attribute) -> Directive<'a> {
         "if" => Directive::If,
         "else-if" => Directive::ElseIf,
         "else" => Directive::Else,
-        _ => Directive::Other,
+        _ => Directive::Other(own),
     }
 }
 
@@ -276,6 +280,7 @@ impl<'a> Generator<'a> {
             tags: Vec::new(),
             slots: Vec::new(),
             refs: Vec::new(),
+            directives: Vec::new(),
             setup: "",
             has_filters: false,
             guards: Vec::new(),
@@ -294,6 +299,24 @@ impl<'a> Generator<'a> {
     pub fn expression(&mut self, span: Span) {
         self.code.push("(");
         self.content(span);
+        self.code.push(")");
+    }
+
+    /// Writes the value of a property. Without one the code is not complete: as in vue-tsc, that is an error.
+    fn value(&mut self, span: Span) {
+        let text = span.text(self.source);
+        let closers = closers(text).filter(|_| is_blank(text));
+        let Some(closers) = closers else {
+            self.expression(span);
+            return;
+        };
+        self.code.push("(");
+        self.code.push(super::CONTEXT);
+        self.code.copy(self.source, span, Feature::All);
+        if text.contains("//") {
+            self.code.push("\n");
+        }
+        self.code.push(&closers);
         self.code.push(")");
     }
 
@@ -337,10 +360,14 @@ impl<'a> Generator<'a> {
             self.code.push("undefined");
             return;
         };
-        if text.trim().is_empty() {
-            // Completion needs something to complete: a property of the component.
+        if is_blank(text) {
+            // Completion needs something to complete: a property of the component. What follows makes it an expression;
+            // that there is no such property is a problem with generated code only, which is not reported.
             self.code.push(super::CONTEXT);
             self.code.copy(self.source, span, Feature::All);
+            self.code.push("\n");
+            self.code.push(&closers);
+            self.code.push("__VLS_nothing");
             return;
         }
         let start = self.code.len();
@@ -429,7 +456,7 @@ impl<'a> Generator<'a> {
         match condition {
             Some(Some(span))
                 if closers(span.text(self.source)).is_some_and(|c| c.is_empty())
-                    && !span.text(self.source).trim().is_empty() =>
+                    && !is_blank(span.text(self.source)) =>
             {
                 self.code.push("if ");
                 self.expression(span);
@@ -544,15 +571,20 @@ impl<'a> Generator<'a> {
                 self.code.push(&format!("var {variable} = __VLS_same"));
                 self.properties(element, form);
                 self.code.push(";\n");
+                let chosen = element.attributes.iter().find(|attribute| {
+                    matches!(directive(source, attribute),
+                        Directive::Bind(Some(argument)) if argument.text == "name")
+                });
+                if let Some(chosen) = chosen {
+                    match chosen.value {
+                        Some(value) => self.expression(value),
+                        None => self.unmapped("name"),
+                    }
+                    self.code.push(";\n");
+                }
                 let name = match element.value(source, "name") {
                     Some(name) => Some(name.to_string()),
-                    None if element.attributes.iter().any(|attribute| {
-                        matches!(directive(source, attribute),
-                            Directive::Bind(Some(argument)) if argument.text == "name")
-                    }) =>
-                    {
-                        None
-                    }
+                    None if chosen.is_some() => None,
                     None => Some("default".to_string()),
                 };
                 if let Some(name) = name {
@@ -626,7 +658,13 @@ impl<'a> Generator<'a> {
                 let text = value.text(self.source);
                 !text.trim().is_empty() && closers(text).is_some_and(|closers| closers.is_empty())
             }) else {
-                self.slot_link(argument.as_ref(), component);
+                match argument {
+                    Some(argument) if argument.is_dynamic => {
+                        self.expression(argument.span);
+                        self.code.push(";\n");
+                    }
+                    _ => self.slot_link(argument.as_ref(), component),
+                }
                 continue;
             };
             self.slot_link(argument.as_ref(), component);
@@ -654,7 +692,7 @@ impl<'a> Generator<'a> {
                 Directive::Bind(None) => {
                     if let Some(value) = attribute.value {
                         self.code.push(" ...");
-                        self.expression(value);
+                        self.value(value);
                         self.code.push(",");
                     }
                     continue;
@@ -663,11 +701,11 @@ impl<'a> Generator<'a> {
                     if argument.is_dynamic =>
                 {
                     self.code.push(" ...{ [String");
-                    self.expression(argument.span);
+                    self.value(argument.span);
                     self.code.push("]: ");
                     match (&directive, attribute.value) {
                         (Directive::On(_), Some(value)) => self.handler(value),
-                        (_, Some(value)) => self.expression(value),
+                        (_, Some(value)) => self.value(value),
                         _ => self.code.push("undefined"),
                     }
                     self.code.push(" },");
@@ -682,8 +720,11 @@ impl<'a> Generator<'a> {
                 continue;
             };
             // Of several with one name, such as `class` and `:class`, the last is the property.
+            // Vue joins the classes and the styles, so an object with more of them replaces none.
+            let is_joined = matches!(name.as_str(), "class" | "style");
             let is_repeated = element.attributes[index + 1..].iter().any(|later| {
                 property_of(source, later, form).is_some_and(|(other, _)| other == name)
+                    || is_joined && matches!(self::directive(source, later), Directive::Bind(None))
             });
             self.code.push(if is_repeated { " ...{ " } else { " " });
             self.property_name(&name, span);
@@ -694,13 +735,18 @@ impl<'a> Generator<'a> {
                 (Directive::Static, None) => self.code.push("true"),
                 (Directive::On(_), Some(value)) => self.handler(value),
                 (Directive::On(_), None) => self.code.push("() => {}"),
-                (Directive::Bind(_), Some(value)) => self.filtered(value),
-                (_, Some(value)) => self.expression(value),
+                (Directive::Bind(_), Some(value)) if !is_blank(value.text(source)) => {
+                    self.filtered(value);
+                }
+                (_, Some(value)) => self.value(value),
                 // `:name` is short for `:name="name"`.
                 (_, None) => {
                     let start = self.code.len();
                     let variable = camelize(span.text(source));
-                    if variable == span.text(source) && is_identifier(&variable) {
+                    if is_reserved(&variable) {
+                        self.code.push(super::CONTEXT);
+                        self.code.copy(source, span, Feature::All);
+                    } else if variable == span.text(source) && is_identifier(&variable) {
                         self.code.copy(source, span, Feature::All);
                         self.expressions.push(Expression { start, end: self.code.len() });
                     } else if is_identifier(&variable) {
@@ -753,17 +799,30 @@ impl<'a> Generator<'a> {
     /// The expressions of directives that are not properties.
     fn other_expressions(&mut self, element: &Element, is_fragment: bool) {
         for attribute in &element.attributes {
+            let directive = directive(self.source, attribute);
+            if let Directive::Other(argument) = directive {
+                let name = attribute.name.text(self.source).split([':', '.']).next();
+                self.directives.extend(name.map(camelize));
+                if let Some(argument) = argument.filter(|argument| argument.is_dynamic) {
+                    self.expression(argument.span);
+                    self.code.push(";\n");
+                }
+            }
             let Some(value) = attribute.value else {
                 continue;
             };
-            let is_other = match directive(self.source, attribute) {
-                Directive::Other | Directive::On(None) => true,
+            let is_other = match directive {
+                Directive::Other(_) | Directive::On(None) => true,
                 Directive::Model(_) => is_native(element.tag.text(self.source)),
                 Directive::Bind(_) => is_fragment,
                 _ => false,
             };
             if is_other {
-                self.expression(value);
+                if matches!(directive, Directive::Bind(_)) {
+                    self.value(value);
+                } else {
+                    self.expression(value);
+                }
                 self.code.push(";\n");
             }
         }
