@@ -6,6 +6,8 @@
 //! `user-list.html` belongs to `UserList` in `user-list.ts`, `user-list.component.html` to `UserListComponent` in
 //! `user-list.component.ts`. Otherwise every expression has the type `any`.
 
+mod pipe_bar;
+
 use std::fmt::Write as _;
 use std::ops::Range;
 
@@ -19,6 +21,7 @@ use crate::code::{Code, Edit, Piece, Span};
 use crate::expression::{camelize, capitalize, closers_with, is_identifier, quoted};
 use crate::scope::free_names;
 use crate::{Output, with_syntax_tree};
+pub use pipe_bar::is_before_pipe_name;
 use web_syntax::script::angular_pattern_end;
 
 /// What is between these is there twice, and has its problems in the other place.
@@ -514,12 +517,7 @@ impl<'a> Parser<'a> {
 
     fn block(&mut self, result: &mut Vec<Node>) {
         let rest = self.rest();
-        // Longer names first: `else if` starts with `else`.
-        let name = BLOCKS.iter().copied().find(|name| {
-            rest.strip_prefix(name)
-                .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric()))
-        });
-        let Some(name) = name else {
+        let Some(name) = block_name(rest) else {
             return;
         };
         let start = self.pos;
@@ -644,6 +642,14 @@ impl<'a> Parser<'a> {
             result.push((name, Some(value)));
         }
     }
+}
+
+/// The name of the block that the text after `@` starts.
+fn block_name(text: &str) -> Option<&'static str> {
+    // Longer names first: `else if` starts with `else`.
+    BLOCKS.iter().copied().find(|name| {
+        text.strip_prefix(name).is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric()))
+    })
 }
 
 fn is_tag_end(c: char) -> bool {
@@ -1054,7 +1060,11 @@ impl<'a> Writer<'a> {
                     self.code.push(&format!("const {name} = false as boolean;\n"));
                     self.declared.push(name);
                 }
-                let parts = || parts.iter().skip(1).map(|part| part.trimmed(self.source));
+                // With the space at the end: after `track ` completion asks for what is still to be written.
+                let parts = || {
+                    let rest = parts.iter().skip(1);
+                    rest.map(|part| Span { start: part.trimmed(self.source).start, ..*part })
+                };
                 // `track` can use a name for `$index`, also one that is after it.
                 let is_index = |span: &Span| span.text(self.source).trim_end().ends_with("$index");
                 let (indexes, others): (Vec<Span>, Vec<Span>) = parts()
@@ -1108,7 +1118,7 @@ impl<'a> Writer<'a> {
             _ => {
                 // `@defer (when condition)`
                 for part in self.statements_of(parameters) {
-                    let part = part.trimmed(self.source);
+                    let part = Span { start: part.trimmed(self.source).start, ..part };
                     if part.text(self.source).starts_with("when ") {
                         self.statement(Span::new(part.start as usize + 5, part.end as usize));
                     }

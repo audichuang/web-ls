@@ -170,7 +170,7 @@ fn astro_components_of_other_frameworks() {
     project.close();
 }
 
-const ANGULAR: [(&str, &str); 7] = [
+const ANGULAR: [(&str, &str); 8] = [
     ("package.json", r#"{"dependencies":{"@angular/core":"21","ng-kit":"1"}}"#),
     (
         "node_modules/@angular/core/package.json",
@@ -200,6 +200,11 @@ const ANGULAR: [(&str, &str); 7] = [
         "user-card.component.ts",
         "import { Component, input } from '@angular/core';\n@Component({ selector: 'app-user-card', template: '' \
          })\nexport class UserCard { name = input<string>() }\n",
+    ),
+    (
+        "shout.pipe.ts",
+        "import { Pipe } from '@angular/core';\n@Pipe({ name: 'shout' })\nexport class ShoutPipe { transform(value: \
+         string) { return value } }\n",
     ),
 ];
 
@@ -284,5 +289,155 @@ fn angular_library_inputs() {
     let found = complete(&project);
     assert!(!found.iter().any(|item| item.label == "[color]"));
     assert!(found.iter().any(|item| item.label == "kitButton"));
+    project.close();
+}
+
+/// Whether the pipe of the project is offered.
+fn offers_pipe(project: &Project) -> bool {
+    complete(project).iter().any(|item| item.label == "shout")
+}
+
+#[test]
+fn angular_pipes_in_blocks() {
+    for template in [
+        "@if (a | /*|*/) { }",
+        "@if (a |/*|*/) { }",
+        "@if (a | sh/*|*/) { }",
+        "@if (a | sh/*|*/out; as b) { {{ b }} }",
+        "@if (a) { } @else if (a | /*|*/) { }",
+        "@for (b of a | /*|*/; track b) { }",
+        "@for (b of a; track b | /*|*/) { }",
+        "@switch (a | /*|*/) { @case (1) { } }",
+        "@switch (a) { @case (a | /*|*/) { } }",
+        "@let b = a | /*|*/;",
+        "@defer (when a | /*|*/) { }",
+        "@defer (on idle; prefetch when a | /*|*/) { }",
+        "<p>\n  @if (\n    a | /*|*/\n  ) { }\n</p>",
+        "@for (b of a; track b) { @if ((b | /*|*/)) { } }",
+        "@if (')' + (a | /*|*/)) { }",
+        "@if (a | slice: 1 | /*|*/) { }",
+        // Still being written.
+        "@if (a | /*|*/",
+        "@if (a | /*|*/ {\n  <p [id]=\"a\">{{ a }}</p>\n}",
+        "@else if (a | /*|*/\n<p>a</p>",
+        "@for (b of a | /*|*/",
+        "@let b = a | /*|*/\n<p>a</p>",
+        "@defer (when a | /*|*/",
+        "@if (flag {\r\n<p [title]=\"名 | /*|*/\"></p>\r\n}",
+        "@let b = ok\n<p [title]=\"名 | /*|*/\"></p>",
+        "@let b = join(\"中;文\") | /*|*/;",
+        "@if (/;/.test(a) | /*|*/) { }",
+        "@if (/[)]/.test(a) | /*|*/) { }",
+        "@if (ready { <p [title]=\"名 | /*|*/\"></p> }",
+        "@if (a('甲;\r\n乙') | /*|*/) { }",
+        "@if (a // b) { {{ a | /*|*/ }} }",
+        "@if (1<a && (a | /*|*/)) { }",
+    ] {
+        let project = open_template(template, "", "");
+        assert!(offers_pipe(&project), "{template}");
+        project.close();
+    }
+    let project = open_template("@if (a | /*|*/) { }", "", "");
+    let found = complete(&project);
+    let item = found.iter().find(|item| item.label == "shout").expect("no such pipe");
+    let edited = project.execute(item.command.as_ref().expect("no command"));
+    let text = &edited[0].1;
+    assert!(text.contains("import { ShoutPipe } from './shout.pipe';"), "{text}");
+    assert!(text.contains("imports: [ShoutPipe],"), "{text}");
+    project.close();
+}
+
+#[test]
+fn angular_pipes_in_other_expressions() {
+    for template in [
+        "{{ a | /*|*/ }}",
+        "{{ a | /*|*/",
+        "{{ a ? (a | /*|*/) : 1 }}",
+        "{{ `a${a | /*|*/}` }}",
+        "<p [id]=\"a | /*|*/\"></p>",
+        "<p bind-id=\"a | /*|*/\"></p>",
+        "<p id=\"b {{ a | /*|*/ }}\"></p>",
+        "<p (click)=\"a | /*|*/\"></p>",
+        "<p *ngIf=\"a | /*|*/; else b\"></p>",
+        "<p *ngFor=\"let b of a | /*|*/\"></p>",
+        "{a | /*|*/, plural, =1 {b} other {c}}",
+        "{a | /*|*/, plural, =1 ",
+        "<p title=\"{{ '{{' + a | /*|*/ }}\"></p>",
+        "<p title=\"{{ b('}}') | /*|*/ }}\"></p>",
+        "{{ b('}}') | /*|*/ }}",
+        "{{ title\r\n<p [title]=\"名 | /*|*/\"></p>",
+        "{{ '<b>' + a | /*|*/ }}",
+        "<p data-bind-id=\"a | /*|*/\"></p>",
+        "<textarea>a <b {{ a | /*|*/ }}</textarea>",
+        "<textarea>{{ a }}</textarea>@if (a | /*|*/) { }",
+        "{a({ b: c }) | /*|*/, plural, other {d}}",
+    ] {
+        let project = open_template(template, "", "");
+        assert!(offers_pipe(&project), "{template}");
+        project.close();
+    }
+}
+
+#[test]
+fn no_angular_pipes_outside_of_expressions() {
+    for template in [
+        "a | /*|*/",
+        "@if (a) { b | /*|*/ }",
+        "(a) | /*|*/",
+        "<p title=\"a | /*|*/\"></p>",
+        "<!-- {{ a | /*|*/ }} -->",
+        "{{ 'a | /*|*/' }}",
+        "{{ a // | /*|*/\n }}",
+        "{{ /a|/*|*/b/ }}",
+        "<p [id]=\"'a | /*|*/'\"></p>",
+        "@if ('a | /*|*/') { }",
+        "@if (a || /*|*/) { }",
+        "@if (a; as b | /*|*/) { }",
+        "@let b = 'a | /*|*/';",
+        "@let b | /*|*/ = a;",
+        "@defer (on a | /*|*/) { }",
+        "@defer { } @placeholder (minimum 1 | /*|*/) { }",
+        "@i | /*|*/",
+        "{{ a | shout || /*|*/ b }}",
+        "@if (a | shout // note | /*|*/\r\n) { }",
+        "@for (b | /*|*/ of a; track b) { }",
+        "@for (b of /a|/*|*/b/.test(a) ? a : a; track b) { }",
+        "@for (b of a; track /a|/*|*/b/.test(b)) { }",
+        "@for (b of a; trackBy | /*|*/) { }",
+        "@defer (whenReady | /*|*/) { }",
+        "@if (ready\r\n<div>a | /*|*/</div>",
+        "<p>2 < 3 | /*|*/, plural, noun</p>",
+        "@if (a === '甲\r\n乙 | /*|*/') { }",
+        "@if (/a|/*|*/",
+        "<p data-id=\"a | /*|*/\"></p>",
+        "<textarea>@if (a | /*|*/) { }</textarea>",
+        "@if (a |/*|*/| b) { }",
+    ] {
+        let project = open_template(template, "", "");
+        assert!(!offers_pipe(&project), "{template}");
+        project.close();
+    }
+}
+
+/// A template that is not finished does not change what the next one in the script is.
+#[test]
+fn angular_pipes_in_scripts_with_several_templates() {
+    for first in ["<!--", "@if (a", "<p title=\"", "{{ a"] {
+        let source = format!(
+            "import {{ Component }} from '@angular/core';\n@Component({{ template: '{first}' }})\nexport class A {{}}\n\
+             @Component({{ template: '{{{{ 名 | /*|*/ }}}}' }})\nexport class B {{}}\n"
+        );
+        let mut files = vec![("a.ts", &*source), CONFIG];
+        files.extend(ANGULAR);
+        let project = Project::new(&files);
+        assert!(offers_pipe(&project), "{first}");
+        project.close();
+    }
+    let source = "import { Component } from '@angular/core';\n@Component({ template: 'a |' })\nexport class A {}\n\
+                  @Component({ template: '/*|*/' })\nexport class B {}\n";
+    let mut files = vec![("a.ts", source), CONFIG];
+    files.extend(ANGULAR);
+    let project = Project::new(&files);
+    assert!(!offers_pipe(&project));
     project.close();
 }
