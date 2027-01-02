@@ -1512,7 +1512,7 @@ impl Workspace {
         }
         let stem = tspath::get_base_file_name(own).trim_end_matches(".ts").to_string();
         let mut is_used = false;
-        for path in self.index.plain_scripts() {
+        for path in self.until_cancelled(self.index.plain_scripts()) {
             if *path == *own || path.contains("/node_modules/") {
                 continue;
             }
@@ -1725,7 +1725,7 @@ impl Workspace {
         if own.is_shared() {
             known.extend(family.iter().flat_map(|own| self.other_names(&own.class.name)).cloned());
         }
-        for path in paths {
+        for path in self.until_cancelled(paths) {
             let has_class = |text: &str| known.iter().any(|name| text.contains(&**name));
             let text = self.index.text(&path).filter(|text| text.contains(name) && has_class(text));
             let Some(text) = text else {
@@ -1753,7 +1753,7 @@ impl Workspace {
             |own: &Imported| own.original == "*" || known.iter().any(|name| name == own.original);
         // A type is enough to have its members.
         let text = text.replace("import type ", "import ");
-        for own in imported(&text).into_iter().filter(is_possible) {
+        for own in self.until_cancelled(imported(&text)).filter(is_possible) {
             let is_one = |known: &Source| match self.declared(path, own.name) {
                 Some(found) => found.name == known.class.name && found.file == known.path,
                 None => own.original == known.class.name,

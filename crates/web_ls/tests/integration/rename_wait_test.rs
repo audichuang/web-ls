@@ -48,7 +48,11 @@ export class Page{number} {{ @Input() size = 1; }}
 
 /// A project with a component that the templates of some pages use.
 fn start(pages: usize) -> Server {
-    let mut files = vec![
+    start_with(pages, Vec::new())
+}
+
+fn start_with(pages: usize, mut files: Vec<(String, String)>) -> Server {
+    files.extend([
         ("/p/tsconfig.json".to_string(), CONFIG.to_string()),
         ("/p/package.json".to_string(), MANIFEST.to_string()),
         (
@@ -58,7 +62,7 @@ fn start(pages: usize) -> Server {
         ("/p/node_modules/@angular/core/index.d.ts".to_string(), CORE.to_string()),
         ("/p/card.ts".to_string(), CARD.to_string()),
         ("/p/other.ts".to_string(), OTHER.to_string()),
-    ];
+    ]);
     for number in 0..pages {
         let (script, template) = page(number);
         files.push((format!("/p/page{number}.ts"), script));
@@ -143,6 +147,13 @@ impl Server {
         );
     }
 
+    fn cancel(&self, id: usize) {
+        let params = tsrs_core::json::unmarshal(&format!(r#"{{"id":{id}}}"#)).unwrap();
+        let method = Method::CANCEL_REQUEST;
+        let request = RequestMessage { method, params: Some(params), ..Default::default() };
+        self.client.write_msg(&request.message());
+    }
+
     fn request(&self, method: Method, params: String) -> Answer {
         let (send, answer) = mpsc::channel();
         let client = Arc::clone(&self.client);
@@ -174,7 +185,7 @@ impl Server {
         self.request(method, params)
     }
 
-    /// Starts a rename that stops where it reads a file, and goes on when the sender is dropped.
+    /// Starts a rename that stops where it reads a file (or the first whose path starts like that), and goes on when the sender is dropped.
     fn rename_until(&self, from: &str, file: &'static str) -> (Answer, mpsc::Sender<()>) {
         self.blocked_at(file, || self.rename(from))
     }
@@ -188,7 +199,7 @@ impl Server {
         let (release, released) = mpsc::channel::<()>();
         let released = Mutex::new(released);
         *self.on_read.lock().unwrap() = Arc::new(move |path| {
-            if path == file {
+            if path.starts_with(file) {
                 let _ = reach.send(());
                 let _ = released.lock().unwrap().recv();
             }
@@ -328,10 +339,7 @@ fn a_cancelled_rename_stops() {
         let (answer, release) = server.rename_until(from, file);
         // One of them is the rename's.
         for id in 0..10 {
-            let params = tsrs_core::json::unmarshal(&format!(r#"{{"id":{id}}}"#)).unwrap();
-            let method = Method::CANCEL_REQUEST;
-            let request = RequestMessage { method, params: Some(params), ..Default::default() };
-            server.client.write_msg(&request.message());
+            server.cancel(id);
         }
         server.hover();
         let count = Arc::new(AtomicUsize::new(0));
@@ -344,6 +352,54 @@ fn a_cancelled_rename_stops() {
         drop(release);
         assert_eq!(error_of(&answer), Some(ErrorCode::REQUEST_CANCELLED.0));
         assert!(count.load(Ordering::SeqCst) < 5, "{from}: it read {count:?} more files");
+        server.close.close().unwrap();
+    }
+}
+
+/// Who uses the class that tests have in place of a component is looked up in all scripts.
+#[test]
+fn a_cancelled_rename_stops_to_look_for_stand_ins() {
+    let mut files = vec![(
+        "/p/stubs.ts".to_string(),
+        "import { Component, Input } from '@angular/core';
+@Component({ selector: 'app-card', template: '' })
+export class CardStub { @Input() size = 1; }
+"
+        .to_string(),
+    )];
+    let mut all = Vec::new();
+    for number in 0..30 {
+        files.push((
+            format!("/p/via{number}.d.ts"),
+            "export { CardStub } from './stubs';".to_string(),
+        ));
+        files.push((
+            format!("/p/use{number}.spec.ts"),
+            format!("import {{ CardStub }} from './via{number}'; new CardStub().size;\n"),
+        ));
+        files.push((format!("/p/part{number}.d.ts"), "export declare const a: 1;".to_string()));
+        all.push(format!("import * as part{number} from './part{number}';\n"));
+    }
+    all.push("import { CardStub } from './stubs'; new CardStub().size;\n".to_string());
+    files.push(("/p/all.spec.ts".to_string(), all.concat()));
+    // The first ones are read to find out whether only tests use the class, the others to rename what they use of it.
+    for file in ["/p/via", "/p/part"] {
+        let server = start_with(3, files.clone());
+        let (answer, release) = server.rename_until("page0.html", file);
+        for id in 0..10 {
+            server.cancel(id);
+        }
+        // The texts are not kept then, so whoever goes on reads them again.
+        server.watched(&["gone"], FileChangeType::DELETED);
+        server.hover();
+        let count = Arc::new(AtomicUsize::new(0));
+        let reads = Arc::clone(&count);
+        *server.on_read.lock().unwrap() = Arc::new(move |_| {
+            reads.fetch_add(1, Ordering::SeqCst);
+        });
+        drop(release);
+        assert!(error_of(&answer).is_some());
+        assert!(count.load(Ordering::SeqCst) < 15, "{file}: it read {count:?} more files");
         server.close.close().unwrap();
     }
 }
