@@ -8,7 +8,7 @@ mod script;
 use std::collections::VecDeque;
 use std::hash::Hasher;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 
 use memchr::memmem;
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
@@ -225,6 +225,9 @@ pub struct Index {
     overlays: Mutex<FxHashMap<Box<str>, Overlay>>,
     /// Files and directories changed on disk since the last query.
     changed: Mutex<FxHashSet<Box<str>>>,
+    /// Held by the query that reads the changes: another must not answer before these are read, nor read an older text
+    /// after them. Apart from `changed`, as a notification must not wait for that. It has what was read during the scan.
+    refreshing: Mutex<FxHashSet<Box<str>>>,
     postponed: Mutex<Postponed>,
     scanned: (Mutex<bool>, Condvar),
     closed: AtomicBool,
@@ -242,6 +245,7 @@ impl Index {
             state: RwLock::default(),
             overlays: Mutex::default(),
             changed: Mutex::default(),
+            refreshing: Mutex::default(),
             postponed: Mutex::default(),
             scanned: (Mutex::new(false), Condvar::new()),
             closed: AtomicBool::new(false),
@@ -390,7 +394,7 @@ impl Index {
 
     pub fn remove_overlay(&self, path: &str) {
         self.overlays.lock().unwrap().remove(path);
-        self.changes().insert(path.into());
+        self.changed.lock().unwrap().insert(path.into());
     }
 
     pub fn overlay(&self, path: &str) -> Option<Arc<str>> {
@@ -405,7 +409,7 @@ impl Index {
         }
         // What builds write is not kept: in a workspace without styles no query may ever take it.
         if self.is_scanned(&tspath::get_directory_path(path)) || self.is_scanned(path) {
-            self.changes().insert(path.into());
+            self.changed.lock().unwrap().insert(path.into());
         } else if is_style(path) {
             // Others can import it.
             self.styles_version.fetch_add(1, Ordering::Release);
@@ -415,11 +419,6 @@ impl Index {
     /// The directory of a package was replaced, and with it its `package.json` and stylesheets.
     pub fn packages_changed(&self) {
         self.packages_version.fetch_add(1, Ordering::Release);
-    }
-
-    /// The changes, also after a query panicked while it read them.
-    fn changes(&self) -> MutexGuard<'_, FxHashSet<Box<str>>> {
-        self.changed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn note(&self, path: &str) {
@@ -438,11 +437,15 @@ impl Index {
 
     /// Brings the index up to date with edits. Every query starts with it.
     fn refresh(&self) {
-        // Held until the end: another query must not answer before these are read, nor read an older text after them.
-        let mut changes = self.changes();
+        let mut read_during_scan = self.refreshing.lock().unwrap_or_else(PoisonError::into_inner);
         let is_scanning = !*self.scanned.0.lock().unwrap();
+        let mut changed = std::mem::take(&mut *self.changed.lock().unwrap());
         // The scan can still write what it read before a change, so those are read again when it is done.
-        let changed = if is_scanning { changes.clone() } else { std::mem::take(&mut *changes) };
+        if is_scanning {
+            read_during_scan.extend(changed.iter().cloned());
+        } else {
+            changed.extend(std::mem::take(&mut *read_during_scan));
+        }
         let mut has_styles = self.read_changed(changed);
         let mut paths: Vec<Box<str>> = Vec::new();
         #[expect(clippy::iter_over_hash_type, reason = "the files are indexed independently")]

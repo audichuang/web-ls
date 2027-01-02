@@ -1,5 +1,6 @@
 //! What other programs do to the files while the server runs: its answers have to be those of a new one.
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use tsrs_lsproto::{self as lsproto, Method};
@@ -471,6 +472,74 @@ fn a_stylesheet_that_changes_during_the_scan() {
     index.scan();
     assert_ne!(index.styles_version(), *seen.get().unwrap());
     assert_eq!(index.tailwind_files("/p"), [] as [Arc<str>; 0]);
+}
+
+/// An index whose files call `on_read` with the path when they are read.
+fn watched_index(
+    files: &'static [(&str, &str)],
+    on_read: impl Fn(&Arc<Index>, &str) + Send + Sync + 'static,
+) -> Arc<Index> {
+    let files = vfstest::from_map(files.to_vec(), true);
+    let slot = Arc::new(OnceLock::<std::sync::Weak<Index>>::new());
+    let own = Arc::clone(&slot);
+    let files: &'static dyn FS = Box::leak(Box::new(files));
+    let replacements = wrapvfs::Replacements {
+        read_file: Some(Box::new(move |path| {
+            on_read(&own.get().unwrap().upgrade().unwrap(), path);
+            files.read_file(path)
+        })),
+        ..Default::default()
+    };
+    let fs = Arc::new(wrapvfs::wrap(files, replacements));
+    let index = Arc::new(Index::new(fs, &["/p".to_string()]));
+    slot.set(Arc::downgrade(&index)).expect("set once");
+    index
+}
+
+#[test]
+fn a_directory_that_changes_during_the_scan_is_read_once_more_then() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&reads);
+    let files = &[("/p/new/b.css", ".card { color: red }\n"), ("/p/z.css", ".z { color: red }\n")];
+    let index = watched_index(files, move |index, path| {
+        if path == "/p/new/b.css" {
+            counted.fetch_add(1, Ordering::SeqCst);
+        } else if counted.load(Ordering::SeqCst) == 0 {
+            index.file_changed("/p/new");
+            for _ in 0..3 {
+                assert_eq!(class_names(index), ["card".into()]);
+            }
+            assert_eq!(counted.load(Ordering::SeqCst), 1);
+        }
+    });
+    index.scan();
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    assert_eq!(class_names(&index).len(), 2);
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+}
+
+/// Notifications are handled one after the other, so one that waits holds up everything.
+#[test]
+fn a_change_that_is_reported_while_another_is_read() {
+    let is_scanned = Arc::new(AtomicBool::new(false));
+    let was_scanned = Arc::clone(&is_scanned);
+    let (sender, noted) = std::sync::mpsc::channel();
+    let index = watched_index(&[("/p/new/b.css", ".card { color: red }\n")], move |index, _| {
+        if was_scanned.swap(false, Ordering::SeqCst) {
+            let (done, is_done) = std::sync::mpsc::channel();
+            let index = Arc::clone(index);
+            std::thread::spawn(move || {
+                index.file_changed("/p/c.css");
+                let _ = done.send(());
+            });
+            sender.send(is_done.recv_timeout(std::time::Duration::from_secs(5))).unwrap();
+        }
+    });
+    index.scan();
+    is_scanned.store(true, Ordering::SeqCst);
+    index.file_changed("/p/new");
+    assert_eq!(class_names(&index), ["card".into()]);
+    assert_eq!(noted.recv().unwrap(), Ok(()));
 }
 
 #[test]
