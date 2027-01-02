@@ -1727,7 +1727,9 @@ impl Workspace {
         let templates: Vec<Document> = self
             .templates_with(name)
             .into_iter()
-            .filter(|own| in_message(&own.text, name))
+            .filter(|own| {
+                in_message(&own.text, name) || in_message(&own.text, &format!("this.{name}"))
+            })
             .collect();
         if templates.is_empty() {
             return Ok(());

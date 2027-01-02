@@ -365,6 +365,22 @@ fn names_in_messages() {
     ] {
         assert!(run(script, &html).unwrap_err().contains("in a message"));
     }
+    for (value, is_named) in [
+        ("this.count", true),
+        ("this . count", true),
+        ("this['count']", true),
+        ("total === '{' ? count : 0", true),
+        ("total.count", false),
+        ("total.this.count", false),
+    ] {
+        let html = format!("{{{value}, plural, other {{more}}}}\n");
+        let changed = run("co/*|*/unt = 1; total: any", &html);
+        let is_refused = changed.as_ref().is_err_and(|error| error.contains("in a message"));
+        assert_eq!(is_refused, is_named, "{value}: {changed:?}");
+    }
+    // The member, and not the variable of the template.
+    let html = "@let co/*|*/unt = 2;\n{{ count }} {this.count, plural, other {more}}\n";
+    assert_eq!(run("count = 1", html).unwrap().len(), 2);
     assert_eq!(
         run("count = 1; to/*|*/tal = 2", "{count, plural, other {{{total}}}}\n").unwrap(),
         [
