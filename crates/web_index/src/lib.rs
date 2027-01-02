@@ -412,6 +412,11 @@ impl Index {
         }
     }
 
+    /// The directory of a package was replaced, and with it its `package.json` and stylesheets.
+    pub fn packages_changed(&self) {
+        self.packages_version.fetch_add(1, Ordering::Release);
+    }
+
     /// The changes, also after a query panicked while it read them.
     fn changes(&self) -> MutexGuard<'_, FxHashSet<Box<str>>> {
         self.changed.lock().unwrap_or_else(PoisonError::into_inner)

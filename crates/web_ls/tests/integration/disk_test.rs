@@ -411,6 +411,41 @@ fn a_directory_that_is_deleted_during_the_scan() {
     assert_eq!(class_names(index), [] as [Box<str>; 0]);
 }
 
+/// What is kept with the version of the styles must not outlive the change.
+#[test]
+fn a_stylesheet_that_changes_during_the_scan() {
+    let files: &'static dyn FS = Box::leak(Box::new(vfstest::from_map(
+        [("/p/a.css", "@theme { --color-brand: red }\n")],
+        true,
+    )));
+    let index = Arc::new(OnceLock::<Arc<Index>>::new());
+    let seen = Arc::new(OnceLock::new());
+    let (scanned, seen_during) = (Arc::clone(&index), Arc::clone(&seen));
+    let replacements = wrapvfs::Replacements {
+        read_file: Some(Box::new(move |path| {
+            let text = files.read_file(path);
+            if text.as_ref().is_some_and(|text| text.contains("@theme")) {
+                let index = scanned.get().unwrap();
+                let before = index.styles_version();
+                files.write_file(path, ".card { color: red }\n").expect("the file can change");
+                index.file_changed(path);
+                let after = index.styles_version();
+                assert_ne!(after, before);
+                assert_eq!(index.tailwind_files("/p"), [] as [Arc<str>; 0]);
+                seen_during.set(after).unwrap();
+            }
+            // The scan goes on with the old text.
+            text
+        })),
+        ..Default::default()
+    };
+    let fs = Arc::new(wrapvfs::wrap(files, replacements));
+    let index = index.get_or_init(|| Arc::new(Index::new(fs, &["/p".to_string()])));
+    index.scan();
+    assert_ne!(index.styles_version(), *seen.get().unwrap());
+    assert_eq!(index.tailwind_files("/p"), [] as [Arc<str>; 0]);
+}
+
 #[test]
 fn configurations_that_lead_to_a_package_that_is_replaced() {
     let config = |strict: bool| format!(r#"{{"compilerOptions":{{"strict":{strict}}}}}"#);
