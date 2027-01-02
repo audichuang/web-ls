@@ -1,7 +1,8 @@
 //! Where the names that a script imports are declared.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
+use rustc_hash::FxHashMap;
 use tsrs_core::tspath;
 use web_index::is_plain_script;
 
@@ -14,10 +15,19 @@ use crate::project::package_of;
 const MOST_STEPS: usize = 16;
 
 /// A class and the file that declares it. A component of Vue is the `default` of its file.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Declared {
     pub name: String,
     pub file: Box<str>,
+}
+
+/// What a request has found out. The next one starts again, so a change needs no care.
+#[derive(Default)]
+pub struct Known {
+    declared: Mutex<FxHashMap<(Box<str>, Box<str>), Option<Declared>>>,
+    /// The only file that declares a class, by its name.
+    files: Mutex<FxHashMap<Box<str>, Option<Box<str>>>>,
+    other_names: OnceLock<FxHashMap<Box<str>, Vec<String>>>,
 }
 
 fn is_part(c: char) -> bool {
@@ -42,7 +52,14 @@ fn declares(text: &str, class: &str) -> bool {
 impl Workspace {
     /// What the script calls `name`. None if that is not known.
     pub(crate) fn declared(&self, path: &str, name: &str) -> Option<Declared> {
-        self.declared_within(path, name, MOST_STEPS)
+        let known = &self.known.names.declared;
+        let key = (path.into(), name.into());
+        if let Some(found) = known.lock().unwrap().get(&key) {
+            return found.clone();
+        }
+        let found = self.declared_within(path, name, MOST_STEPS);
+        known.lock().unwrap().insert(key, found.clone());
+        found
     }
 
     fn declared_within(&self, path: &str, name: &str, steps: usize) -> Option<Declared> {
@@ -139,15 +156,26 @@ impl Workspace {
                 return Some(own);
             }
         }
+        let known = &self.known.names.files;
+        if let Some(file) = known.lock().unwrap().get(name) {
+            return file.clone().map(|file| Declared { name: name.to_string(), file });
+        }
+        let file = self.only_file(name);
+        known.lock().unwrap().insert(name.into(), file.clone());
+        file.map(|file| Declared { name: name.to_string(), file })
+    }
+
+    /// The file that declares the class, if there is one and no script gives the name to something else.
+    fn only_file(&self, name: &str) -> Option<Box<str>> {
         if self.scripts_with(&format!("as {name}")).next().is_some() {
             return None;
         }
-        let mut files = self.index.plain_scripts().into_iter().filter(|path| {
+        let mut files = self.until_cancelled(self.index.plain_scripts()).filter(|path| {
             !path.contains("/node_modules/")
                 && self.index.text(path).is_some_and(|text| declares(&text, name))
         });
         let file = files.next()?;
-        files.next().is_none().then(|| Declared { name: name.to_string(), file })
+        files.next().is_none().then_some(file)
     }
 
     fn is_package(&self, from: &str, specifier: &str) -> bool {
@@ -167,9 +195,7 @@ impl Workspace {
     }
 
     fn scripts_with(&self, name: &str) -> impl Iterator<Item = Arc<str>> {
-        self.index
-            .plain_scripts()
-            .into_iter()
+        self.until_cancelled(self.index.plain_scripts())
             .filter(|path| !path.contains("/node_modules/"))
             .filter_map(|path| self.index.text(&path))
             .filter(move |text| text.contains(name) && words(text, name).next().is_some())
@@ -183,19 +209,30 @@ impl Workspace {
     }
 
     /// The names that scripts import or export the class with, if they are not its own.
-    pub(crate) fn other_names(&self, class: &str) -> Vec<String> {
-        let mark = format!("{class} as ");
-        let mut names = Vec::new();
-        for text in self.scripts_with(mark.trim_end()) {
-            for (at, _) in text.match_indices(&mark) {
-                let rest = &text[at + mark.len()..];
-                let end = rest.find(|c| !is_part(c)).unwrap_or(rest.len());
-                let name = rest[..end].to_string();
-                if !text[..at].ends_with(is_part) && name != class && !names.contains(&name) {
-                    names.push(name);
+    pub(crate) fn other_names(&self, class: &str) -> &[String] {
+        let known = self.known.names.other_names.get_or_init(|| {
+            let mut known: FxHashMap<Box<str>, Vec<String>> = FxHashMap::default();
+            // Without the space after it: a class can have the name `as`.
+            let mark = " as";
+            for text in self.scripts_with("as") {
+                for (at, _) in text.match_indices(mark) {
+                    // Names can have characters that are neither letters nor digits, but none of ASCII.
+                    let is_name = |c: char| is_part(c) || !c.is_ascii();
+                    let class = &text[text[..at].trim_end_matches(is_name).len()..at];
+                    let Some(rest) = text[at + mark.len()..].strip_prefix(' ') else {
+                        continue;
+                    };
+                    let name = &rest[..rest.find(|c| !is_part(c)).unwrap_or(rest.len())];
+                    if !class.is_empty() && name != class {
+                        let names = known.entry(class.into()).or_default();
+                        if !names.iter().any(|own| own == name) {
+                            names.push(name.to_string());
+                        }
+                    }
                 }
             }
-        }
-        names
+            known
+        });
+        known.get(class).map_or(&[], Vec::as_slice)
     }
 }

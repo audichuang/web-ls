@@ -30,6 +30,7 @@ mod quick_fix_test;
 mod react_test;
 mod refactor_test;
 mod rename_test;
+mod rename_wait_test;
 mod routes_test;
 mod script_test;
 mod shutdown_test;

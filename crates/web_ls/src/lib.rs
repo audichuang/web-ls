@@ -45,7 +45,7 @@ use tsrs_lsproto::{
 };
 use tsrs_project::BuiltinContentMappers;
 use tsrs_vfs::FS;
-use web_index::{FileKind, Index, is_plain_script, is_relevant};
+use web_index::{FileKind, Index, Texts, is_plain_script, is_relevant};
 use web_syntax::PositionEncoding;
 use web_syntax::markup::Language;
 
@@ -75,6 +75,32 @@ pub(crate) struct Workspace {
     pub encoding: PositionEncoding,
     /// Whether the client can place the cursor inside of completed text.
     pub snippets: bool,
+    /// That of the request, if work for it can take long.
+    pub ctx: Context,
+    pub known: Arc<Known>,
+    /// Keeps the texts of files for a request that asks for them again and again.
+    _texts: Option<Arc<Texts>>,
+}
+
+/// What a request has found out.
+#[derive(Default)]
+pub(crate) struct Known {
+    names: declared::Known,
+    classes: angular::rename::Known,
+}
+
+impl Workspace {
+    /// For a rename, which asks about all files for each name.
+    fn for_rename(self, ctx: &Context) -> Workspace {
+        let texts = Some(self.index.keep_texts());
+        Workspace { ctx: ctx.clone(), _texts: texts, ..self }
+    }
+
+    /// The items until the client cancels the request. What is made of a part of them never gets to it.
+    fn until_cancelled<I: IntoIterator>(&self, items: I) -> impl Iterator<Item = I::Item> + use<I> {
+        let ctx = self.ctx.clone();
+        items.into_iter().take_while(move |_| ctx.err().is_none())
+    }
 }
 
 impl WebExtension {
@@ -97,6 +123,9 @@ impl WebExtension {
             designs: Arc::clone(&self.designs),
             encoding: self.encoding.get().copied().unwrap_or(PositionEncoding::Utf16),
             snippets: self.snippets.get().copied().unwrap_or_default(),
+            ctx: Context::background(),
+            known: Arc::default(),
+            _texts: None,
         })
     }
 
@@ -874,6 +903,11 @@ impl Extension for WebExtension {
         }
     }
 
+    fn has_text(&self, uri: &DocumentUri) -> bool {
+        let index = self.index.get().zip(path_of(uri));
+        index.is_some_and(|(index, path)| index.overlay(&path).is_some())
+    }
+
     fn dispatch(&self, ctx: &Context, req: &RequestMessage) -> Result<Dispatch, Error> {
         if req.method == Method::COMPLETION_ITEM_RESOLVE {
             let item = req.params.clone().unwrap_or_default();
@@ -980,8 +1014,27 @@ impl Extension for WebExtension {
             }
             let is_component =
                 !is_plain_script(&path) || self.components.lock().unwrap().contains(&path);
-            if is_component && let Some(answer) = rename::dispatch(&workspace, &path, req)? {
-                return Ok(answer);
+            if is_component
+                && matches!(
+                    req.method,
+                    Method::TEXT_DOCUMENT_PREPARE_RENAME | Method::TEXT_DOCUMENT_RENAME
+                )
+            {
+                let workspace = workspace.for_rename(ctx);
+                let req = RequestMessage {
+                    id: req.id.clone(),
+                    method: req.method,
+                    params: req.params.clone(),
+                    ..Default::default()
+                };
+                // What the name is of can depend on any script.
+                return Ok(Dispatch::Later(Box::new(move || {
+                    if let Some(answer) = rename::dispatch(&workspace, &path, &req)? {
+                        return Ok(answer);
+                    }
+                    let own = Self::component_message(&workspace, &path, &req);
+                    Ok(own.unwrap_or(Dispatch::Pass))
+                })));
             }
             let own = is_component.then(|| Self::component_message(&workspace, &path, req));
             let own = own.flatten().or_else(|| Self::class_references(&workspace, &path, req));
@@ -1047,10 +1100,12 @@ impl Extension for WebExtension {
 
     fn renamed(
         &self,
+        ctx: &Context,
         params: &lsproto::RenameParams,
         edit: &mut lsproto::WorkspaceEdit,
     ) -> Result<(), Error> {
         self.workspace().map_or(Ok(()), |workspace| {
+            let workspace = workspace.for_rename(ctx);
             rename::finish(&workspace, &params.text_document.uri, edit).map_err(features::failed)
         })
     }
