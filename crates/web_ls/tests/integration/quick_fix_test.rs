@@ -165,6 +165,31 @@ fn lint_reports_and_fixes() {
     let error = r#"{ "rules": { "typescript/no-floating-promises": ["error", {}] } }"#;
     assert_eq!(messages(Some(error)), ["error no-floating-promises"]);
 
+    // The project chose its rules in a configuration that only its own linter reads.
+    for (name, text) in [
+        ("eslint.config.mjs", ""),
+        (".eslintrc.json", ""),
+        ("oxlint.config.ts", ""),
+        ("package.json", r#"{"eslintConfig": {"root": true}}"#),
+    ] {
+        let files = [config, ("a.ts", SOURCE), (name, text)];
+        let project = Project::new(&files);
+        let report: lsproto::RelatedFullDocumentDiagnosticReport =
+            project.typed(Method::TEXT_DOCUMENT_DIAGNOSTIC, "");
+        project.close();
+        assert!(report.items.iter().all(|item| item.source.as_deref() != Some("lint")), "{name}");
+    }
+    let project = Project::new(&[
+        config,
+        ("a.ts", SOURCE),
+        ("eslint.config.mjs.bak", ""),
+        ("package.json", r#"{"devDependencies": {"eslint": "9"}}"#),
+    ]);
+    let report: lsproto::RelatedFullDocumentDiagnosticReport =
+        project.typed(Method::TEXT_DOCUMENT_DIAGNOSTIC, "");
+    project.close();
+    assert!(report.items.iter().any(|item| item.source.as_deref() == Some("lint")), "a backup");
+
     let project = Project::new(&[config, ("a.ts", SOURCE)]);
     let report: lsproto::RelatedFullDocumentDiagnosticReport =
         project.typed(Method::TEXT_DOCUMENT_DIAGNOSTIC, "");

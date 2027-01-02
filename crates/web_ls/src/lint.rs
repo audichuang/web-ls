@@ -15,6 +15,22 @@ use web_index::Index;
 
 const SOURCE: &str = "lint";
 const CONFIG_FILE: &str = ".oxlintrc.json";
+/// Configurations that only the project's own linter can read.
+const UNREAD_CONFIG_FILES: [&str; 13] = [
+    "eslint.config.js",
+    "eslint.config.mjs",
+    "eslint.config.cjs",
+    "eslint.config.ts",
+    "eslint.config.mts",
+    "eslint.config.cts",
+    ".eslintrc",
+    ".eslintrc.js",
+    ".eslintrc.cjs",
+    ".eslintrc.yaml",
+    ".eslintrc.yml",
+    ".eslintrc.json",
+    "oxlint.config.ts",
+];
 
 /// Rules that find mistakes rather than enforce a style; they run where no configuration says otherwise.
 const DEFAULT_RULES: [&str; 8] = [
@@ -33,13 +49,23 @@ struct Rules {
     errors: Vec<String>,
 }
 
-/// The rules for a file: those of the nearest `.oxlintrc.json`, or the default ones.
+/// The rules for a file: those of the nearest `.oxlintrc.json`, or the default ones if the project has no linter.
 fn rules_for(index: &Index, file_name: &str) -> Rules {
     let mut directory = tspath::get_directory_path(file_name);
+    let mut has_linter = false;
     loop {
         if let Some(text) = index.text(&tspath::combine_paths(&directory, &[CONFIG_FILE])) {
             return configured_rules(&text);
         }
+        has_linter = has_linter
+            || index
+                .entries(&directory)
+                .files
+                .iter()
+                .any(|name| UNREAD_CONFIG_FILES.contains(&name.as_str()))
+            || index
+                .text(&tspath::combine_paths(&directory, &["package.json"]))
+                .is_some_and(|text| has_eslint_field(&text));
         let parent = tspath::get_directory_path(&directory);
         if parent == directory {
             break;
@@ -48,9 +74,15 @@ fn rules_for(index: &Index, file_name: &str) -> Rules {
     }
     let rules = DEFAULT_RULES
         .iter()
+        .filter(|_| !has_linter)
         .map(|name| ConfiguredRule { name: (*name).to_string(), options: Value::Null })
         .collect();
     Rules { rules, errors: Vec::new() }
+}
+
+/// Whether a `package.json` holds the configuration of an `ESLint` before version 9.
+fn has_eslint_field(text: &str) -> bool {
+    matches!(json::unmarshal(text), Ok(Value::Object(manifest)) if manifest.get("eslintConfig").is_some())
 }
 
 fn configured_rules(text: &str) -> Rules {
