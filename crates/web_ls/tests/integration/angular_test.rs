@@ -2081,6 +2081,19 @@ fn pipes_in_every_expression() {
     }
 }
 
+/// The translated code ends `@let` where Angular does.
+#[test]
+fn let_with_a_semicolon_in_a_string() {
+    let page = pages("templateUrl: './page.html'");
+    let html = "@let b = ';' + ('a' | upper/*|*/case);\n{{ b.nope }}";
+    let files = [("page.html", html), ("page.ts", &*page)];
+    let project = page_project(&files);
+    let hover: lsproto::Hover = project.typed(Method::TEXT_DOCUMENT_HOVER, "");
+    project.close();
+    assert!(format!("{hover:?}").contains("uppercase"), "{hover:?}");
+    assert_eq!(errors(page_project(&files)), ["2339 nope"]);
+}
+
 #[test]
 fn definitions_and_references_of_what_templates_use() {
     let page = pages("templateUrl: './page.html'");

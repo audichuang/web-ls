@@ -20,6 +20,13 @@ pub fn pipe_names(source: &str) -> Vec<Span> {
     scanner.found.into_iter().flat_map(|span| names_of_pipes(source, span)).collect()
 }
 
+/// Where the `@let` whose text is at `pos` ends. None if it is still being written.
+pub(super) fn end_of_let(source: &str, pos: usize) -> Option<usize> {
+    let mut scanner = Scanner::new(source, usize::MAX, pos);
+    scanner.expression(source.len(), End::Let, false);
+    scanner.rest().starts_with(';').then_some(scanner.pos)
+}
+
 /// What an expression ends with, other than the end of the text it is in.
 #[derive(Clone, Copy, PartialEq)]
 enum End {

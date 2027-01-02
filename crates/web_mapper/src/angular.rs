@@ -547,7 +547,7 @@ impl<'a> Parser<'a> {
         self.pos += name.len();
         if name == "let" {
             // `@let name = expression;`
-            let end = self.find(";");
+            let end = pipe_bar::end_of_let(self.source, self.pos).unwrap_or_else(|| self.find(";"));
             result.push(Node::Block {
                 name,
                 parameters: Some(Span::new(self.pos, end)),
