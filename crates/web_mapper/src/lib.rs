@@ -4,6 +4,7 @@
 //! send. A project that configures a mapper for a file extension gets that one instead.
 
 mod angular;
+mod angular_instances;
 pub mod angular_names;
 mod angular_types;
 mod astro;
@@ -194,6 +195,21 @@ pub fn templates(path: &str, text: &str) -> Vec<String> {
 pub fn angular_classes(path: &str, text: &str) -> Vec<angular_names::Class> {
     path.strip_suffix(".ts").map_or_else(Vec::new, |stem| {
         with_syntax_tree(stem, text, ".ts", ScriptKind::TS, angular_names::classes)
+    })
+}
+
+/// Where a script has a member of the instances of its own classes (`angular_instances::uses`).
+pub fn angular_uses(
+    path: &str,
+    text: &str,
+    classes: &[&str],
+    is_found: &dyn Fn(&str) -> Option<bool>,
+    name: &str,
+) -> Result<Vec<usize>, usize> {
+    path.strip_suffix(".ts").map_or(Ok(Vec::new()), |stem| {
+        with_syntax_tree(stem, text, ".ts", ScriptKind::TS, |file| {
+            angular_instances::uses(file, classes, is_found, name)
+        })
     })
 }
 
