@@ -402,7 +402,8 @@ fn class_after(text: &str) -> &str {
 /// Whether a script exports the class after a decorator, there or in a list.
 fn is_exported(text: &str, after: &str) -> bool {
     let class = class_after(after);
-    after.split_once("class ").is_some_and(|(modifiers, _)| modifiers.contains("export"))
+    let class_at = script::find_in_code(after, "class ").first().copied();
+    class_at.is_some_and(|at| !script::find_in_code(&after[..at], "export").is_empty())
         || script::find_in_code(text, "export").into_iter().any(|at| {
             let rest = text[at + "export".len()..].trim_start();
             if !rest.starts_with(['{', '/']) {

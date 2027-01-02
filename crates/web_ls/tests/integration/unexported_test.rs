@@ -355,13 +355,31 @@ export class Page {}
     }
 }
 
-/// Comments in a list of exports say nothing about what it has.
+/// Comments and strings say nothing about what a file exports.
 #[test]
-fn imports_of_classes_in_lists_with_comments() {
+fn imports_of_classes_with_comments() {
     let page = "import { Component } from '@angular/core'
 @Component({ selector: 'app-page', template: `<app-/*|*/ />` })
 class Page {}
 ";
+    let is_card_offered = |card: &str| {
+        let project = project(&[("page.ts", page), ("card.ts", card)]);
+        let response: lsproto::CompletionResponse =
+            project.typed(Method::TEXT_DOCUMENT_COMPLETION, "");
+        let items = response.list.map_or_else(Vec::new, |list| list.items);
+        let found = items.iter().any(|item| item.detail.as_deref() == Some("Card (card.ts)"));
+        project.close();
+        found
+    };
+    for (before, is_offered) in [
+        ("// The class Card shows a title.\nexport class", true),
+        ("/* A class Card. */ export class", true),
+        ("@Other('class Card')\nexport class", true),
+        ("// Do not export it.\nclass", false),
+        ("@Other('export')\nclass", false),
+    ] {
+        assert_eq!(is_card_offered(&CARD.replace("export class", before)), is_offered, "{before}");
+    }
     for (list, is_offered) in [
         ("export { Card /* public */ }", true),
         ("export {\n  Card // public, {not} internal\n}", true),
@@ -372,12 +390,6 @@ class Page {}
         ("export { Card /* public */ as Tile }", false),
     ] {
         let card = CARD.replace("export class", "class") + "const other = 1\n" + list + "\n";
-        let project = project(&[("page.ts", page), ("card.ts", &card)]);
-        let response: lsproto::CompletionResponse =
-            project.typed(Method::TEXT_DOCUMENT_COMPLETION, "");
-        let items = response.list.map_or_else(Vec::new, |list| list.items);
-        let found = items.iter().any(|item| item.detail.as_deref() == Some("Card (card.ts)"));
-        assert_eq!(found, is_offered, "{list}");
-        project.close();
+        assert_eq!(is_card_offered(&card), is_offered, "{list}");
     }
 }
