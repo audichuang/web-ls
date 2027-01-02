@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 // Edits files at random and checks that the server neither fails nor falls behind: after the edits it has to answer
-// as a server does that opens the result. A failure is written to a file with the edits that lead to it.
+// as a server does that opens the result. What a rename or a quick fix would change has to be in the text. A failure is
+// written to a file with the edits that lead to it.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { languageOf } from "./compare/languages.mjs";
 import { ROOT, args, main, requireValue } from "./lib/cli.mjs";
-import { Client, positionAt } from "./lib/lsp.mjs";
+import { Client, offsetAt, positionAt } from "./lib/lsp.mjs";
 
 const PROJECT = path.join(ROOT, "tools/compare/project");
 
@@ -31,13 +32,13 @@ const PIECES = [
 
 const POSITIONAL = [
   "hover", "completion", "definition", "typeDefinition", "implementation", "references", "documentHighlight",
-  "signatureHelp", "prepareRename", "linkedEditingRange", "prepareCallHierarchy", "prepareTypeHierarchy",
+  "signatureHelp", "prepareRename", "rename", "linkedEditingRange", "prepareCallHierarchy", "prepareTypeHierarchy",
 ];
 const WHOLE = [
   "diagnostic", "documentSymbol", "foldingRange", "documentLink", "documentColor", "semanticTokens/full", "codeLens",
 ];
 /** Compared with a server that did not see the edits. */
-const COMPARED = ["documentSymbol", "foldingRange", "documentLink", "semanticTokens/full", "diagnostic"];
+const COMPARED = ["documentSymbol", "foldingRange", "documentLink", "semanticTokens/full", "diagnostic", "rename"];
 
 /** Numbers from 0 to 1 that depend on the seed only. */
 function random(seed) {
@@ -63,11 +64,32 @@ const normalize = (result) => {
     delete plain.resultId;
     plain.items.sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1));
   }
+  // The files of an edit are in no order.
+  if (plain?.changes) plain.changes = Object.entries(plain.changes).sort(([a], [b]) => (a < b ? -1 : 1));
   return JSON.stringify(plain);
 };
 
 /** A failure a user would notice; "you cannot rename this" is an answer. */
 const isFailure = (error) => error && (error.code === -32603 || /timeout|exited|panic/i.test(error.message));
+
+/** What is wrong with an edit, if anything: each range has to be in the text, and no two may overlap. */
+function wrongEdit(edit, uri, text) {
+  const changes = [
+    ...Object.entries(edit?.changes ?? {}),
+    ...(edit?.documentChanges ?? []).filter(({ edits }) => edits).map(({ textDocument, edits }) => [textDocument.uri, edits]),
+  ];
+  for (const [file, edits] of changes) {
+    const own = file === uri ? text : fs.existsSync(new URL(file)) ? fs.readFileSync(new URL(file), "utf8") : "";
+    const same = (position, offset) => {
+      const { line, character } = positionAt(own, offset);
+      return line === position.line && character === position.character;
+    };
+    const spans = edits.map(({ range }) => [range, offsetAt(own, range.start), offsetAt(own, range.end)]);
+    if (spans.some(([range, start, end]) => start > end || !same(range.start, start) || !same(range.end, end))) return "a range is not in the text";
+    spans.sort(([, a, b], [, c, d]) => a - c || b - d);
+    if (spans.some(([, start], i) => i > 0 && start < spans[i - 1][2])) return "two edits overlap";
+  }
+}
 
 async function start(binary, root, timeout) {
   const client = new Client("web-ls", [binary, "--stdio"], { timeout });
@@ -118,32 +140,53 @@ async function session(options, servers, root, file, seed, deadline) {
             textDocument,
             position,
             range: { start: position, end: position },
+            newName: "renamed",
             context: name === "codeAction" ? { diagnostics: [] } : { includeDeclaration: true, triggerKind: 1, isRetrigger: false },
           }),
         ),
       );
       requests += asked.length;
-      for (const [i, { error }] of answers.entries()) {
+      for (const [i, { error, result }] of answers.entries()) {
         if (isFailure(error)) return { failure: fail(`${asked[i]}: ${error.message.slice(0, 300)}`, position), requests };
+        const wrong = asked[i] === "rename" && wrongEdit(result, uri, text);
+        if (wrong) return { failure: fail(`rename: ${wrong}`, { position, result }), requests };
+      }
+      const { result: found } = await edited.request("textDocument/diagnostic", { textDocument });
+      requests++;
+      if (found?.items?.length > 0) {
+        const problem = pick(found.items);
+        const context = { diagnostics: [problem], only: ["quickfix"] };
+        const fixes = await edited.request("textDocument/codeAction", { textDocument, range: problem.range, context });
+        const resolved = await Promise.all(
+          (fixes.result ?? []).map((fix) => (fix.edit || !fix.data ? { result: fix } : edited.request("codeAction/resolve", fix))),
+        );
+        requests += 1 + resolved.length;
+        for (const { error, result } of [{ error: fixes.error }, ...resolved]) {
+          const wrong = isFailure(error) ? error.message.slice(0, 300) : wrongEdit(result?.edit, uri, text);
+          if (wrong) return { failure: fail(`quick fix: ${wrong}`, { problem, result }), requests };
+        }
       }
       if (round % 4 === 3) {
         fresh.open(uri, languageOf(file), text);
-        const results = await Promise.all(
-          servers.map((server) =>
-            Promise.all(COMPARED.map((name) => server.request(`textDocument/${name}`, { textDocument }))),
-          ),
-        );
-        fresh.close(uri);
+        const params = { textDocument, position, newName: "renamed" };
+        const ask = (server) => Promise.all(COMPARED.map((name) => server.request(`textDocument/${name}`, params)));
+        const results = await Promise.all(servers.map(ask));
+        // TypeScript too says something else the second time about the type of a name that refers to itself (7022).
+        const dependsOnOrder = async (name, answer) =>
+          name === "semanticTokens/full" &&
+          results[1][COMPARED.indexOf("diagnostic")].result?.items?.some(({ code }) => code === 7022) &&
+          normalize((await fresh.request(`textDocument/${name}`, params)).result) === answer;
         requests += COMPARED.length * 2;
         for (const [i, name] of COMPARED.entries()) {
           const [a, b] = results.map((answers) => answers[i]);
           const error = [a.error, b.error].find(isFailure);
           if (error) return { failure: fail(`${name}: ${error.message.slice(0, 300)}`), requests };
           const [old, now] = [normalize(a.result), normalize(b.result)];
-          if (old !== now) {
+          if (old !== now && !(await dependsOnOrder(name, old))) {
             return { failure: fail(`${name} differs from a new server's`, { edited: old, fresh: now }), requests };
           }
         }
+        fresh.close(uri);
       }
     }
     return { requests };
