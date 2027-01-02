@@ -204,6 +204,16 @@ impl LanguageService {
             }
         }
         mapped_edits.extend(entries.into_iter().filter_map(|entry| {
+            // tsrs-only: a string is found by its text and type, so those in a library can have nothing to do with it, such
+            // as the `"small"` of `HTMLElementTagNameMap`, and a library cannot be changed.
+            if entry.kind == EntryKind::StringLiteral
+                && entry.node.and_then(ast::get_source_file_of_node).is_some_and(|file| {
+                    program.is_source_file_default_library(file.path())
+                        || program.is_source_file_from_external_library(file)
+                })
+            {
+                return None;
+            }
             let uri = self.get_file_name_of_entry(entry);
             if self.user_preferences().allow_rename_of_import_path != Tristate::True
                 && entry.node.is_some_and(|node| {

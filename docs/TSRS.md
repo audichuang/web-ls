@@ -33,7 +33,7 @@ They add:
 17. `baseUrl`, which TypeScript 7 removed, still takes part in resolving modules, as `paths`; with it and
    `moduleResolution: node`, an import also finds what the `exports` of a package do not list; its error 5102 stays
 18. renaming: the extension can refuse a rename, preparing one tries it, names that only a mapper wrote are refused, and
-    so is what the check of the first project refuses
+    so is what the check of the first project refuses; a value such as `"small"` is renamed in the project, not in libraries
 19. `LanguageService::declare_members`, which declares members in a class and imports their types, and
    `Checker::get_base_constructors`; a setter with a pattern as its parameter can be declared
 20. going to implementations: the searches of one request share what they have in common

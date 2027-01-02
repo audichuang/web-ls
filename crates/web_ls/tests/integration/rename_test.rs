@@ -438,6 +438,28 @@ const VUE: (&str, &str) = ("node_modules/vue/index.d.ts", include_str!("vue.d.ts
 const SVELTE: (&str, &str) = ("node_modules/svelte/index.d.ts", include_str!("svelte.d.ts"));
 
 #[test]
+fn values_that_libraries_have_too() {
+    // `lib.dom.d.ts` has the element `"small"`, and the package the element and the same type.
+    let kit = "export interface Tags { \"small\": 1 }\nexport type Size = \"small\" | \"large\"\n";
+    let own = "import type { Size, Tags } from 'kit'\ninterface Props { size: \"s/*|*/mall\" | \"large\" }\nexport const size: Props[\"size\"] = \"small\"\nexport const other: Size | keyof Tags = \"large\"\n";
+    let files = [
+        ("node_modules/kit/index.d.ts", kit),
+        (
+            "node_modules/kit/package.json",
+            r#"{"name":"kit","version":"1.0.0","types":"index.d.ts"}"#,
+        ),
+        ("a.ts", own),
+    ];
+    assert_eq!(
+        rename(&files, "tiny").unwrap(),
+        [
+            "a.ts: export const size: Props[\"size\"] = \"tiny\"",
+            "a.ts: interface Props { size: \"tiny\" | \"large\" }",
+        ]
+    );
+}
+
+#[test]
 fn components_of_vue() {
     let kit = (
         "node_modules/kit/index.d.ts",
