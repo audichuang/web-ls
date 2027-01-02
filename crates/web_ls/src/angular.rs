@@ -362,8 +362,17 @@ fn is_test(path: &str) -> bool {
     path.ends_with(".spec.ts")
 }
 
+/// The text from the name of the class that a decorator is for. Comments and other decorators can come before it.
+fn from_class(text: &str) -> &str {
+    let mark = "class ";
+    let is_code =
+        |at: &usize| script::find_in_code(&text[..at + mark.len()], mark).last() == Some(at);
+    let at = text.match_indices(mark).map(|(at, _)| at).find(is_code);
+    at.map_or("", |at| text[at + mark.len()..].trim_start())
+}
+
 fn class_after(text: &str) -> &str {
-    text.split_once("class ").map_or("", |(_, rest)| identifier(rest.trim_start()))
+    identifier(from_class(text))
 }
 
 /// The files that the `types` of a package name.
