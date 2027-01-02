@@ -601,13 +601,13 @@ impl Workspace {
             self.index.text(&tspath::combine_paths(directory, &[name, "package.json"]))
         };
         let mut manifests = String::new();
-        let mut names = Vec::new();
+        let mut listed = Vec::new();
         let mut owner = None;
         for directory in &directories {
             if let Some(text) = read(directory, "") {
                 owner.get_or_insert(&**directory);
-                names.extend(dependencies(&text, &["dependencies", "devDependencies"]));
                 manifests.push_str(&text);
+                listed.push(text);
             }
         }
         let owner = owner.unwrap_or_default();
@@ -619,6 +619,10 @@ impl Workspace {
         }
         let mut facts = Facts::default();
         let mut is_standalone_by_default = None;
+        let mut names: Vec<_> = listed
+            .iter()
+            .flat_map(|text| dependencies(text, &["dependencies", "devDependencies"]))
+            .collect();
         names.sort_unstable();
         names.dedup();
         for name in names {
