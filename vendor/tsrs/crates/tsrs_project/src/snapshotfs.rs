@@ -1173,7 +1173,10 @@ pub(crate) fn replaced_package(path: &Path) -> Option<&str> {
 
 // tsrs-only
 pub(crate) fn can_replace_packages(path: &Path) -> bool {
-    path.ends_with("/node_modules") || replaced_package(path).is_some()
+    // The first package in `@types` can be reported as a change of that directory only.
+    path.ends_with("/node_modules")
+        || path.ends_with("/node_modules/@types")
+        || replaced_package(path).is_some()
 }
 
 // snapshotfs.go:693

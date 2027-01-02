@@ -2225,6 +2225,7 @@ impl ProjectCollectionBuilder {
                     return false;
                 }
 
+                let type_roots = p.wildcard_type_roots();
                 let mut dirty_file_path = dirty_file_path.borrow_mut();
                 *dirty_file_path = p.dirty_file_path.clone();
                 for path in paths {
@@ -2252,7 +2253,8 @@ impl ProjectCollectionBuilder {
                         && (change_type != lsproto::FileChangeType::DELETED
                             && host.source_fs.seen_file_or_missing_parent_directory(path)
                             || change_type == lsproto::FileChangeType::DELETED
-                                && host.source_fs.seen_file(path))
+                                && host.source_fs.seen_file(path)
+                            || p.changes_types(&type_roots, path, change_type))
                     {
                         dirty = true;
                         *dirty_file_path = Path::default();

@@ -3800,6 +3800,10 @@ pub fn get_automatic_type_directive_names(
                 fs.get_accessible_entries(root).directories.into_iter().filter_map(
                     |type_directive_path| {
                         let normalized = tspath::normalize_path(&type_directive_path);
+                        // tsrs-only: the language server still lists a package that was just removed.
+                        if !fs.directory_exists(&tspath::combine_paths(root, &[&normalized])) {
+                            return None;
+                        }
                         let package_json_path =
                             tspath::combine_paths(root, &[&normalized, "package.json"]);
                         let mut is_not_needed_package = false;

@@ -27,7 +27,9 @@ They add:
 13. the parameter that a `@param` names, if the function is the value of a variable or property
 14. auto-imports of `export { a as b }`, where the file has another `b`, and in JavaScript of what a file exports both by
    name and as the default
-15. `tsrs_project`: a configuration that does not set `strict` gets `false` if a version of TypeScript before 6 is installed
+15. the defaults of TypeScript 5, if a version before 6 is installed: without `strict` in the configuration it is off,
+    without `types` all packages in `@types` are loaded, and without `rootDir` or `composite` files may be outside of the
+    directory of the configuration; with `*` in `types`, packages that are installed or removed later are followed
 16. an end of `tsrs_lsp`'s server within seconds of the end of its input, a signal or `exit`, also if work goes on that does
    not look at its context
 17. `baseUrl`, which TypeScript 7 removed, still takes part in resolving modules, as `paths`; with it and

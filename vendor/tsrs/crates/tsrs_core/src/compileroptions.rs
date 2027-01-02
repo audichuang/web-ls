@@ -145,6 +145,9 @@ pub struct CompilerOptions {
     pub config_file_path: String,
     pub no_dts_resolution: Tristate,
     pub paths_base_path: String,
+    // tsrs-only: files may be outside of the directory of the configuration, as before TypeScript 6, where `rootDir` follows
+    // from the files. Only its errors are left out: it decides where output goes, and an editor writes none.
+    pub skip_root_dir_check: bool,
     pub diagnostics: Tristate,
     pub extended_diagnostics: Tristate,
     pub generate_cpu_profile: String,

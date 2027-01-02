@@ -2457,6 +2457,7 @@ impl Program {
         if !options.no_emit.is_true()
             && !options.composite.is_true()
             && options.root_dir.is_empty()
+            && !options.skip_root_dir_check
             && !options.config_file_path.is_empty()
             && (!options.out_dir.is_empty()
                 || (options.get_emit_declarations() && !options.declaration_dir.is_empty())
@@ -3480,7 +3481,8 @@ impl Program {
                 self.get_current_directory(),
                 self.use_case_sensitive_file_names(),
                 Some(&mut |source_files: &[String], root_directory: &str| {
-                    self.check_source_files_belong_to_path(source_files, root_directory)
+                    self.options().skip_root_dir_check
+                        || self.check_source_files_belong_to_path(source_files, root_directory)
                 }),
             )
         })

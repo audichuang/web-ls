@@ -2,6 +2,7 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use rustc_hash::FxHashSet;
 use tsrs_ast::Diagnostic;
 use tsrs_compiler::{
     CheckerPool, CreateCheckerPool, CreateModuleResolver, Program, ProgramOptions, new_program,
@@ -534,6 +535,41 @@ impl Project {
     // project.go:384
     pub(crate) fn contains_file(&self, path: &Path) -> bool {
         self.program.is_some_and(|program| program.get_source_file_by_path(path).is_some())
+    }
+
+    // tsrs-only: the directories whose packages `*` in `types` stands for.
+    pub(crate) fn wildcard_type_roots(&self) -> Vec<Path> {
+        let options = self.command_line.and_then(|command_line| command_line.compiler_options());
+        let (Some(host), Some(options)) = (&self.host, options) else { return Vec::new() };
+        if !options.uses_wildcard_types() {
+            return Vec::new();
+        }
+        let (roots, _) = options.get_effective_type_roots(&self.current_directory);
+        roots.iter().map(|root| host.source_fs.to_path(root)).collect()
+    }
+
+    // tsrs-only: whether the change can add a package to one of these directories that is not loaded yet, or remove one. Of
+    // the directories above them, only `node_modules` is reported as changed when it is replaced.
+    pub(crate) fn changes_types(
+        &self,
+        roots: &[Path],
+        path: &Path,
+        change_type: lsproto::FileChangeType,
+    ) -> bool {
+        roots.iter().any(|root| {
+            if !root.contains_path(path) {
+                return (change_type == lsproto::FileChangeType::CREATED
+                    || path.ends_with("/node_modules"))
+                    && path.contains_path(root);
+            }
+            let rest = path[root.len()..].trim_start_matches('/');
+            if rest.is_empty() || change_type == lsproto::FileChangeType::DELETED {
+                return !rest.contains('/');
+            }
+            let package = format!("{root}/{}", rest.split('/').next().unwrap_or_default());
+            let package = FxHashSet::from_iter([&*package]);
+            !self.host.as_ref().is_some_and(|host| host.source_fs.seen_file_within(&package))
+        })
     }
 
     // project.go:388
