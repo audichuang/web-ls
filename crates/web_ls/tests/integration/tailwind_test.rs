@@ -641,6 +641,41 @@ fn changes_on_disk() {
     project.close();
 }
 
+/// Editors report only the directory.
+#[test]
+fn directories_that_are_replaced() {
+    let theme = |width: u32| format!("@theme {{ --spacing-brand: {width}px }}\n");
+    let app = |width: u32| format!("@import \"tailwindcss\";\n{}", theme(width));
+    let manifest = r#"{ "style": "theme.css" }"#;
+    let html = ("a.html", "<p class=\"p-/*|*/brand\"></p>\n");
+    let css = |project: &Project| {
+        let response: lsproto::HoverResponse = project.typed(Method::TEXT_DOCUMENT_HOVER, "");
+        response.hover.and_then(|hover| hover.contents.markup_content).map(|content| content.value)
+    };
+    let padding = |width: u32| Some(format!("```css\npadding: {width}px;\n```\n"));
+
+    let project = Project::new(&[PACKAGE, ("theme.v1/app.css", &app(3)), html]);
+    assert_eq!(css(&project), padding(3));
+    project.replace_directory("theme.v1", &[("app.css", &app(5))], 0);
+    assert_eq!(css(&project), padding(5));
+    project.replace_directory("theme.v1", &[], 0);
+    assert_eq!(css(&project), None);
+    project.close();
+
+    let project = Project::new(&[
+        PACKAGE,
+        ("app.css", "@import \"tailwindcss\";\n@import \"tokens\";\n"),
+        ("node_modules/tokens/package.json", manifest),
+        ("node_modules/tokens/theme.css", &theme(3)),
+        html,
+    ]);
+    assert_eq!(css(&project), padding(3));
+    let files = [("package.json", manifest), ("theme.css", &theme(5))];
+    project.replace_directory("node_modules/tokens", &files, 0);
+    assert_eq!(css(&project), padding(5));
+    project.close();
+}
+
 #[test]
 fn completion_with_a_prefix() {
     let theme =

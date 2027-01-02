@@ -1294,6 +1294,7 @@ impl SourceFS {
     /// Takes over what the program that this one is a clone of has seen.
     pub(crate) fn inherit(&self, older: &Arc<SourceFS>) {
         self.set_seen_files(older.seen_files());
+        let _ = self.inherited_missing_directories.set(older.missing_directories_ref().cloned());
         let _ = self.first.set(Arc::clone(older.first.get().unwrap_or(older)));
     }
 
@@ -1315,16 +1316,6 @@ impl SourceFS {
                 path.rmatch_indices('/').any(|(at, _)| directories.contains(&path[..at]))
             })
         })
-    }
-
-    // tsrs-only: see `inherited_missing_directories`.
-    pub(crate) fn inherit_missing_directories(&self, previous: &SourceFS) {
-        assert!(
-            self.inherited_missing_directories
-                .set(previous.missing_directories_ref().cloned())
-                .is_ok(),
-            "inherit_missing_directories can only be called once"
-        );
     }
 
     // snapshotfs.go:792

@@ -1,5 +1,6 @@
 //! What other programs do to the files while the server runs: its answers have to be those of a new one.
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use tsrs_lsproto::{self as lsproto, Method};
@@ -150,6 +151,33 @@ fn a_package_that_is_installed_after_an_edit() {
     // The program for this is a copy of the last one.
     project.change_on_disk("c.ts", Some("export const c = 2\n"));
     assert_eq!(errors(&project), [2307]);
+    project.change_on_disk("node_modules/pkg/index.d.ts", Some("export declare const a: 1\n"));
+    assert_eq!(errors(&project), [] as [i32; 0]);
+    project.close();
+}
+
+/// The server releases files that it no longer needs after 30 seconds without a change.
+#[test]
+fn a_package_that_is_installed_after_the_idle_clean() {
+    let mut project = Project::new(&[
+        ("tsconfig.json", r#"{"compilerOptions":{"noLib":true},"files":["a.ts"]}"#),
+        (
+            "a.ts",
+            "import './old'\nimport { a } from 'pkg'\nimport { c } from './c'\nexport const b = [a, c]/*|*/\n",
+        ),
+        ("old.ts", "export const old = 1\n"),
+        ("c.ts", "export const c = 1\n"),
+    ]);
+    assert_eq!(errors(&project), [2307]);
+    // The program for this was built while `old.ts` was still cached, and the next one is a copy of it.
+    project.select("import './old'\n");
+    project.type_text("");
+    assert_eq!(errors(&project), [2307]);
+    project.change_on_disk("c.ts", Some("export const c = 2\n"));
+    assert_eq!(errors(&project), [2307]);
+    std::thread::sleep(std::time::Duration::from_secs(33));
+    assert_eq!(errors(&project), [2307]);
+    // Only that the directory was missing tells that the file matters.
     project.change_on_disk("node_modules/pkg/index.d.ts", Some("export declare const a: 1\n"));
     assert_eq!(errors(&project), [] as [i32; 0]);
     project.close();
@@ -409,6 +437,109 @@ fn a_directory_that_is_deleted_during_the_scan() {
     let index = index.get_or_init(|| Arc::new(Index::new(fs, &["/p".to_string()])));
     index.scan();
     assert_eq!(class_names(index), [] as [Box<str>; 0]);
+}
+
+/// What is kept with the version of the styles must not outlive the change.
+#[test]
+fn a_stylesheet_that_changes_during_the_scan() {
+    let files: &'static dyn FS = Box::leak(Box::new(vfstest::from_map(
+        [("/p/a.css", "@theme { --color-brand: red }\n")],
+        true,
+    )));
+    let index = Arc::new(OnceLock::<Arc<Index>>::new());
+    let seen = Arc::new(OnceLock::new());
+    let (scanned, seen_during) = (Arc::clone(&index), Arc::clone(&seen));
+    let replacements = wrapvfs::Replacements {
+        read_file: Some(Box::new(move |path| {
+            let text = files.read_file(path);
+            if text.as_ref().is_some_and(|text| text.contains("@theme")) {
+                let index = scanned.get().unwrap();
+                let before = index.styles_version();
+                files.write_file(path, ".card { color: red }\n").expect("the file can change");
+                index.file_changed(path);
+                let after = index.styles_version();
+                assert_ne!(after, before);
+                assert_eq!(index.tailwind_files("/p"), [] as [Arc<str>; 0]);
+                seen_during.set(after).unwrap();
+            }
+            // The scan goes on with the old text.
+            text
+        })),
+        ..Default::default()
+    };
+    let fs = Arc::new(wrapvfs::wrap(files, replacements));
+    let index = index.get_or_init(|| Arc::new(Index::new(fs, &["/p".to_string()])));
+    index.scan();
+    assert_ne!(index.styles_version(), *seen.get().unwrap());
+    assert_eq!(index.tailwind_files("/p"), [] as [Arc<str>; 0]);
+}
+
+/// An index whose files call `on_read` with the path when they are read.
+fn watched_index(
+    files: &'static [(&str, &str)],
+    on_read: impl Fn(&Arc<Index>, &str) + Send + Sync + 'static,
+) -> Arc<Index> {
+    let files = vfstest::from_map(files.to_vec(), true);
+    let slot = Arc::new(OnceLock::<std::sync::Weak<Index>>::new());
+    let own = Arc::clone(&slot);
+    let files: &'static dyn FS = Box::leak(Box::new(files));
+    let replacements = wrapvfs::Replacements {
+        read_file: Some(Box::new(move |path| {
+            on_read(&own.get().unwrap().upgrade().unwrap(), path);
+            files.read_file(path)
+        })),
+        ..Default::default()
+    };
+    let fs = Arc::new(wrapvfs::wrap(files, replacements));
+    let index = Arc::new(Index::new(fs, &["/p".to_string()]));
+    slot.set(Arc::downgrade(&index)).expect("set once");
+    index
+}
+
+#[test]
+fn a_directory_that_changes_during_the_scan_is_read_once_more_then() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&reads);
+    let files = &[("/p/new/b.css", ".card { color: red }\n"), ("/p/z.css", ".z { color: red }\n")];
+    let index = watched_index(files, move |index, path| {
+        if path == "/p/new/b.css" {
+            counted.fetch_add(1, Ordering::SeqCst);
+        } else if counted.load(Ordering::SeqCst) == 0 {
+            index.file_changed("/p/new");
+            for _ in 0..3 {
+                assert_eq!(class_names(index), ["card".into()]);
+            }
+            assert_eq!(counted.load(Ordering::SeqCst), 1);
+        }
+    });
+    index.scan();
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    assert_eq!(class_names(&index).len(), 2);
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+}
+
+/// Notifications are handled one after the other, so one that waits holds up everything.
+#[test]
+fn a_change_that_is_reported_while_another_is_read() {
+    let is_scanned = Arc::new(AtomicBool::new(false));
+    let was_scanned = Arc::clone(&is_scanned);
+    let (sender, noted) = std::sync::mpsc::channel();
+    let index = watched_index(&[("/p/new/b.css", ".card { color: red }\n")], move |index, _| {
+        if was_scanned.swap(false, Ordering::SeqCst) {
+            let (done, is_done) = std::sync::mpsc::channel();
+            let index = Arc::clone(index);
+            std::thread::spawn(move || {
+                index.file_changed("/p/c.css");
+                let _ = done.send(());
+            });
+            sender.send(is_done.recv_timeout(std::time::Duration::from_secs(5))).unwrap();
+        }
+    });
+    index.scan();
+    is_scanned.store(true, Ordering::SeqCst);
+    index.file_changed("/p/new");
+    assert_eq!(class_names(&index), ["card".into()]);
+    assert_eq!(noted.recv().unwrap(), Ok(()));
 }
 
 #[test]

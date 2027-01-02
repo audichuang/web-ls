@@ -85,6 +85,7 @@ impl Libraries {
     pub fn disk_changed(&self, index: &Index, paths: &FxHashSet<String>) {
         self.angular.disk_changed(index, paths);
         if paths.iter().any(|path| is_of_package(index, path)) {
+            index.packages_changed();
             self.packages.lock().unwrap().clear();
             self.angular.packages_changed();
         }

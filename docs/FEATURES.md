@@ -15,6 +15,8 @@ Paths in `url()`, `@import`, `@use`, `href` and `src` lead to their files, and f
 
 What other programs change on disk (a change of branches, `npm install`, a directory that is moved, a configuration) is followed without a restart ([tests](../crates/web_ls/tests/integration/disk_test.rs)), if the editor reports it. Not followed: a `package.json` or `.oxlintrc.json` above the directory that is open in the editor. Without a CSS Module in the workspace, class names in the `template` of a component are found only while its script is open.
 
+What other programs change on disk (a change of branches, `npm install`, a directory that is moved, a configuration) is followed without a restart ([tests](../crates/web_ls/tests/integration/disk_test.rs)), if the editor reports it. Not followed: a `package.json` or `.oxlintrc.json` above the directory that is open in the editor. Without a CSS Module in the workspace, class names in the `template` of a component are found only while its script is open.
+
 When the editor closes the input, sends `exit`, or ends the server with a signal, the process ends within seconds, whatever it is working on ([test](../crates/web_ls/tests/integration/shutdown_test.rs)). A request that is canceled does not stop the loading of a project, such as a long walk of the directories that an `include` names.
 
 ## TypeScript, JavaScript and React

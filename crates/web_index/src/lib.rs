@@ -225,8 +225,9 @@ pub struct Index {
     overlays: Mutex<FxHashMap<Box<str>, Overlay>>,
     /// Files and directories changed on disk since the last query.
     changed: Mutex<FxHashSet<Box<str>>>,
-    /// Held by the query that reads the changes. Others wait for it, or they would answer without them.
-    refreshing: Mutex<()>,
+    /// Held by the query that reads the changes: another must not answer before these are read, nor read an older text
+    /// after them. Apart from `changed`, as a notification must not wait for that. It has what was read during the scan.
+    refreshing: Mutex<FxHashSet<Box<str>>>,
     postponed: Mutex<Postponed>,
     scanned: (Mutex<bool>, Condvar),
     closed: AtomicBool,
@@ -409,10 +410,15 @@ impl Index {
         // What builds write is not kept: in a workspace without styles no query may ever take it.
         if self.is_scanned(&tspath::get_directory_path(path)) || self.is_scanned(path) {
             self.changed.lock().unwrap().insert(path.into());
-        } else if matches!(FileKind::from_path(path), Some(FileKind::Style(_))) {
+        } else if is_style(path) {
             // Others can import it.
             self.styles_version.fetch_add(1, Ordering::Release);
         }
+    }
+
+    /// The directory of a package was replaced, and with it its `package.json` and stylesheets.
+    pub fn packages_changed(&self) {
+        self.packages_version.fetch_add(1, Ordering::Release);
     }
 
     fn note(&self, path: &str) {
@@ -436,19 +442,16 @@ impl Index {
 
     /// Brings the index up to date with edits. Every query starts with it.
     fn refresh(&self) {
-        let _refreshing = self.refreshing.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut read_during_scan = self.refreshing.lock().unwrap_or_else(PoisonError::into_inner);
         let is_scanning = !*self.scanned.0.lock().unwrap();
-        let mut changes = self.changed.lock().unwrap();
+        let mut changed = std::mem::take(&mut *self.changed.lock().unwrap());
         // The scan can still write what it read before a change, so those are read again when it is done.
-        let changed = if is_scanning { changes.clone() } else { std::mem::take(&mut *changes) };
-        drop(changes);
-        // A directory can have some, too.
-        let mut has_styles = changed
-            .iter()
-            .any(|path| matches!(FileKind::from_path(path), None | Some(FileKind::Style(_))));
-        if !changed.is_empty() {
-            self.read_changed(changed);
+        if is_scanning {
+            read_during_scan.extend(changed.iter().cloned());
+        } else {
+            changed.extend(std::mem::take(&mut *read_during_scan));
         }
+        let mut has_styles = self.read_changed(changed);
         let mut paths: Vec<Box<str>> = Vec::new();
         #[expect(clippy::iter_over_hash_type, reason = "the files are indexed independently")]
         for (path, overlay) in self.overlays.lock().unwrap().iter_mut() {
@@ -459,8 +462,7 @@ impl Index {
         for path in &paths {
             self.update(path);
         }
-        has_styles |=
-            paths.iter().any(|path| matches!(FileKind::from_path(path), Some(FileKind::Style(_))));
+        has_styles |= paths.iter().any(|path| is_style(path));
         if has_styles {
             // After the change itself, so that nobody keeps what was before it.
             self.styles_version.fetch_add(1, Ordering::Release);
@@ -468,7 +470,9 @@ impl Index {
         self.read_postponed();
     }
 
-    fn read_changed(&self, changed: FxHashSet<Box<str>>) {
+    /// Returns whether stylesheets can be among what changed.
+    fn read_changed(&self, changed: FxHashSet<Box<str>>) -> bool {
+        let mut has_styles = changed.iter().any(|path| is_style(path));
         let mut paths = Vec::new();
         // Of a directory that is deleted or moved, clients report nothing but the directory itself.
         let mut directories = FxHashSet::default();
@@ -516,6 +520,7 @@ impl Index {
             let files: Vec<_> =
                 state.files.keys().filter(|path| is_inside(path)).cloned().collect();
             for path in files {
+                has_styles |= is_style(&path);
                 state.remove(&path);
                 if self.overlay(&path).is_some() {
                     paths.push(Box::from(&*path));
@@ -525,7 +530,9 @@ impl Index {
         for path in paths {
             self.update(&path);
         }
+        has_styles |= !created.is_empty();
         self.read_directories(created);
+        has_styles
     }
 
     fn update(&self, path: &str) {
@@ -812,6 +819,10 @@ impl Index {
         names.dedup();
         names
     }
+}
+
+fn is_style(path: &str) -> bool {
+    matches!(FileKind::from_path(path), Some(FileKind::Style(_)))
 }
 
 /// Whether `Index::scan` does not enter directories of the name.

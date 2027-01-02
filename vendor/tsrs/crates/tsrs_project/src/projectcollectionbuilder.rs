@@ -2375,7 +2375,6 @@ impl ProjectCollectionBuilder {
                         let source_fs = &project.host.as_ref().unwrap().source_fs;
                         let old_source_fs = &old_host.as_ref().unwrap().source_fs;
                         source_fs.inherit(old_source_fs);
-                        source_fs.inherit_missing_directories(old_source_fs);
                     }
                     if result.update_kind == ProgramUpdateKind::NewFiles {
                         files_changed = true;
