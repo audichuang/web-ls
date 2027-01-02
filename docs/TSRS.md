@@ -42,6 +42,10 @@ They add:
     can have errors that the editor does not show
 22. the text of files that only closed projects had is released 30 seconds after the last change
 23. after that, the threads return the memory that was freed to the system
+24. references, renames, implementations and moved files also search the other configs that a `tsconfig.json` lists for the
+    same sources, which stay loaded while a file of any of them is open; a project that is behind by up to 16 changed files
+    follows them one by one instead of being built again; all implementations in one `export {}` stay when several projects
+    have them; the first listed config that has a file writes its imports when another file is moved
 
 ## Change a patch
 
