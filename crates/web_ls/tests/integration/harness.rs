@@ -277,6 +277,13 @@ impl Project {
         );
     }
 
+    /// Writes a file on disk in a new directory. Only the directory is reported, after `others` files that nothing uses.
+    pub fn create_in(&self, directory: &str, name: &str, text: &str, others: usize) {
+        let directory = format!("/p/{directory}");
+        self.fs.write_file(&format!("{directory}/{name}"), text).expect("the file can change");
+        self.report(&[(&directory, lsproto::FileChangeType::CREATED)], others);
+    }
+
     /// Opens another script as it is on disk, then changes it without saving.
     pub fn edit_script(&self, name: &str, text: &str) {
         let uri = DocumentUri(format!("file:///p/{name}"));
