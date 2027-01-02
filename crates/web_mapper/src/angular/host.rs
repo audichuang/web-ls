@@ -121,7 +121,7 @@ pub fn generate(file: P<SourceFile>, options: Options) -> Option<Output> {
                     writer.code.push(";\n");
                 }
                 Binding::Event(name, span) => {
-                    writer.handler(&host.event(name, options), None, *span);
+                    writer.handler(&host.event(name, options), None, None, *span);
                 }
                 Binding::Listener(name, member, arguments) => {
                     let event = host.event(name, options);

@@ -46,23 +46,25 @@ use blocks::{Found, LOOP_VARIABLES, Scope};
 const HELPERS: &str = "\
 declare function $any(value: any): any;
 declare function $safeNavigationMigration<T>(value: T): T;
-declare function __VLS_truthy<T>(value: T): Exclude<T, false | 0 | \"\" | null | undefined>;
+declare function __VLS_truthy<T>({}: T): Exclude<T, false | 0 | \"\" | null | undefined>;
 type __VLS_ClassOf<C> = C extends abstract new (...args: any) => infer I ? abstract new () => I : C;
 declare function __VLS_make<E>(): __VLS_Types.__VLS_One<E extends { make: infer F } ? F : never>;
 declare function __VLS_unset<E>(): __VLS_Types.__VLS_Or<E extends { make: any } ? { [P in __VLS_Types.__VLS_Names<E>]: any } : never, {}>;
-declare function __VLS_accept<T>(value: T): void;
-declare function __VLS_suggest<T>(value: T): void;
-declare function __VLS_suggest<T>(value: unknown): void;
-declare function __VLS_read<T>(value: T): T extends import(\"@angular/core\").WritableSignal<infer V> ? V : T;
+declare function __VLS_accept<T>({}: T): void;
+declare function __VLS_handler<E>(handler: ($event: E) => void): void;
+declare function __VLS_suggest<T>({}: T | {} | null | undefined): void;
+declare function __VLS_suggest<T>({}: unknown): void;
+declare function __VLS_read<T>({}: T): T extends import(\"@angular/core\").WritableSignal<infer V> ? V : T;
 declare function __VLS_contextGuard<E>(): [__VLS_Types.__VLS_Statics<E>] extends [{ ngTemplateContextGuard: any }] ? __VLS_Types.__VLS_Any<__VLS_Types.__VLS_Statics<E>> extends true ? __VLS_Types.__VLS_AnyContext : __VLS_Types.__VLS_Statics<E>[\"ngTemplateContextGuard\"] : __VLS_Types.__VLS_AnyContext;
 declare function __VLS_contextOf<D, X>(guard: (directive: D, context: any) => context is X): (directive: D) => X;
 declare function __VLS_guard<E, K extends string>(): __VLS_Types.__VLS_Any<E> extends true ? (directive: any, value: any) => boolean : __VLS_Types.__VLS_Or<Extract<__VLS_Types.__VLS_GuardOf<__VLS_Types.__VLS_Statics<E>, K>, (...args: any) => any>, (directive: any, value: any) => boolean>;
+declare function __VLS_typed<T>(): T;
 declare function __VLS_never(): never;
 declare const __VLS_shown: boolean;
-declare function __VLS_each<T>(list: T): __VLS_Types.__VLS_Any<T> extends true ? any[] : NonNullable<T> extends Iterable<infer U> ? U[] : any[];
+declare function __VLS_each<T>({}: T): __VLS_Types.__VLS_Any<T> extends true ? any[] : NonNullable<T> extends Iterable<infer U> ? U[] : any[];
 declare function __VLS_misused(value: () => void): any;
 declare function __VLS_target<T>(target: unknown): asserts target is typeof import(\"@angular/core\") extends { ɵassertType: any } ? T : unknown;
-declare function __VLS_pipe_after<T>(): <R>(result: R) => __VLS_Types.__VLS_Any<T> extends true ? any : R;
+declare function __VLS_pipe_after<T>(): <R>({}: R) => __VLS_Types.__VLS_Any<T> extends true ? any : R;
 type __VLS_List<T> = __VLS_Types.__VLS_Any<typeof __VLS_Class> extends true ? T extends Iterable<any> ? T : any : T;
 type __VLS_Common = typeof import(\"@angular/common\") & { [name: string]: any };
 ";
@@ -648,7 +650,7 @@ fn finish(file_name: &str, parsed: &Template, writer: Writer, helpers: usize) ->
                         text: "this.".to_string(),
                         span: Span { start: span.start, end: span.start },
                         kind: Kind::ATOM,
-                        features: Feature::None,
+                        features: features & Feature::InlayHints,
                     });
                     pieces.push(Piece::Source {
                         text: name.to_string(),
@@ -964,7 +966,18 @@ impl<'a> Writer<'a> {
         } else {
             self.code.copy(self.source, name, Feature::All);
         }
+        self.type_hint(name);
         self.declared.push(text);
+    }
+
+    /// After a name without a type: where the hint with the type is.
+    fn type_hint(&mut self, name: Span) {
+        self.code.mapped(
+            " ",
+            Span { start: name.end, end: name.end },
+            Kind::ATOM,
+            Feature::InlayHints,
+        );
     }
 
     /// Notes that a variable has another name in the code, if it needs one.
@@ -1016,7 +1029,7 @@ impl<'a> Writer<'a> {
             from = at;
             if prefix == "this." {
                 // A problem with the whole name starts here.
-                self.code.mapped(prefix, Span::new(at, at), Kind::ATOM, Feature::None);
+                self.code.mapped(prefix, Span::new(at, at), Kind::ATOM, Feature::InlayHints);
             } else {
                 from += self.source[at..].find(|c| !is_word(c)).unwrap_or(self.source.len() - at);
                 let name = Span::new(at, from);
@@ -1124,8 +1137,20 @@ impl<'a> Writer<'a> {
                 }
                 self.code.mapped(")", pipe.name, Kind::ATOM, Feature::None);
             }
+            // In parentheses it gets no hint with the name of a parameter: it is not where arguments are.
+            let value = pipe.value.span.trimmed(self.source);
             self.code.push("(");
+            // Around no value they would be a problem of their own.
+            let has_value = value.start < value.end;
+            if has_value {
+                let start = Span { end: value.start, ..value };
+                self.code.mapped("(", start, Kind::ATOM, Feature::None);
+            }
             self.piped(&pipe.value);
+            if has_value {
+                let end = Span { start: value.end, ..value };
+                self.code.mapped(")", end, Kind::ATOM, Feature::None);
+            }
             for argument in &pipe.arguments {
                 self.code.push(", ");
                 self.piped(argument);
@@ -1238,9 +1263,10 @@ impl<'a> Writer<'a> {
             format!("__VLS_Types.__VLS_Components<{classes}>, {own}")
         };
         self.write_name(name);
-        self.code.push(" = null!");
-        self.hidden(&format!(" as __VLS_Types.__VLS_Reference<{target}>"));
-        self.code.push(";\n");
+        // TypeScript has no hint for the type of an assertion.
+        self.code.push(" = __VLS_typed");
+        self.hidden(&format!("<__VLS_Types.__VLS_Reference<{target}>>"));
+        self.code.push("();\n");
     }
 
     /// Writes what is in a view, an element, or the block `parent`.
@@ -1441,7 +1467,7 @@ impl<'a> Writer<'a> {
                 let start = self.code.len();
                 self.nodes(children, "");
                 self.end_view(start);
-                self.code.push("}\n}\n");
+                self.code.push("}\n}\n}\n");
             }
             "switch" => {
                 self.code.push("switch ");
@@ -1610,20 +1636,28 @@ impl<'a> Writer<'a> {
             self.expression(list);
             self.code.push("!;\n");
             self.open_scope("for");
-            self.code.push("for (");
-            self.declare(item, true);
-            self.code.push(" of ");
+            // TypeScript has no hint for a variable of the loop itself.
+            self.code.push("for (const __VLS_item of ");
             // That it cannot be iterated is a problem of the whole list.
             // If nothing is known about the component, a pipe that gets a member of it returns `unknown`.
             let place = list.trimmed(self.source);
             let code = "__VLS_list as __VLS_List<typeof __VLS_list>";
             self.code.mapped(code, place, Kind::ATOM, Feature::None);
-            self.code.push(") ");
+            self.code.push(") {\n");
+            let start = self.code.text.len() + "const ".len();
+            self.declare(item, true);
+            let name = self.code.text[start..].trim().to_string();
+            self.code.push("= __VLS_item;\n");
+            // For TypeScript a variable of a loop can be without a use if its name starts like this.
+            if name.starts_with('_') {
+                self.code.push(&format!("void {name};\n"));
+            }
         } else {
             if let Some(head) = head {
                 self.statement(head);
             }
             self.open_scope("for");
+            self.code.push("{\n");
         }
         self.code.push("{\n");
     }
@@ -2404,9 +2438,13 @@ impl<'a> Writer<'a> {
     }
 
     /// Writes the function for an event whose `$event` is a `kind`. The target is a `target`, if that is known.
-    fn handler(&mut self, kind: &str, target: Option<&str>, value: Span) {
+    fn handler(&mut self, kind: &str, name: Option<Span>, target: Option<&str>, value: Span) {
+        self.code.push("__VLS_handler");
+        self.hidden(&format!("<{kind}>"));
         self.code.push("(($event");
-        self.hidden(&format!(": {kind}"));
+        if let Some(name) = name {
+            self.type_hint(name);
+        }
         self.code.push(") => {\n");
         if let Some(target) = target {
             self.hidden(&format!("__VLS_target<{target}>($event.target);\n"));
@@ -2526,7 +2564,7 @@ impl<'a> Writer<'a> {
             }
             self.event_name(name, tag);
             let kind = format!("{output_type}<__VLS_Component, __VLS_Directives, {output}, {own}>");
-            self.handler(&kind, has_target.then_some(&*target), value);
+            self.handler(&kind, Some(name), has_target.then_some(&*target), value);
         } else if text.starts_with('[') || text.starts_with("bind-") {
             // An animation can be named without a state.
             if !value.text(source).trim().is_empty() || !text.starts_with("[@") {

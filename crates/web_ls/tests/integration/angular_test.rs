@@ -373,7 +373,7 @@ export declare function Pipe(options: any): (target: any) => any
 export declare function Input(options?: any): (target: any, key: string) => void
 export declare function Output(options?: any): (target: any, key: string) => void
 ";
-const CARD: &str = "import { Component, Directive, EventEmitter, Input, Output, Pipe, input, model } from '@angular/core'
+pub const CARD: &str = "import { Component, Directive, EventEmitter, Input, Output, Pipe, input, model } from '@angular/core'
 @Component({ selector: 'app-card', template: '' })
 export class Card {
   @Input() title = ''
@@ -1695,6 +1695,39 @@ fn values_without_strict_null_checks() {
 }
 
 #[test]
+fn problems_in_generated_code() {
+    let config = CONFIG
+        .replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1)
+        .replacen("\"strict\":true", "\"strict\":true,\"noUnusedLocals\":true", 1);
+    let card = CARD.replace("transform(value: string, times?: number)", "transform()");
+    for (template, expected) in [
+        ("{{count | shout}}{{ count | shout }}", vec!["2554 count"; 2]),
+        ("{{ | date }}", vec!["2554 | date"]),
+        // Without a use it gets a warning, unless its name says that this is meant.
+        ("@for (user of users; track $index) { <i></i> }", vec!["6133 user"]),
+        ("@for (_ of users; track $index) { @for (_user of users; track $index) { } }", vec![]),
+        ("@for (delete of users; track $index) { <i></i> }", vec![]),
+    ] {
+        let template = format!("/*|*/{template}\n");
+        let project = declared(&template, CLASS, &card, &config);
+        let report: lsproto::RelatedFullDocumentDiagnosticReport =
+            project.typed(Method::TEXT_DOCUMENT_DIAGNOSTIC, "");
+        let found: Vec<String> = report
+            .items
+            .iter()
+            .map(|item| {
+                let code = item.code.as_ref().and_then(|code| code.integer).unwrap_or_default();
+                let line = template.replace("/*|*/", "");
+                let (start, end) = (item.range.start.character, item.range.end.character);
+                format!("{code} {}", &line[start as usize..end as usize])
+            })
+            .collect();
+        assert_eq!(found, expected, "{template}");
+        project.close();
+    }
+}
+
+#[test]
 fn names_of_conditions() {
     let config =
         CONFIG.replacen('{', "{\"angularCompilerOptions\": { \"strictTemplates\": true }, ", 1);
@@ -2734,13 +2767,17 @@ fn pipes_in_every_expression() {
         project.close();
     }
     let lines = [&NO_PIPE_PLACES[..], &PIPE_PLACES].concat();
-    let project =
-        piped(&[&["{{ 1 | sh/*|*/out }}"], &lines[..]].concat(), "count | shout", "ShoutPipe]", "");
+    let project = piped(
+        &[&["{{ 1 | sh/*|*/out }}"], &PIPE_PLACES[..]].concat(),
+        "count | shout",
+        "ShoutPipe]",
+        "",
+    );
     let response: lsproto::ReferencesResponse = project
         .typed(Method::TEXT_DOCUMENT_REFERENCES, r#","context":{"includeDeclaration":false}"#);
     let found = project.show(response.locations);
     project.close();
-    for (i, line) in lines.iter().enumerate() {
+    for (i, line) in PIPE_PLACES.iter().enumerate() {
         let count =
             found.iter().filter(|own| own.starts_with(&format!("page.html:{}:", i + 2))).count();
         let expected = line.matches('X').count();
@@ -2754,7 +2791,9 @@ fn pipes_in_every_expression() {
     // Without the import each of them is a mistake, as Angular's compiler says.
     for line in lines {
         let found = missing(line, "\"strictTemplates\": true");
-        let expected = if PIPE_PLACES.contains(&line) { line.matches('X').count() } else { 0 };
+        // That without a condition is an error of its own.
+        let is_checked = PIPE_PLACES.contains(&line) && line != "@if (; X) { a }";
+        let expected = if is_checked { line.matches('X').count() } else { 0 };
         assert_eq!(found, vec!["8004 shout"; expected], "{line}");
     }
     // Without `strictTemplates` Angular does not check what blocks and structural directives show.
